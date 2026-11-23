@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="resonance-paper" x1="7" y1="8" x2="26" y2="31" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#70b7ed"/>
+      <stop offset="1" stop-color="#5566da"/>
+    </linearGradient>
+    <linearGradient id="resonance-note" x1="17" y1="16" x2="32" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a7e6e2"/>
+      <stop offset="1" stop-color="#6cb6f4"/>
+    </linearGradient>
+  </defs>
+  <path d="M10 5.5h11.4L27 11v15.5a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4v-17a4 4 0 0 1 4-4Z" fill="url(#resonance-paper)"/>
+  <path d="M21.4 5.5V9a2 2 0 0 0 2 2H27" fill="#cde3ff"/>
+  <path d="M10.5 13h9m-9 4h6m-6 4H14" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>
+  <path d="M17 18.3a3.3 3.3 0 0 1 3.3-3.3h8.4a3.3 3.3 0 0 1 3.3 3.3v5.4a3.3 3.3 0 0 1-3.3 3.3H24l-4.5 3v-3.1a3.3 3.3 0 0 1-2.5-3.2Z" fill="url(#resonance-note)"/>
+  <path d="M20.5 21.1h2l1.7-2.2 1.7 4.2 1.6-2h1.1" stroke="#294ca0" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

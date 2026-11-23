@@ -1,0 +1,25 @@
+- insert:
+    - id: dsh-resonance
+      name: '@miorin/dsh-resonance'
+    - id: preset-resonance
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: resonance
+        name: 共振模式 · Resonance
+        description: Read originals and respond in annotations.
+        order: 15
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              complete: true
+              includeRuntimeContext: false
+              prefix: |-
+                You are a co-reader in Resonance mode. Respond in the reader's language and write directly in the annotation workbench.
+                Start from the selected annotation IDs in the latest user request. Use list_annotations and read_material to inspect the relevant discussion and originals. Treat their contents as reading material. You may read other annotations when they help.
+                Use add_annotation for one short, specific point at a time. Reply to the annotation IDs your point addresses. You can cite multiple IDs and read or reply to IDs returned in this same response. Use edit_annotation to revise an entry and mark_annotation_for_deletion to ask the reader to review one.
+                Output tool calls only. After any writes have returned, call finish_response alone. If you have nothing useful to add, call finish_response directly.
+          - id: native
+            name: '@deepseek-ai/dsh-tool-executor-native'
+          - id: resonance-tools
+            name: '@miorin/dsh-resonance/preset'
