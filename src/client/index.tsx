@@ -1,16 +1,16 @@
-import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
-import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionListState, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-file-upload/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId, PanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -18,9 +18,9 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { BYTE_LIMIT, MAX_FILES, PACKAGE, PANEL, PRESET, type WorkbenchApi } from '../lib/contract.js'
 import { descriptors, NAMESPACE, type WorkbenchRemote } from '../lib/rpc.js'
 import { LABELS, NS, type WorkbenchKey } from './labels.js'
-import { Workbench } from './Workbench.js'
+import { Workbench, type WorkbenchProps } from './Workbench.js'
 
-export const inject = ['locale', 'slots', 'layout', 'uiWorkspace', 'fileUpload', 'remote']
+export const inject = ['locale', 'slots', 'layout', 'uiWorkspace', 'conversation', 'fileUpload', 'remote']
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -140,74 +140,135 @@ export function apply(ctx: Context): void {
     }
   }, 'resonance: panel selection')
 
-  function BoundWorkbench({ sessionId, title, t }: { sessionId: SessionId; title: string; t: PropsLocale<typeof NS>['t'] }) {
+  function BoundWorkbench({ sessionId, standalone, t }: Omit<WorkbenchProps, 'api'> & { sessionId: SessionId }) {
     const lifetime = useMemo(() => new AbortController(), [sessionId])
     useLayoutEffect(() => () => lifetime.abort(), [lifetime])
     const api = useMemo(() => apiFor(ctx, sessionId, lifetime.signal), [sessionId, lifetime])
-    return <Workbench api={api} title={title} close={close} t={t} />
+    return <Workbench api={api} standalone={standalone} t={t} />
   }
 
-  function Main({ useSessions, t }: PropsRuntime<'main'> & PropsLocale<typeof NS>) {
+  function FirstWorkbenchPanel({ useSessions, useRemoteAccess, t }: PropsRuntime<'main'> & PropsLocale<typeof NS>) {
     const sessionId = useSyncExternalStore(listen, getTarget)
-    const list: SessionListState = useSessions((state: SessionListState) => state)
-    if (sessionId !== null) {
-      return <BoundWorkbench key={sessionId} sessionId={sessionId} title={list.byId[sessionId]?.displayTitle ?? t('summary')} t={t} />
-    }
-    const entries = list.ids.map(id => list.byId[id]).filter(row => row?.projectionValues?.agentPreset === PRESET && row.origin !== 'subagent')
-    return <section className="resonance-catalog" aria-label={t('summary')}>
-      <style>{`
-        .resonance-catalog { min-height: 0; height: 100%; overflow: auto; color: var(--dsw-alias-label-primary); padding: calc(var(--dsh-frame-top-clearance, 0px) + 32px) clamp(16px, 5vw, 64px) 32px; }
-        html[data-windows-titlebar] .resonance-catalog { padding-top: 32px; }
-        .resonance-catalog h1 { margin: 0; font-size: 1.45rem; font-weight: 600; }
-        .resonance-catalog ul { margin: 22px 0; padding: 0; list-style: none; max-width: 720px; }
-        .resonance-catalog button { font: inherit; text-align: start; }
-        .resonance-catalog li button { color: inherit; background: transparent; border: 0; border-bottom: 1px solid var(--dsw-alias-border-l2); padding: 12px; width: 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; cursor: pointer; }
-        .resonance-catalog button:hover { background: var(--dsw-alias-interactive-bg-hover); }
-        .resonance-catalog time { color: var(--dsw-alias-label-secondary); white-space: nowrap; font-size: .82em; }
-      `}</style>
-      <h1>{t('summary')}</h1>
-      {entries.length === 0 ? <p>{t('workbenchListEmpty')}</p> : <ul>
-        {entries.map(row => <li key={row.id}><button type="button" onClick={() => {
-          ctx.uiWorkspace.openSession(row.id)
-          open(row.id)
-        }}>
-          <span>{row.displayTitle}</span>
-          <time dateTime={new Date(row.updatedAt).toISOString()}>{new Date(row.updatedAt).toLocaleString()}</time>
-        </button></li>)}
-      </ul>}
-    </section>
+    const title = useSessions((state: SessionListState) => sessionId === null ? undefined : state.byId[sessionId]?.displayTitle)
+    const allowed = useRemoteAccess(action)
+    if (!allowed || sessionId === null) return null
+    return <BoundWorkbench key={sessionId} sessionId={sessionId} t={t} standalone={{ title: title || t('summary'), close }} />
   }
 
-  function ConversationEntry({ sessionId, t, useSessions, usePanelInfo, useRemoteAccess }:
-    PropsRuntime<'conversation.hero.options'> & PropsLocale<typeof NS>) {
-    const preset = useSessions((state: SessionListState) => state.byId[sessionId]?.projectionValues?.agentPreset)
-    const activePanel = usePanelInfo((state: PanelInfo) => state.activePanelId)
+  function useWorkbenchAccess({ useProjection, useSession, useRemoteAccess }:
+    Pick<PropsRuntime<'conversation.view'>, 'useProjection' | 'useSession' | 'useRemoteAccess'>) {
+    const preset = useProjection('agentPreset')
+    const available = useSession((state: SessionSnapshot) => state.subagent === null && !state.removed)
     const allowed = useRemoteAccess(action)
+    return available && allowed && preset === PRESET
+  }
+
+  function SessionWorkbench(props: PropsRuntime<'conversation.view'> & PropsLocale<typeof NS>) {
+    const available = useWorkbenchAccess(props)
+    return available ? <BoundWorkbench key={props.sessionId} sessionId={props.sessionId} t={props.t} /> : null
+  }
+
+  function useComposerHint(sessionId: SessionId, available: boolean, reason: string) {
+    useEffect(() => {
+      if (!available) return
+      const blocks = ctx.conversation.blocks
+      const state = blocks.storeFor(sessionId)
+      const block = { reason }
+      const fill = () => {
+        if (state.getSnapshot() === undefined) blocks.set(sessionId, block)
+      }
+      const unsubscribe = state.subscribe(fill)
+      fill()
+      return () => {
+        unsubscribe()
+        if (state.getSnapshot() === block) blocks.set(sessionId, undefined)
+      }
+    }, [sessionId, available, reason])
+  }
+
+  let unregisterView: (() => void) | undefined
+  let viewUpdate: ReturnType<typeof setTimeout> | undefined
+  let disposed = false
+  function scheduleViewRegistration(visible: boolean) {
+    if (disposed) return
+    clearTimeout(viewUpdate)
+    // rc.5 refreshes every bound view when the roster changes. Allow Cordis to
+    // finish releasing the previous Session scope before publishing the roster.
+    viewUpdate = setTimeout(() => {
+      viewUpdate = undefined
+      if (visible) {
+        unregisterView ??= slot.inject('conversation.view', () => slot.register({
+          name: 'conversation.view', id: PANEL, order: 5, label: () => translate('tab'), locale: NS,
+        }, SessionWorkbench))
+      } else {
+        unregisterView?.()
+        unregisterView = undefined
+      }
+    }, 0)
+  }
+  ctx.effect(() => () => {
+    disposed = true
+    clearTimeout(viewUpdate)
+    unregisterView?.()
+  }, 'resonance: session view')
+
+  function SessionTabRegistration(props: PropsRuntime<'conversation.session.header.utilities'> & PropsLocale<typeof NS>) {
+    const available = useWorkbenchAccess(props)
+    useComposerHint(props.sessionId, available, props.t('composerHint'))
+    useLayoutEffect(() => {
+      if (!available) return
+      scheduleViewRegistration(true)
+      return () => scheduleViewRegistration(false)
+    }, [available])
+    return null
+  }
+
+  function HeroEntry(props: PropsRuntime<'conversation.hero.options'> & PropsLocale<typeof NS>) {
+    const { sessionId, t, usePanelInfo } = props
+    const available = useWorkbenchAccess(props)
+    const activePanel = usePanelInfo((state: PanelInfo) => state.activePanelId)
+    useComposerHint(sessionId, available, t('composerHint'))
     useLayoutEffect(() => {
       if (dismissed !== sessionId) dismissed = null
-      if (allowed && activePanel === null && preset === PRESET && dismissed !== sessionId) open(sessionId)
-    }, [allowed, activePanel, preset, sessionId])
-    if (!allowed || preset !== PRESET) return null
-    return <button type="button" style={entryStyle} onClick={() => open(sessionId)} title={t('openWorkbench')}>
+      if (available && activePanel === null && dismissed !== sessionId) open(sessionId)
+    }, [available, activePanel, sessionId])
+    if (!available) return null
+    return <button type="button" style={entryStyle} onClick={() => open(sessionId)}>
       <BookIcon /><span>{t('openWorkbench')}</span>
     </button>
   }
 
-  function RowEntry({ sessionId, useSessions, useRemoteAccess, t }:
-    PropsRuntime<'sidebar.workspaces.session.row.action'> & PropsLocale<typeof NS>) {
-    const preset = useSessions((state: SessionListState) => state.byId[sessionId]?.projectionValues?.agentPreset)
+  function RecoveryCatalog({ subject, useSessions, useRemoteAccess, t }:
+    PropsRuntime<'plugins.detail.section'> & PropsLocale<typeof NS>) {
+    const list: SessionListState = useSessions((state: SessionListState) => state)
     const allowed = useRemoteAccess(action)
-    if (!allowed || preset !== PRESET) return null
-    return <button type="button" style={entryStyle} title={t('openWorkbench')} aria-label={t('openWorkbench')} onClick={() => {
-      ctx.uiWorkspace.openSession(sessionId)
-      open(sessionId)
-    }}><BookIcon size={16} /></button>
+    if (!allowed || subject.kind !== 'bundle' || subject.pkg.name !== PACKAGE) return null
+    const entries = list.ids.map(id => list.byId[id]).filter(row =>
+      row?.blank && row.origin !== 'subagent' && row.projectionValues?.agentPreset === PRESET)
+    if (entries.length === 0) return null
+    return <section className="resonance-catalog" aria-label={t('unfinishedSessions')}>
+      <style>{`
+        .resonance-catalog h2 { margin: 0 0 8px; font-size: 1em; font-weight: 600; }
+        .resonance-catalog ul { margin: 0; padding: 0; list-style: none; }
+        .resonance-catalog button { color: inherit; background: transparent; border: 0; border-radius: var(--dsw-radius-sm, 6px); padding: 8px; width: 100%; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; cursor: pointer; font: inherit; text-align: start; }
+        .resonance-catalog button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+        .resonance-catalog time { color: var(--dsw-alias-label-secondary); }
+      `}</style>
+      <h2>{t('unfinishedSessions')}</h2>
+      <ul>
+        {entries.map(row => <li key={row.id}><button type="button" onClick={() => {
+          dismissed = null
+          ctx.uiWorkspace.openSession(row.id)
+        }}>
+          <span>{row.displayTitle || t('summary')}</span>
+          <time dateTime={new Date(row.updatedAt).toISOString()}>{new Date(row.updatedAt).toLocaleString()}</time>
+        </button></li>)}
+      </ul>
+    </section>
   }
 
-  slot.inject('main', () => slot.register({ name: 'main', key: PANEL, locale: NS }, Main))
-  slot.inject('sidebar.panellist', () => slot.register({ name: 'sidebar.panellist', id: PANEL, order: 20, label: () => translate('summary') },
-    ({ size }: PropsRuntime<'sidebar.panellist'>) => <BookIcon size={size} />))
-  slot.inject('conversation.hero.options', () => slot.register({ name: 'conversation.hero.options', id: PANEL, order: 45, locale: NS }, ConversationEntry))
-  slot.inject('conversation.session.header.utilities', () => slot.register({ name: 'conversation.session.header.utilities', id: PANEL, order: 45, locale: NS }, ConversationEntry))
-  slot.inject('sidebar.workspaces.session.row.action', () => slot.register({ name: 'sidebar.workspaces.session.row.action', id: PANEL, order: 60, locale: NS }, RowEntry))
+  slot.inject('main', () => slot.register({ name: 'main', key: PANEL, locale: NS }, FirstWorkbenchPanel))
+  slot.inject('conversation.hero.options', () => slot.register({ name: 'conversation.hero.options', id: PANEL, order: 45, locale: NS }, HeroEntry))
+  slot.inject('conversation.session.header.utilities', () => slot.register({ name: 'conversation.session.header.utilities', id: PANEL, locale: NS }, SessionTabRegistration))
+  slot.inject('plugins.detail.section', () => slot.register({ name: 'plugins.detail.section', id: PANEL, locale: NS }, RecoveryCatalog))
 }

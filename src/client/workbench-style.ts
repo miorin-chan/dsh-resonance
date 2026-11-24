@@ -19,8 +19,14 @@ export const workbenchStyle = `
   line-height: 1.5;
 }
 
-html[data-windows-titlebar] .dsh-resonance-workbench {
+html[data-windows-titlebar] .dsh-resonance-workbench,
+.dsh-resonance-workbench[data-conversation-composer-overlay] {
   --resonance-clearance: 0px;
+}
+
+.dsh-resonance-workbench[data-conversation-composer-overlay] {
+  --resonance-composer-clearance: var(--dsh-composer-height, 152px);
+  scroll-padding-block-end: var(--resonance-composer-clearance);
 }
 
 .dsh-resonance-workbench .resonance-inner {
@@ -105,7 +111,7 @@ html[data-windows-titlebar] .dsh-resonance-workbench {
   display: grid;
   align-items: start;
   gap: 24px;
-  padding-block: 20px 32px;
+  padding-block: 20px calc(32px + var(--resonance-composer-clearance, 0px));
 }
 
 .dsh-resonance-workbench :is(.resonance-materials, .resonance-annotations) {

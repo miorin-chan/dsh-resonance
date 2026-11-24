@@ -11,8 +11,7 @@ import { workbenchStyle } from './workbench-style.js'
 type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
 export interface WorkbenchProps {
   api: WorkbenchApi
-  title: string
-  close(): void
+  standalone?: { title: string; close(): void }
   t: Translate
 }
 
@@ -353,7 +352,7 @@ const NO_MATERIALS: readonly MaterialSummary[] = []
 const NO_ANNOTATIONS: readonly Annotation[] = []
 const IDLE_RUN: RunState = { kind: 'idle' }
 
-export function Workbench({ api, title, close, t }: WorkbenchProps) {
+export function Workbench({ api, standalone, t }: WorkbenchProps) {
   const { connection, retry } = useWorkbenchWatch(api)
   const snapshot = connection.snapshot
   const ready = connection.kind === 'live'
@@ -456,13 +455,17 @@ export function Workbench({ api, title, close, t }: WorkbenchProps) {
 
   const readerTranslation: (key: ReaderKey) => string = t
 
-  return <section className="dsh-resonance-workbench" aria-label={t('summary')}>
+  // dsh-client-ui-conversation 0.2.2-rc.5, ConversationRoot.module.css:
+  // this opt-in lets a view scroll independently of the resident composer.
+  return <section className="dsh-resonance-workbench" aria-label={t('summary')}
+    data-conversation-composer-overlay={standalone ? undefined : ''}>
     <style>{workbenchStyle}</style>
     <header className="resonance-toolbar">
       <div className="resonance-inner resonance-toolbar-row">
-        <button className="resonance-button resonance-icon-button" type="button" onClick={close}
-          aria-label={t('closeWorkbench')} title={t('closeWorkbench')}>×</button>
-        <h1 title={title}>{title}</h1>
+        {standalone && <>
+          <button className="resonance-button" type="button" onClick={standalone.close}>{t('returnToSession')}</button>
+          <h1 title={standalone.title}>{standalone.title}</h1>
+        </>}
         <RunControls api={api} ready={ready} run={snapshot?.run ?? IDLE_RUN} selected={selected} t={t} />
         {snapshot && <nav className="resonance-section-links" aria-label={t('summary')}>
           <button className="resonance-link" type="button" onClick={() => jumpToSection(materialsHeading)}>{t('materials')}</button>
