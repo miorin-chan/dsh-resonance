@@ -10,6 +10,7 @@ import {
   lineageOf, screenToWorld, zoomAtPoint, type Camera,
 } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
+import { formatInputError, formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 import { IconClose, IconLayers, UiButton, UiTooltip } from '../primitives.js'
 import { AnnotationNode } from './AnnotationNode.js'
@@ -19,8 +20,6 @@ import { ReaderFrame } from './ReaderFrame.js'
 import { ActivityDrawer, ModelFocusNode } from './ResonanceOverlay.js'
 import { SelectionBar } from './SelectionBar.js'
 
-type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
-
 export interface ResonanceCanvasProps {
   readonly api: WorkbenchApi
   t: Translate
@@ -29,7 +28,12 @@ export interface ResonanceCanvasProps {
 type Connection =
   | { kind: 'loading'; snapshot: WorkbenchSnapshot | null }
   | { kind: 'live'; snapshot: WorkbenchSnapshot }
-  | { kind: 'error'; snapshot: WorkbenchSnapshot | null; detail?: string }
+  | { kind: 'error'; snapshot: WorkbenchSnapshot | null; error?: unknown }
+
+type InlineErrorState =
+  | { readonly kind: 'key'; readonly key: WorkbenchKey }
+  | { readonly kind: 'error'; readonly error: unknown }
+  | null
 
 type InlineComposerState =
   | { readonly kind: 'anchor'; readonly anchor: Anchor; readonly quote: string | null; readonly x: number; readonly y: number }
@@ -65,8 +69,8 @@ function useWorkbenchWatch(api: WorkbenchApi) {
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    const fail = (detail?: string) => {
-      if (!signal.aborted) setConnection(({ snapshot }) => ({ kind: 'error', snapshot, detail }))
+    const fail = (error?: unknown) => {
+      if (!signal.aborted) setConnection(({ snapshot }) => ({ kind: 'error', snapshot, error }))
     }
 
     setConnection(({ snapshot }) => ({ kind: 'loading', snapshot }))
@@ -78,7 +82,7 @@ function useWorkbenchWatch(api: WorkbenchApi) {
         }
         fail()
       } catch (error) {
-        fail(error instanceof Error ? error.message : undefined)
+        fail(error)
       }
     })()
 
@@ -129,13 +133,13 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   const [inlineComposer, setInlineComposer] = useState<InlineComposerState | null>(null)
   const [inlineText, setInlineText] = useState('')
   const [inlineBusy, setInlineBusy] = useState(false)
-  const [inlineError, setInlineError] = useState<string | null>(null)
+  const [inlineError, setInlineError] = useState<InlineErrorState>(null)
 
   const [focusRequest, setFocusRequest] = useState<{ readonly key: number; readonly annotation: Annotation } | null>(null)
   const focusSeqRef = useRef(1)
   const [dismissedRunId, setDismissedRunId] = useState<string | null>(null)
-  const [mutationError, setMutationError] = useState<string | null>(null)
-  const [summonError, setSummonError] = useState<string | null>(null)
+  const [mutationError, setMutationError] = useState<{ readonly error: unknown; readonly fallback: WorkbenchKey } | null>(null)
+  const [summonError, setSummonError] = useState<{ readonly error: unknown } | null>(null)
 
   const activeSelected = useMemo(
     () => annotations.filter((a) => selectedIds.has(a.id)),
@@ -189,15 +193,15 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
     [lineageTargetId, annotations],
   )
 
-  const runMutation = useCallback(async (op: Mutation) => {
+  const runMutation = useCallback(async (op: Mutation, fallbackKey: WorkbenchKey = 'annotationError') => {
     setMutationError(null)
     try {
       await api.mutate(op)
     } catch (error) {
-      setMutationError(error instanceof Error ? error.message : t('annotationError'))
+      setMutationError({ error, fallback: fallbackKey })
       throw error
     }
-  }, [api, t])
+  }, [api])
   const runMutationRef = useRef(runMutation)
   runMutationRef.current = runMutation
 
@@ -507,7 +511,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
     if (!material) return
     setFocusedId(annotation.id)
     if (material.presentation === 'collapsed') {
-      await runMutation({ kind: 'present', materialId: material.id, presentation: 'expanded' })
+      await runMutation({ kind: 'present', materialId: material.id, presentation: 'expanded' }, 'presentError')
     }
     const targetBox = materialBoxes.get(material.id) ?? {
       x: material.layout.x,
@@ -543,7 +547,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   async function submitInlineComposer() {
     if (!inlineComposer || inlineBusy) return
     if (inlineComposer.kind === 'reply' && !inlineText.trim()) {
-      setInlineError(t('noTextOrAnchor'))
+      setInlineError({ kind: 'key', key: 'noTextOrAnchor' })
       return
     }
     setInlineBusy(true)
@@ -560,7 +564,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
       setInlineComposer(null)
       setInlineText('')
     } catch (error) {
-      setInlineError(error instanceof Error ? error.message : t('annotationError'))
+      setInlineError({ kind: 'error', error })
     } finally {
       setInlineBusy(false)
     }
@@ -572,7 +576,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
       await api.summon(ids)
       setDismissedRunId(null)
     } catch (error) {
-      setSummonError(error instanceof Error ? error.message : t('summonError'))
+      setSummonError({ error })
     }
   }
 
@@ -658,7 +662,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                 onCreateAnchor={openAnchorComposer}
                 onFocusAnnotation={handleFocusAnnotation}
                 onCollapse={async (id, excerpt) => {
-                  await runMutation({ kind: 'present', materialId: id, presentation: 'collapsed', excerpt })
+                  await runMutation({ kind: 'present', materialId: id, presentation: 'collapsed', excerpt }, 'presentError')
                 }}
                 t={t}
               />
@@ -716,7 +720,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                 onStartReply={openReplyComposer}
                 onJumpToAnchor={(ann) => void handleJumpToAnchor(ann)}
                 onExpandMaterial={async (materialId) => {
-                  await runMutation({ kind: 'present', materialId, presentation: 'expanded' })
+                  await runMutation({ kind: 'present', materialId, presentation: 'expanded' }, 'presentError')
                 }}
                 onEdit={async (id, revision, input) => {
                   await runMutation({ kind: 'edit', id, revision, annotation: input })
@@ -742,7 +746,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
               <div className="rc-inline-composer-head">
                 <strong>
                   {inlineComposer.kind === 'anchor'
-                    ? t('textHighlight')
+                    ? t(inlineComposer.anchor.kind === 'region' ? 'regionHighlight' : 'textHighlight')
                     : `${t('reply')} → ${inlineComposer.parent.code}`}
                 </strong>
                 <button type="button" className="rc-icon-btn" aria-label={t('cancel')} onClick={() => setInlineComposer(null)}>
@@ -770,7 +774,11 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                   }
                 }}
               />
-              {inlineError && <p className="rc-error-text" role="alert">{inlineError}</p>}
+              {inlineError && (
+                <p className="rc-error-text" role="alert">
+                  {inlineError.kind === 'key' ? t(inlineError.key) : formatWorkbenchError(inlineError.error, 'annotationError', t)}
+                </p>
+              )}
               <div className="rc-popover-actions">
                 <UiButton variant="ghost" size="sm" onClick={() => setInlineComposer(null)} disabled={inlineBusy}>
                   {t('cancel')}
@@ -849,6 +857,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
             <button
               type="button"
               className="rc-hud-btn rc-zoom-btn"
+              aria-label={t('resetZoom')}
               onClick={() => setCamera((c) => ({ ...c, zoom: clampZoom(1) }))}
             >
               {Math.round(camera.zoom * 100)}%
@@ -877,7 +886,9 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
               <span>{t('loading')}</span>
             ) : (
               <>
-                <span className="rc-error-text">{t('watchError')}{connection.detail ? ` ${connection.detail}` : ''}</span>
+                <span className="rc-error-text">
+                  {connection.error !== undefined ? formatWorkbenchError(connection.error, 'watchError', t) : t('watchError')}
+                </span>
                 <UiButton variant="outline" size="sm" onClick={retry}>{t('retry')}</UiButton>
               </>
             )}
@@ -887,7 +898,11 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
         {(snapshot?.inputError || mutationError) && (
           <div className="rc-banner rc-banner-error" role="alert">
             <span className="rc-error-text">
-              {snapshot?.inputError ? `${t('saveMaterialsError')} ${snapshot.inputError}` : mutationError}
+              {snapshot?.inputError
+                ? formatInputError(snapshot.inputError, t)
+                : mutationError
+                  ? formatWorkbenchError(mutationError.error, mutationError.fallback, t)
+                  : ''}
             </span>
             {snapshot?.inputError ? (
               <UiButton variant="outline" size="sm" onClick={() => void runMutation({ kind: 'retryInput' })}>
@@ -913,7 +928,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
             selected={activeSelected}
             selecting={selecting}
             running={activity.run.kind === 'running'}
-            summonError={summonError}
+            summonError={summonError ? formatWorkbenchError(summonError.error, 'summonError', t) : null}
             onSummon={handleSummon}
             onReplySelection={async (ids, text) => {
               await runMutation({ kind: 'add', annotation: { text, replyTo: ids, anchor: null } })
@@ -933,7 +948,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
               try {
                 await api.stop()
               } catch (error) {
-                setMutationError(error instanceof Error ? error.message : t('stopError'))
+                setMutationError({ error, fallback: 'stopError' })
               }
             }}
             onJumpToTarget={(target) => {

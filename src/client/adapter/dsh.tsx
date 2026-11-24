@@ -14,6 +14,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { PACKAGE, PRESET, type WorkbenchApi } from '../../lib/core/contract.js'
+import { WorkbenchError } from '../../lib/core/errors.js'
 import { descriptors, NAMESPACE, type WorkbenchRemote } from '../../lib/rpc.js'
 import { ResonanceCanvas } from '../canvas/ResonanceCanvas.js'
 import { LABELS, NS, type WorkbenchKey } from '../labels.js'
@@ -73,7 +74,7 @@ function apiFor(ctx: Context, sessionId: SessionId, lifetime: AbortSignal): Work
   const getRemote = (): WorkbenchRemote => {
     lifetime.throwIfAborted()
     const remote = ctx.get(`remote.${NAMESPACE}`) as WorkbenchRemote | undefined
-    if (!remote) throw new Error('The Resonance workbench is unavailable.')
+    if (!remote) throw new WorkbenchError('workbench-unavailable', 'The Resonance workbench is unavailable.')
     return remote
   }
   return {
@@ -141,6 +142,8 @@ export function apply(ctx: Context): void {
     const entries = list.ids.map((id) => list.byId[id]).filter((row) =>
       row?.blank && row.origin !== 'subagent' && row.projectionValues?.agentPreset === PRESET)
     if (entries.length === 0) return null
+    const activeLocale = ctx.locale.getLocale().active
+    const dateLocale = activeLocale === 'zh' ? 'zh-CN' : activeLocale
     return (
       <section className="resonance-catalog" aria-label={t('unfinishedSessions')}>
         <style>{`
@@ -156,7 +159,7 @@ export function apply(ctx: Context): void {
             <li key={row.id}>
               <button type="button" onClick={() => ctx.uiWorkspace.openSession(row.id)}>
                 <span>{row.displayTitle || t('summary')}</span>
-                <time dateTime={new Date(row.updatedAt).toISOString()}>{new Date(row.updatedAt).toLocaleString()}</time>
+                <time dateTime={new Date(row.updatedAt).toISOString()}>{new Date(row.updatedAt).toLocaleString(dateLocale)}</time>
               </button>
             </li>
           ))}

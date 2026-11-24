@@ -2,10 +2,9 @@ import { useState } from 'react'
 import type { LiveActivity } from '../../lib/core/contract.js'
 import { cubicEdgePath } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
+import { formatFocus, formatRunFailure, formatStep, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 import { IconChevron, IconClose, IconStop, IconThink, UiButton, UiMarkdown, UiStateDot, UiTextShimmer } from '../primitives.js'
-
-type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
 
 export function ModelFocusNode({
   activity, materialBoxes, annotationBoxes, t,
@@ -19,7 +18,7 @@ export function ModelFocusNode({
   if (run.kind !== 'running' || !focus) return null
 
   const targets: Box[] = []
-  if (focus.materialId) {
+  if ('materialId' in focus) {
     const box = materialBoxes.get(focus.materialId)
     if (box) targets.push(box)
   }
@@ -58,7 +57,7 @@ export function ModelFocusNode({
       >
         <UiStateDot state="ongoing" size={12} />
         <UiTextShimmer active className="rc-focus-label">
-          {focus.label || t('thinking')}
+          {formatFocus(focus, t)}
         </UiTextShimmer>
       </div>
     </>
@@ -98,13 +97,13 @@ export function ActivityDrawer({
         ? 'warning'
         : 'error'
   const latestStep = steps.at(-1)
-  const settledSummary = latestStep?.tool === 'finish_response' || latestStep?.summary === t(RUN_STATUS_KEY[run.kind])
+  const settledSummary = !latestStep || latestStep.detail.kind === 'finish-response'
     ? ''
-    : (latestStep?.summary ?? '')
+    : formatStep(latestStep, t)
   const summaryText = run.kind === 'failed'
-    ? run.message
+    ? formatRunFailure(run, t)
     : running && focus
-      ? focus.label
+      ? formatFocus(focus, t)
       : settledSummary
   const hasDetails = reasoning.trim().length > 0 || steps.length > 0
 
@@ -176,6 +175,7 @@ export function ActivityDrawer({
                 {steps.map((step) => {
                   const canJump = Boolean(step.materialId || step.annotationIds?.length)
                   const stepState = step.status === 'running' ? 'ongoing' : step.status === 'done' ? 'done' : 'error'
+                  const text = formatStep(step, t)
                   return (
                     <li key={step.callId}>
                       <UiStateDot state={stepState} size={10} />
@@ -188,10 +188,10 @@ export function ActivityDrawer({
                             annotationId: step.annotationIds?.[0],
                           })}
                         >
-                          {step.summary}
+                          {text}
                         </button>
                       ) : (
-                        <span>{step.summary}</span>
+                        <span>{text}</span>
                       )}
                     </li>
                   )

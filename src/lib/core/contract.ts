@@ -1,3 +1,5 @@
+import type { WorkbenchErrorCode, WorkbenchErrorParams } from './errors.js'
+
 /** Domain contract, spatial layout constants, and browser-to-host API types. */
 export const PACKAGE = '@miorin/dsh-resonance'
 export const PRESET = 'resonance'
@@ -72,28 +74,45 @@ export interface MaterialSummary {
   readonly layout: MaterialLayout
 }
 
+export type RunFailureCode = 'max-tokens' | 'unfinished' | 'no-tool-calls' | 'session-closed' | 'error'
+
 export type RunState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'running' | 'completed' | 'stopped'; readonly id: string }
-  | { readonly kind: 'failed'; readonly id: string; readonly message: string }
+  | { readonly kind: 'failed'; readonly id: string; readonly code: RunFailureCode; readonly message?: string }
+
+export type ActivityStepDetail =
+  | { readonly kind: 'list-annotations'; readonly codes?: readonly AnnotationCode[]; readonly count?: number }
+  | { readonly kind: 'list-materials'; readonly count?: number }
+  | { readonly kind: 'read-material'; readonly materialCode: MaterialCode; readonly page?: number }
+  | { readonly kind: 'add-annotation'; readonly createdCode?: AnnotationCode }
+  | { readonly kind: 'edit-annotation'; readonly targetCode: string }
+  | { readonly kind: 'mark-deletion'; readonly targetCode: string; readonly pending: boolean }
+  | { readonly kind: 'finish-response' }
 
 export interface ActivityStep {
   readonly callId: string
   readonly tool: string
   readonly status: 'running' | 'done' | 'error'
-  readonly summary: string
+  readonly detail: ActivityStepDetail
+  readonly errorCode?: WorkbenchErrorCode
+  readonly errorParams?: WorkbenchErrorParams
+  readonly errorMessage?: string
   readonly materialId?: string
   readonly page?: number
   readonly annotationIds?: readonly string[]
 }
 
-export interface ActivityFocus {
-  readonly kind: 'thinking' | 'reading-material' | 'reading-annotations' | 'writing'
-  readonly label: string
-  readonly materialId?: string
-  readonly page?: number
-  readonly annotationIds: readonly string[]
-}
+export type ActivityFocus =
+  | { readonly kind: 'thinking'; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'listing-annotations'; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'reading-annotations'; readonly codes: readonly AnnotationCode[]; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'listing-materials'; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'reading-material'; readonly materialId: string; readonly materialCode: MaterialCode; readonly page?: number; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'writing-annotation'; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'editing-annotation'; readonly targetCode: string; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'flagging-deletion'; readonly targetCode: string; readonly pending: boolean; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'finishing'; readonly annotationIds: readonly string[] }
 
 export interface LiveActivity {
   readonly run: RunState
@@ -104,11 +123,18 @@ export interface LiveActivity {
   readonly turnUpdatedIds: readonly string[]
 }
 
+export interface InputFailure {
+  readonly code?: WorkbenchErrorCode
+  readonly params?: WorkbenchErrorParams
+  readonly message?: string
+  readonly recordedInHistory?: boolean
+}
+
 export interface WorkbenchSnapshot {
   readonly materials: readonly MaterialSummary[]
   readonly annotations: readonly Annotation[]
   readonly activity: LiveActivity
-  readonly inputError?: string
+  readonly inputError?: InputFailure
 }
 
 export type PdfAssetKind = 'display' | 'worker' | 'cmaps' | 'standard_fonts'

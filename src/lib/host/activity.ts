@@ -1,6 +1,7 @@
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
-import type { ActivityFocus, ActivityStep, LiveActivity, RunState } from '../core/contract.js'
+import type { ActivityFocus, ActivityStep, ActivityStepDetail, LiveActivity, RunState } from '../core/contract.js'
+import type { WorkbenchErrorCode, WorkbenchErrorParams } from '../core/errors.js'
 
 const MAX_REASONING_CHARS = 24_000
 const MAX_STEPS = 32
@@ -50,7 +51,7 @@ export class ActivityTracker {
     this.sessions.set(sessionId, {
       run: { kind: 'running', id: messageId },
       reasoning: '',
-      focus: { kind: 'thinking', label: 'Thinking…', annotationIds: [] },
+      focus: { kind: 'thinking', annotationIds: [] },
       steps: [],
       turnCreatedIds: [],
       turnUpdatedIds: [],
@@ -65,7 +66,7 @@ export class ActivityTracker {
       const combined = state.reasoning + frame.chunk.text
       state.reasoning = combined.length > MAX_REASONING_CHARS ? combined.slice(-MAX_REASONING_CHARS) : combined
       if (!state.steps.some((step) => step.status === 'running')) {
-        state.focus = { kind: 'thinking', label: 'Thinking…', annotationIds: [] }
+        state.focus = { kind: 'thinking', annotationIds: [] }
       }
       this.scheduleNotify(sessionId)
       return
@@ -87,7 +88,10 @@ export class ActivityTracker {
     sessionId: string,
     callId: string,
     status: 'done' | 'error',
-    summary?: string,
+    update?: {
+      readonly detail?: ActivityStepDetail
+      readonly error?: { readonly code?: WorkbenchErrorCode; readonly params?: WorkbenchErrorParams; readonly message?: string }
+    },
     mutated?: { readonly createdId?: string; readonly updatedId?: string },
   ): void {
     this.clearTimer(sessionId)
@@ -99,7 +103,10 @@ export class ActivityTracker {
         ? {
             ...step,
             status,
-            ...(summary !== undefined ? { summary } : {}),
+            ...(update?.detail !== undefined ? { detail: update.detail } : {}),
+            ...(update?.error?.code !== undefined ? { errorCode: update.error.code } : {}),
+            ...(update?.error?.params !== undefined ? { errorParams: update.error.params } : {}),
+            ...(update?.error?.message !== undefined ? { errorMessage: update.error.message } : {}),
             ...(linkedId && !step.annotationIds?.length ? { annotationIds: [linkedId] } : {}),
           }
         : step
@@ -111,7 +118,7 @@ export class ActivityTracker {
       state.turnUpdatedIds.push(mutated.updatedId)
     }
     if (!state.steps.some((step) => step.status === 'running') && state.run.kind === 'running') {
-      state.focus = { kind: 'thinking', label: 'Thinking…', annotationIds: [] }
+      state.focus = { kind: 'thinking', annotationIds: [] }
     }
     this.notify(sessionId)
   }

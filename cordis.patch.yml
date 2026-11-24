@@ -6,7 +6,7 @@
       config:
         id: resonance
         name: 共振模式 · Resonance
-        description: Read originals and respond in annotations.
+        description: 共读原件，以批注回应 · Read originals and respond in annotations.
         order: 15
         plugins:
           - id: persona

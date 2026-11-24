@@ -6,6 +6,7 @@ import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
 import { MAX_QUOTE, MAX_TEXT, type AnnotationInput } from '../core/contract.js'
+import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, editAnnotation, markAnnotationDeletion, resolveAnnotation, resolveMaterial,
 } from '../core/graph.js'
@@ -51,11 +52,20 @@ const TOOL_OUTPUT: ToolDefinition['output'] = {
 
 function resolveToolInput(record: SessionRecord, input: z.output<typeof toolAnnotationInput>): AnnotationInput {
   const replyTo = input.replyTo.map((ref) => resolveAnnotation(record, ref).id)
-  if (new Set(replyTo).size !== replyTo.length) throw new Error('replyTo targets must be distinct.')
+  if (new Set(replyTo).size !== replyTo.length) throw new WorkbenchError('duplicate-ids', 'replyTo targets must be distinct.')
   const anchor = input.anchor
     ? { ...input.anchor, materialId: resolveMaterial(record, input.anchor.materialId).id }
     : null
   return { text: input.text, replyTo, anchor }
+}
+
+function stepError(error: unknown) {
+  const classified = classifyWorkbenchError(error)
+  return {
+    error: classified
+      ? { code: classified.code, ...(classified.params ? { params: classified.params } : {}) }
+      : { message: error instanceof Error ? error.message : String(error) },
+  }
 }
 
 export function modelTools(host: WorkbenchHost): ToolDefinition[] {
@@ -88,22 +98,24 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const record = host.store.read(sessionId)
         const resolved = ids?.map((ref) => resolveAnnotation(record, ref))
         const targetIds = resolved?.map((item) => item.id) ?? []
-        const label = resolved?.length
-          ? `Reading ${resolved.map((item) => item.code).slice(0, 4).join(', ')}`
-          : 'Listing annotations'
+        const codes = resolved?.length ? resolved.map((item) => item.code) : undefined
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'list_annotations', summary: label, annotationIds: targetIds },
-          { kind: 'reading-annotations', label, annotationIds: targetIds },
+          { callId: exec.callId, tool: 'list_annotations', detail: { kind: 'list-annotations', ...(codes ? { codes } : {}) }, annotationIds: targetIds },
+          codes
+            ? { kind: 'reading-annotations', codes, annotationIds: targetIds }
+            : { kind: 'listing-annotations', annotationIds: [] },
         )
         try {
           const result = resolved
             ? { items: resolved, nextOffset: null }
             : paginate(record.annotations, offset, limit)
-          host.activity.toolEnd(sessionId, exec.callId, 'done', `${result.items.length} annotation(s)`)
+          host.activity.toolEnd(sessionId, exec.callId, 'done', {
+            detail: { kind: 'list-annotations', ...(codes ? { codes } : {}), count: result.items.length },
+          })
           return result
         } catch (error) {
-          host.activity.toolEnd(sessionId, exec.callId, 'error', error instanceof Error ? error.message : String(error))
+          host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
         }
       },
@@ -117,17 +129,17 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const sessionId = run.agent.id
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'list_materials', summary: 'Listing materials' },
-          { kind: 'reading-material', label: 'Listing materials', annotationIds: [] },
+          { callId: exec.callId, tool: 'list_materials', detail: { kind: 'list-materials' } },
+          { kind: 'listing-materials', annotationIds: [] },
         )
         try {
           const { materials } = host.store.read(sessionId)
           const page = paginate(materials, offset, limit)
           const items = page.items.map(({ attachmentId, image, layout, ...item }) => item)
-          host.activity.toolEnd(sessionId, exec.callId, 'done', `${items.length} material(s)`)
+          host.activity.toolEnd(sessionId, exec.callId, 'done', { detail: { kind: 'list-materials', count: items.length } })
           return { ...page, items }
         } catch (error) {
-          host.activity.toolEnd(sessionId, exec.callId, 'error', error instanceof Error ? error.message : String(error))
+          host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
         }
       },
@@ -141,18 +153,18 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const sessionId = run.agent.id
         const material = resolveMaterial(host.store.read(sessionId), args.materialId)
         const pageNum = material.format === 'pdf' ? args.page : undefined
-        const label = pageNum ? `Reading ${material.code} p.${pageNum}` : `Reading ${material.code}`
+        const detail = { kind: 'read-material' as const, materialCode: material.code, ...(pageNum !== undefined ? { page: pageNum } : {}) }
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'read_material', summary: label, materialId: material.id, page: pageNum },
-          { kind: 'reading-material', label, materialId: material.id, page: pageNum, annotationIds: [] },
+          { callId: exec.callId, tool: 'read_material', detail, materialId: material.id, page: pageNum },
+          { kind: 'reading-material', materialId: material.id, materialCode: material.code, ...(pageNum !== undefined ? { page: pageNum } : {}), annotationIds: [] },
         )
         try {
           const result = await readForModel(host, material, args, exec)
-          host.activity.toolEnd(sessionId, exec.callId, 'done', label)
+          host.activity.toolEnd(sessionId, exec.callId, 'done', { detail })
           return result
         } catch (error) {
-          host.activity.toolEnd(sessionId, exec.callId, 'error', error instanceof Error ? error.message : String(error))
+          host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
         }
       },
@@ -166,8 +178,8 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const sessionId = run.agent.id
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'add_annotation', summary: 'Writing annotation' },
-          { kind: 'writing', label: 'Writing annotation', annotationIds: [] },
+          { callId: exec.callId, tool: 'add_annotation', detail: { kind: 'add-annotation' } },
+          { kind: 'writing-annotation', annotationIds: [] },
         )
         try {
           const created = await host.store.update(sessionId, exec.signal, async (record) => {
@@ -175,10 +187,16 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
             await host.validateAnchor(record, canonical, exec.signal)
             return addAnnotation(record, canonical, 'model', { turn: run.turn })
           })
-          host.activity.toolEnd(sessionId, exec.callId, 'done', `Added ${created.code}`, { createdId: created.id })
+          host.activity.toolEnd(
+            sessionId,
+            exec.callId,
+            'done',
+            { detail: { kind: 'add-annotation', createdCode: created.code } },
+            { createdId: created.id },
+          )
           return { id: created.id, code: created.code, revision: created.revision }
         } catch (error) {
-          host.activity.toolEnd(sessionId, exec.callId, 'error', error instanceof Error ? error.message : String(error))
+          host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
         }
       },
@@ -191,11 +209,11 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const preTarget = host.store.read(sessionId).annotations.find((item) => item.id === args.id || item.code === args.id.trim().toUpperCase())
-        const label = `Editing ${preTarget?.code ?? args.id}`
+        const targetCode = preTarget?.code ?? args.id
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'edit_annotation', summary: label, ...(preTarget ? { annotationIds: [preTarget.id] } : {}) },
-          { kind: 'writing', label, annotationIds: preTarget ? [preTarget.id] : [] },
+          { callId: exec.callId, tool: 'edit_annotation', detail: { kind: 'edit-annotation', targetCode }, ...(preTarget ? { annotationIds: [preTarget.id] } : {}) },
+          { kind: 'editing-annotation', targetCode, annotationIds: preTarget ? [preTarget.id] : [] },
         )
         try {
           const updated = await host.store.update(sessionId, exec.signal, async (record) => {
@@ -204,10 +222,16 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
             await host.validateAnchor(record, canonical, exec.signal)
             return editAnnotation(record, target.id, args.revision, canonical)
           })
-          host.activity.toolEnd(sessionId, exec.callId, 'done', `Updated ${updated.code}`, { updatedId: updated.id })
+          host.activity.toolEnd(
+            sessionId,
+            exec.callId,
+            'done',
+            { detail: { kind: 'edit-annotation', targetCode: updated.code } },
+            { updatedId: updated.id },
+          )
           return { id: updated.id, code: updated.code, revision: updated.revision }
         } catch (error) {
-          host.activity.toolEnd(sessionId, exec.callId, 'error', error instanceof Error ? error.message : String(error))
+          host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
         }
       },
@@ -220,18 +244,24 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const preTarget = host.store.read(sessionId).annotations.find((item) => item.id === id || item.code === id.trim().toUpperCase())
-        const label = `${pending ? 'Flagging' : 'Unflagging'} ${preTarget?.code ?? id}`
+        const targetCode = preTarget?.code ?? id
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'mark_annotation_for_deletion', summary: label, ...(preTarget ? { annotationIds: [preTarget.id] } : {}) },
-          { kind: 'writing', label, annotationIds: preTarget ? [preTarget.id] : [] },
+          { callId: exec.callId, tool: 'mark_annotation_for_deletion', detail: { kind: 'mark-deletion', targetCode, pending }, ...(preTarget ? { annotationIds: [preTarget.id] } : {}) },
+          { kind: 'flagging-deletion', targetCode, pending, annotationIds: preTarget ? [preTarget.id] : [] },
         )
         try {
           const item = await host.store.update(sessionId, exec.signal, (record) => markAnnotationDeletion(record, id, revision, pending))
-          host.activity.toolEnd(sessionId, exec.callId, 'done', `${pending ? 'Flagged' : 'Kept'} ${item.code}`, { updatedId: item.id })
+          host.activity.toolEnd(
+            sessionId,
+            exec.callId,
+            'done',
+            { detail: { kind: 'mark-deletion', targetCode: item.code, pending } },
+            { updatedId: item.id },
+          )
           return { id: item.id, code: item.code, revision: item.revision, pendingDeletion: item.pendingDeletion }
         } catch (error) {
-          host.activity.toolEnd(sessionId, exec.callId, 'error', error instanceof Error ? error.message : String(error))
+          host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
         }
       },
@@ -245,12 +275,12 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const sessionId = run.agent.id
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'finish_response', summary: 'Finishing response' },
-          { kind: 'writing', label: 'Finishing response', annotationIds: [] },
+          { callId: exec.callId, tool: 'finish_response', detail: { kind: 'finish-response' } },
+          { kind: 'finishing', annotationIds: [] },
         )
         exec.concludeTurn()
         run.finished = true
-        host.activity.toolEnd(sessionId, exec.callId, 'done', 'Response complete')
+        host.activity.toolEnd(sessionId, exec.callId, 'done', { detail: { kind: 'finish-response' } })
         return { completed: true }
       },
     ),

@@ -1,13 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
 import type { Anchor, Annotation, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
+import { formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 import {
   IconCheck, IconClose, IconEdit, IconLink, IconReply, IconTrash,
   UiButton, UiFileIcon, UiMarkdown, UiTooltip,
 } from '../primitives.js'
 
-type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
+type EditErrorState =
+  | { readonly kind: 'key'; readonly key: WorkbenchKey }
+  | { readonly kind: 'error'; readonly error: unknown }
+  | null
 
 export interface AnnotationNodeProps {
   readonly annotation: Annotation
@@ -76,7 +80,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
   const [draftReplyTo, setDraftReplyTo] = useState<readonly string[]>(replyTo)
   const [editRevision, setEditRevision] = useState(revision)
   const [saving, setSaving] = useState(false)
-  const [editError, setEditError] = useState<string | null>(null)
+  const [editError, setEditError] = useState<EditErrorState>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
   const cardRef = useRef<HTMLElement>(null)
@@ -115,7 +119,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
   async function saveEdit() {
     if (saving || busy) return
     if (anchor === null && !draftText.trim()) {
-      setEditError(t('noTextOrAnchor'))
+      setEditError({ kind: 'key', key: 'noTextOrAnchor' })
       return
     }
     setSaving(true)
@@ -124,7 +128,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
       await onEdit(id, editRevision, { text: draftText, replyTo: draftReplyTo, anchor })
       setEditing(false)
     } catch (error) {
-      setEditError(error instanceof Error ? error.message : t('annotationError'))
+      setEditError({ kind: 'error', error })
     } finally {
       setSaving(false)
     }
@@ -152,6 +156,9 @@ export function AnnotationNode(props: AnnotationNodeProps) {
   }
 
   const replyOptions = allAnnotations.filter((item) => item.id !== id)
+  const editErrorText = editError
+    ? (editError.kind === 'key' ? t(editError.key) : formatWorkbenchError(editError.error, 'annotationError', t))
+    : null
 
   return (
     <article
@@ -192,7 +199,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
           {isArticle && material && <span className="rc-code-pill rc-code-pill-material">{material.code}</span>}
           <span className="rc-author-badge" data-author={author}>{t(author === 'user' ? 'you' : 'model')}</span>
           <span className="rc-kind-label">{annotationKind(anchor, t)}</span>
-          {anchor && 'page' in anchor && <span className="rc-kind-label">p.{anchor.page}</span>}
+          {anchor && 'page' in anchor && <span className="rc-kind-label">{t('pageShort', { page: anchor.page })}</span>}
           {turnBadge && (
             <span className="rc-turn-badge" data-kind={turnBadge}>
               {t(turnBadge === 'new' ? 'newInTurn' : 'updatedInTurn')}
@@ -304,7 +311,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
               </UiButton>
             </div>
           )}
-          {editError && <p className="rc-error-text" role="alert">{editError}</p>}
+          {editErrorText && <p className="rc-error-text" role="alert">{editErrorText}</p>}
           <div className="rc-popover-actions">
             <UiButton variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={saving}>
               {t('cancel')}
@@ -334,10 +341,12 @@ export function AnnotationNode(props: AnnotationNodeProps) {
             <button
               type="button"
               className="rc-link-chip"
+              title={t('showInReader')}
+              aria-label={`${t('showInReader')} (${material.code}${'page' in anchor ? ` · ${t('pageShort', { page: anchor.page })}` : ''})`}
               onClick={() => onJumpToAnchor(annotation)}
             >
               <IconLink />
-              <span>{material.code}{'page' in anchor ? ` · p.${anchor.page}` : ''}</span>
+              <span>{material.code}{'page' in anchor ? ` · ${t('pageShort', { page: anchor.page })}` : ''}</span>
             </button>
           )}
           {replyTo.map((targetId) => {
@@ -347,6 +356,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
                 key={targetId}
                 type="button"
                 className="rc-link-chip"
+                aria-label={`${t('inReplyTo')} ${target.code}`}
                 onClick={() => onFocus(targetId)}
               >
                 <span>↩ {target.code}</span>

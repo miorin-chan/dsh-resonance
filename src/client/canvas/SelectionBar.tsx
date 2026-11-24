@@ -1,9 +1,13 @@
 import { useState } from 'react'
 import type { Annotation } from '../../lib/core/contract.js'
+import { formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 import { UiButton } from '../primitives.js'
 
-type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
+type ReplyErrorState =
+  | { readonly kind: 'key'; readonly key: WorkbenchKey }
+  | { readonly kind: 'error'; readonly error: unknown }
+  | null
 
 export interface SelectionBarProps {
   readonly selected: readonly Annotation[]
@@ -23,7 +27,7 @@ export function SelectionBar({
   const [replyOpen, setReplyOpen] = useState(false)
   const [replyText, setReplyText] = useState('')
   const [replyBusy, setReplyBusy] = useState(false)
-  const [replyError, setReplyError] = useState<string | null>(null)
+  const [replyError, setReplyError] = useState<ReplyErrorState>(null)
   const [summonBusy, setSummonBusy] = useState(false)
 
   if (selected.length === 0 && !selecting) return null
@@ -31,11 +35,14 @@ export function SelectionBar({
   const ids = selected.map((item) => item.id)
   const codes = selected.map((item) => item.code)
   const codeSummary = codes.length <= 4 ? codes.join(', ') : `${codes.slice(0, 4).join(', ')} +${codes.length - 4}`
+  const replyErrorText = replyError
+    ? (replyError.kind === 'key' ? t(replyError.key) : formatWorkbenchError(replyError.error, 'annotationError', t))
+    : null
 
   async function submitReply() {
     if (replyBusy) return
     if (!replyText.trim()) {
-      setReplyError(t('noTextOrAnchor'))
+      setReplyError({ kind: 'key', key: 'noTextOrAnchor' })
       return
     }
     setReplyBusy(true)
@@ -45,7 +52,7 @@ export function SelectionBar({
       setReplyText('')
       setReplyOpen(false)
     } catch (error) {
-      setReplyError(error instanceof Error ? error.message : t('annotationError'))
+      setReplyError({ kind: 'error', error })
     } finally {
       setReplyBusy(false)
     }
@@ -87,7 +94,7 @@ export function SelectionBar({
               }
             }}
           />
-          {replyError && <p className="rc-error-text" role="alert">{replyError}</p>}
+          {replyErrorText && <p className="rc-error-text" role="alert">{replyErrorText}</p>}
           <div className="rc-popover-actions">
             <UiButton variant="ghost" size="sm" onClick={() => setReplyOpen(false)} disabled={replyBusy}>
               {t('cancel')}

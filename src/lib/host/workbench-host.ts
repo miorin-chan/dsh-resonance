@@ -7,7 +7,8 @@ import type { GenerateOptions, MessageId, StreamChunk, UserMessage } from '@deep
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type PdfAssetKind, type RunState } from '../core/contract.js'
+import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type InputFailure, type PdfAssetKind, type RunState } from '../core/contract.js'
+import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, addMaterial, checkAnnotation, deleteAnnotation, editAnnotation,
   markAnnotationDeletion, moveAnnotation, moveMaterial, presentMaterial,
@@ -32,7 +33,7 @@ export class WorkbenchHost {
   private readonly running = new Map<string, ActiveRun & { signal?: AbortSignal }>()
   private readonly claimedInputs = new WeakMap<Agent, Map<MessageId, UserMessage>>()
   private readonly inheritedInputs = new WeakMap<Agent, ReadonlySet<MessageId>>()
-  private readonly inputFailures = new Map<SessionId, Map<MessageId, string>>()
+  private readonly inputFailures = new Map<SessionId, Map<MessageId, InputFailure>>()
   private readonly inputLifetime = new AbortController()
   readonly activity: ActivityTracker
 
@@ -41,7 +42,9 @@ export class WorkbenchHost {
   }
 
   private assertPreset(session: Session): void {
-    if (this.ctx.agentPresets.presetForSession(session) !== PRESET) throw new Error('Open a session with the Resonance preset.')
+    if (this.ctx.agentPresets.presetForSession(session) !== PRESET) {
+      throw new WorkbenchError('wrong-preset', 'Open a session with the Resonance preset.')
+    }
   }
 
   private async assertSession(id: SessionId, signal: AbortSignal): Promise<void> {
@@ -88,14 +91,16 @@ export class WorkbenchHost {
     const material = resolveMaterial(record, anchor.materialId)
     const bytes = await readOriginal(this.ctx.attachments, material, signal)
     if (new TextDecoder().decode(bytes).slice(anchor.start, anchor.end) !== anchor.quote) {
-      throw new Error('The quoted text does not match the original.')
+      throw new WorkbenchError('quote-mismatch', 'The quoted text does not match the original.')
     }
   }
 
   async mutate(id: SessionId, operation: Operation, signal: AbortSignal): Promise<void> {
     if (operation.kind === 'retryInput') {
       const agent = await this.resolveAgent(id, signal)
-      if (agent.status !== 'idle') throw new Error('Wait for the current turn to finish before retrying the save.')
+      if (agent.status !== 'idle') {
+        throw new WorkbenchError('retry-while-busy', 'Wait for the current turn to finish before retrying the save.')
+      }
       return this.drainWhileIdle(agent, true)
     }
     await this.store.update(id, signal, async (record) => {
@@ -167,7 +172,7 @@ export class WorkbenchHost {
           this.assertPreset(agent.session)
           if (record.submissions.includes(message.id)) return
           if (message.content.filter((part) => part.type === 'file' || part.type === 'image').length > MAX_FILES) {
-            throw new Error(`A submission can include at most ${MAX_FILES} attachments.`)
+            throw new WorkbenchError('too-many-files', `A submission can include at most ${MAX_FILES} attachments.`, { max: MAX_FILES })
           }
           const text: string[] = []
           for (const part of message.content) {
@@ -176,23 +181,32 @@ export class WorkbenchHost {
             if (part.type === 'image') addMaterial(record, describeImage(part.attachment))
           }
           const insight = text.join('\n\n')
-          if (insight.length > MAX_TEXT) throw new Error(`An insight must be at most ${MAX_TEXT} characters.`)
+          if (insight.length > MAX_TEXT) {
+            throw new WorkbenchError('text-too-long', `An insight must be at most ${MAX_TEXT} characters.`, { max: MAX_TEXT })
+          }
           if (insight.trim()) addAnnotation(record, { text: insight, replyTo: [], anchor: null }, 'user')
           record.submissions.push(message.id)
         })
       }
     } catch (error) {
-      let messageText = error instanceof Error ? error.message : String(error)
+      const classified = classifyWorkbenchError(error)
+      let recordedInHistory = false
       if (this.ctx.agents.get(id) === agent && !this.pendingInputs(agent).some((input) => input.id === message.id)) {
         try {
           agent.inbox.append('next-turn', message)
         } catch {
-          messageText += ' The native submission is recorded in the session history.'
+          recordedInHistory = true
         }
+      }
+      const failure: InputFailure = {
+        ...(classified
+          ? { code: classified.code, ...(classified.params ? { params: classified.params } : {}) }
+          : { message: error instanceof Error ? error.message : String(error) }),
+        ...(recordedInHistory ? { recordedInHistory: true } : {}),
       }
       let failures = this.inputFailures.get(id)
       if (!failures) this.inputFailures.set(id, failures = new Map())
-      failures.set(message.id, messageText)
+      failures.set(message.id, failure)
       this.store.notify(id)
       return false
     } finally {
@@ -256,18 +270,22 @@ export class WorkbenchHost {
   async summon(id: SessionId, refs: readonly string[], signal: AbortSignal): Promise<void> {
     await this.store.serial(id, signal, async () => {
       await this.assertSession(id, signal)
-      if (!refs.length) throw new Error('Select at least one annotation.')
+      if (!refs.length) throw new WorkbenchError('empty-selection', 'Select at least one annotation.')
       const record = this.store.read(id)
       const canonicalIds = refs.map((ref) => resolveAnnotation(record, ref).id)
-      if (new Set(canonicalIds).size !== canonicalIds.length) throw new Error('IDs must be distinct.')
+      if (new Set(canonicalIds).size !== canonicalIds.length) throw new WorkbenchError('duplicate-ids', 'IDs must be distinct.')
       const agent = await this.resolveAgent(id, signal)
-      if (!this.ctx.tools.get('finish_response', agent)) throw new Error('The Resonance preset tools are unavailable.')
-      if (this.running.has(id) || agent.status !== 'idle') throw new Error('Wait for the current response or stop it first.')
+      if (!this.ctx.tools.get('finish_response', agent)) {
+        throw new WorkbenchError('tools-unavailable', 'The Resonance preset tools are unavailable.')
+      }
+      if (this.running.has(id) || agent.status !== 'idle') {
+        throw new WorkbenchError('response-busy', 'Wait for the current response or stop it first.')
+      }
       for (const message of this.pendingInputs(agent)) {
         if (message.source.kind === SUMMON_SOURCE || message.source.kind === MATERIAL_SOURCE) agent.inbox.remove(message.id)
       }
       if (agent.inbox.nextTurn.length || agent.inbox.nextStep.length) {
-        throw new Error('Clear pending chat messages before summoning the model.')
+        throw new WorkbenchError('pending-messages', 'Clear pending chat messages before summoning the model.')
       }
       const message = summonMessage(record, canonicalIds)
       const run = {
@@ -300,7 +318,7 @@ export class WorkbenchHost {
   active(exec: ToolRunContext): ActiveRun {
     const run = exec.agent && this.running.get(exec.agent.id)
     if (!run || run.agent !== exec.agent || !run.entered || run.finished || run.stopping) {
-      throw new Error('The workbench has no active response.')
+      throw new WorkbenchError('no-active-response', 'The workbench has no active response.')
     }
     exec.signal.throwIfAborted()
     return run
@@ -363,7 +381,7 @@ export class WorkbenchHost {
     })
     ctx.on('agent/disposed', ({ agent }) => {
       const run = this.running.get(agent.id)
-      if (run?.agent === agent) this.settle(agent.id, { kind: 'failed', id: run.messageId, message: 'The session closed during the response.' })
+      if (run?.agent === agent) this.settle(agent.id, { kind: 'failed', id: run.messageId, code: 'session-closed' })
     })
   }
 
@@ -374,7 +392,7 @@ export class WorkbenchHost {
     const run = this.running.get(agent.id)
     if (!run?.entered || run.agent !== agent || run.finished || run.stopping
       || options.purpose !== undefined || options.signal !== run.signal) {
-      throw new Error('A Resonance session only calls a model for its requested response.')
+      throw new WorkbenchError('no-active-response', 'A Resonance session only calls a model for its requested response.')
     }
     return toolOnly(next())
   }

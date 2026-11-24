@@ -3,11 +3,9 @@ import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode, RefObject }
 import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask, TextLayer } from 'pdfjs-dist'
 import { MAX_QUOTE, type Anchor, type Annotation, type MaterialSummary, type Rect, type WorkbenchApi } from '../../lib/core/contract.js'
 import type { Box } from '../../lib/core/layout.js'
-import type { WorkbenchKey } from '../labels.js'
+import type { Translate } from '../format.js'
 import { formatFileSize, IconChevron, IconClose, IconDownload, IconFullscreen, UiButton, UiFileIcon, UiLightbox, UiMarkdown, UiTooltip } from '../primitives.js'
 import { createPdfDataFactory, loadPdfRuntime, type PdfJsModule } from './pdf-runtime.js'
-
-type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
 
 export interface ReaderFrameProps {
   readonly material: MaterialSummary
@@ -307,7 +305,7 @@ export function ReaderFrame(props: ReaderFrameProps) {
         className="rc-reader-resize"
         role="separator"
         aria-orientation="horizontal"
-        aria-label="Resize reader"
+        aria-label={t('resizeReader')}
         onPointerDown={(event) => {
           if (event.button !== 0) return
           event.stopPropagation()
@@ -336,7 +334,7 @@ function TextAndMarkdownViewer({
 }) {
   const isMarkdown = material.format === 'markdown'
   const [mode, setMode] = useState<'rendered' | 'source'>(isMarkdown ? 'rendered' : 'source')
-  const [notice, setNotice] = useState<string | null>(null)
+  const [showSourceNotice, setShowSourceNotice] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const sourceRef = useRef<HTMLPreElement>(null)
   const targetRef = useRef<HTMLElement>(null)
@@ -385,7 +383,7 @@ function TextAndMarkdownViewer({
   }, [mode, focusRequest])
 
   function captureHighlight() {
-    setNotice(null)
+    setShowSourceNotice(false)
     if (mode === 'source') {
       const root = sourceRef.current
       const range = selectedRange(root)
@@ -420,7 +418,7 @@ function TextAndMarkdownViewer({
     }
     root.ownerDocument.getSelection()?.removeAllRanges()
     setMode('source')
-    setNotice(t('highlightNotFoundInSource'))
+    setShowSourceNotice(true)
   }
 
   const captureHighlightRef = useRef(captureHighlight)
@@ -454,7 +452,7 @@ function TextAndMarkdownViewer({
 
   return (
     <div className="rc-text-reader">
-      {notice && <p className="rc-inline-notice" role="status">{notice}</p>}
+      {showSourceNotice && <p className="rc-inline-notice" role="status">{t('highlightNotFoundInSource')}</p>}
       {mode === 'rendered' ? (
         <div className="rc-markdown-surface" ref={containerRef}>
           {textHighlights.length > 0 && (

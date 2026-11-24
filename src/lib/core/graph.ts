@@ -3,6 +3,7 @@ import {
   READER_MAX_SIZE, READER_MIN_SIZE,
   type Anchor, type Annotation, type AnnotationInput, type MaterialPresentation,
 } from './contract.js'
+import { WorkbenchError } from './errors.js'
 import { placeNewAnnotation, placeNewMaterial } from './layout.js'
 import type { SessionRecord, StoredMaterial } from './schema.js'
 
@@ -38,15 +39,15 @@ export function resolveMaterial(record: SessionRecord, ref: string): StoredMater
   const normalized = ref.trim().toUpperCase()
   const byCode = record.materials.find((item) => item.code === normalized)
   if (byCode) return byCode
-  throw new Error('This original does not belong to the current workbench.')
+  throw new WorkbenchError('material-not-found', 'This original does not belong to the current workbench.')
 }
 
 export function resolveAnnotation(record: SessionRecord, ref: string, revision?: number): StoredAnnotation {
   const normalized = ref.trim().toUpperCase()
   const annotation = record.annotations.find((item) => item.id === ref || item.code === normalized)
-  if (!annotation) throw new Error('This annotation is no longer in the workbench.')
+  if (!annotation) throw new WorkbenchError('annotation-not-found', 'This annotation is no longer in the workbench.')
   if (revision !== undefined && annotation.revision !== revision) {
-    throw new Error('This annotation has changed. Review its latest revision.')
+    throw new WorkbenchError('annotation-conflict', 'This annotation has changed. Review its latest revision.')
   }
   return annotation
 }
@@ -69,13 +70,13 @@ function wouldFormCycle(record: SessionRecord, editingId: string, replyTo: reado
 /** Both browser and model call the same validators before writing an annotation. */
 export function checkAnnotation(record: SessionRecord, input: AnnotationInput, editingId?: string): void {
   const { anchor, replyTo, text } = input
-  if (anchor === null && !text.trim()) throw new Error('An insight needs text or an original position.')
+  if (anchor === null && !text.trim()) throw new WorkbenchError('insight-empty', 'An insight needs text or an original position.')
   for (const target of replyTo) {
-    if (target === editingId) throw new Error('An annotation cannot reply to itself.')
+    if (target === editingId) throw new WorkbenchError('self-reply', 'An annotation cannot reply to itself.')
     resolveAnnotation(record, target)
   }
   if (editingId !== undefined && wouldFormCycle(record, editingId, replyTo)) {
-    throw new Error('Annotations cannot form a reply cycle.')
+    throw new WorkbenchError('reply-cycle', 'Annotations cannot form a reply cycle.')
   }
   if (anchor === null) return
   const { format } = resolveMaterial(record, anchor.materialId)
@@ -83,7 +84,7 @@ export function checkAnnotation(record: SessionRecord, input: AnnotationInput, e
     || (anchor.kind === 'text' && (format === 'text' || format === 'markdown'))
     || (anchor.kind === 'pdf-text' && format === 'pdf')
     || (anchor.kind === 'region' && (format === 'pdf' || (format === 'image' && anchor.page === 1)))
-  if (!compatible) throw new Error('The position does not match the original format.')
+  if (!compatible) throw new WorkbenchError('anchor-format-mismatch', 'The position does not match the original format.')
 }
 
 export function addMaterial(
@@ -139,7 +140,7 @@ export function editAnnotation(
   const before = resolveAnnotation(record, ref, revision)
   const summary = record.materials.find((material) => material.articleAnnotationId === before.id)
   if (summary && (input.anchor?.kind !== 'article' || input.anchor.materialId !== summary.id)) {
-    throw new Error('The article annotation stays linked to its original.')
+    throw new WorkbenchError('article-anchor-fixed', 'The article annotation stays linked to its original.')
   }
   checkAnnotation(record, input, before.id)
   Object.assign(before, {

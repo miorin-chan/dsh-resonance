@@ -4,6 +4,7 @@ import type { FinishReason, MessageId, StreamChunk, UserMessage } from '@deepsee
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { buildSummonPrompt } from './context.js'
 import type { RunState } from './contract.js'
+import { classifyWorkbenchError, WorkbenchError } from './errors.js'
 import type { SessionRecord } from './schema.js'
 
 export const SUMMON_SOURCE = 'resonance-summon'
@@ -38,9 +39,13 @@ export function resultOfRun(run: ActiveRun, reason: Extract<SessionEvent, { type
   const id = run.messageId
   if (reason.kind === 'completed' && run.finished) return { kind: 'completed', id }
   if (reason.kind === 'aborted' && (run.stopping || reason.reason.kind === 'user')) return { kind: 'stopped', id }
-  const message = reason.kind === 'error' ? reason.error.message : reason.kind === 'max-tokens'
-    ? 'The model reached its output limit before finishing.' : 'The response ended before finish_response succeeded.'
-  return { kind: 'failed', id, message }
+  if (reason.kind === 'error') {
+    const classified = classifyWorkbenchError(reason.error)
+    if (classified?.code === 'no-tool-calls') return { kind: 'failed', id, code: 'no-tool-calls' }
+    return { kind: 'failed', id, code: 'error', message: reason.error.message }
+  }
+  if (reason.kind === 'max-tokens') return { kind: 'failed', id, code: 'max-tokens' }
+  return { kind: 'failed', id, code: 'unfinished' }
 }
 
 /** Keep tools and reasoning while preserving the adapter's block-aligned replay data. */
@@ -60,7 +65,7 @@ export async function* toolOnly(source: AsyncIterable<StreamChunk>): AsyncIterab
     }
     if (chunk.type === 'finish') {
       if (success(chunk.reason) && !toolEnded) {
-        throw new Error('The model returned no tool calls. Use annotation tools and finish_response.')
+        throw new WorkbenchError('no-tool-calls', 'The model returned no tool calls. Use annotation tools and finish_response.')
       }
       const replay = chunk.replayState
       if (replay?.blocks && [...positions.values()].some(Boolean)) {

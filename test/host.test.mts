@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { addAnnotation, addMaterial, editAnnotation, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
 import { mutation, selection, sessionRecord, snapshot } from '../lib/core/schema.js'
-import { MATERIAL_SOURCE, toolOnly } from '../lib/core/turn.js'
+import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
 import { describeFile } from '../lib/host/materials.js'
 import { modelTools } from '../lib/host/model-tools.js'
 import { readPdfAsset } from '../lib/host/pdf-assets.js'
@@ -198,7 +198,7 @@ test('failed native saves keep input in queue and report failure until retry', a
   fixture.rejectWrites(true)
   assert.deepEqual(await fixture.preStep([message]), { kind: 'enter', messages: [] })
   assert.deepEqual(fixture.agent.inbox.nextTurn, [message])
-  assert.equal((await stream.next()).value.inputError, 'write failed')
+  assert.deepEqual((await stream.next()).value.inputError, { message: 'write failed' })
   assert.deepEqual(fixture.retired, [])
 
   fixture.rejectWrites(false)
@@ -219,7 +219,7 @@ test('a corrected queued draft can be saved after a size rejection', async () =>
   fixture.agent.inbox.nextTurn.splice(0, 1, corrected)
   fixture.discard(message)
   const stream = fixture.host.watch(fixture.agent.id, signal)[Symbol.asyncIterator]()
-  assert.match((await stream.next()).value.inputError, /20[0-9]{3} characters/)
+  assert.deepEqual((await stream.next()).value.inputError, { code: 'text-too-long', params: { max: 20_000 } })
   await fixture.host.mutate(fixture.agent.id, { kind: 'retryInput' }, signal)
   assert.equal((await stream.next()).value.inputError, undefined)
   assert.deepEqual(fixture.record.annotations.map((item) => item.text), ['shortened draft'])
@@ -309,10 +309,12 @@ test('summon loads rich context, runs all 7 tools with short codes, streams Live
   assert.deepEqual(live.turnCreatedIds, [added.id])
   assert.deepEqual(live.turnUpdatedIds, [added.id])
   assert.equal(live.steps.length, 8)
+  assert.deepEqual(live.steps[4]?.detail, { kind: 'add-annotation', createdCode: 'A2' })
+  assert.deepEqual(live.steps.at(-1)?.detail, { kind: 'finish-response' })
 
   fixture.turnEnd({ kind: 'completed' })
   const settled = fixture.host.activity.snapshot(fixture.agent.id)
-  assert.equal(settled.run.kind, 'completed')
+  assert.deepEqual(settled.run, { kind: 'completed', id: summon.id })
   assert.equal(settled.focus, null)
   await fixture.host.close()
 })
@@ -355,6 +357,14 @@ test('plain text cannot enter an assistant stream or replay metadata', async () 
     { type: 'block-end', index: 0, block: { type: 'text', text: 'discard me' } },
     { type: 'finish', reason: { kind: 'stop' } },
   ))), /no tool calls/)
+
+  const baseRun = { agent: {} as any, messageId: 'm-1' as any, turn: 1, entered: true, finished: false, stopping: false }
+  assert.deepEqual(
+    resultOfRun(baseRun, { kind: 'error', error: { message: 'The model returned no tool calls. Use annotation tools and finish_response.' } } as any),
+    { kind: 'failed', id: 'm-1', code: 'no-tool-calls' },
+  )
+  assert.deepEqual(resultOfRun(baseRun, { kind: 'max-tokens' }), { kind: 'failed', id: 'm-1', code: 'max-tokens' })
+  assert.deepEqual(resultOfRun(baseRun, { kind: 'completed' }), { kind: 'failed', id: 'm-1', code: 'unfinished' })
 })
 
 test('readPdfAsset serves isolated display, worker, and cmaps while rejecting traversal or unknown files', async () => {

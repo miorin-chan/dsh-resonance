@@ -3,6 +3,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { PRESET, type PdfAssetKind } from '../lib/core/contract.js'
+import { WorkbenchError } from '../lib/core/errors.js'
 import type { mutation } from '../lib/core/schema.js'
 import { modelTools } from '../lib/host/model-tools.js'
 import { spec, WorkbenchStore } from '../lib/host/store.js'
@@ -28,7 +29,9 @@ class OwnerRemote {
   constructor(readonly ctx: Context, readonly toolNames: readonly string[], private readonly host: WorkbenchHost) {}
 
   private assertOwner(): void {
-    if (this.ctx.invocation?.peer.principal.kind !== 'owner') throw new Error('This workbench belongs to the Host owner.')
+    if (this.ctx.invocation?.peer.principal.kind !== 'owner') {
+      throw new WorkbenchError('owner-only', 'This workbench belongs to the Host owner.')
+    }
   }
 
   watch(sessionId: SessionId, signal: AbortSignal) {

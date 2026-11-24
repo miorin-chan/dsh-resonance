@@ -3,6 +3,7 @@ import {
   BYTE_LIMIT, MAX_QUOTE, MAX_TEXT, READER_MAX_SIZE, READER_MIN_SIZE,
   type AnnotationCode, type MaterialCode,
 } from './contract.js'
+import { WORKBENCH_ERROR_CODES } from './errors.js'
 
 export const id = z.uuid()
 export const sessionId = z.string().min(1).max(256)
@@ -87,31 +88,52 @@ export const sessionRecord = z.strictObject({
 })
 export type SessionRecord = z.infer<typeof sessionRecord>
 
+export const workbenchErrorCode = z.enum(WORKBENCH_ERROR_CODES)
+export const errorParams = z.record(z.string(), z.union([z.string(), z.number()]))
+export const runFailureCode = z.enum(['max-tokens', 'unfinished', 'no-tool-calls', 'session-closed', 'error'])
+
 export const runState = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('idle') }),
   z.strictObject({ kind: z.literal('running'), id }),
   z.strictObject({ kind: z.literal('completed'), id }),
   z.strictObject({ kind: z.literal('stopped'), id }),
-  z.strictObject({ kind: z.literal('failed'), id, message: z.string() }),
+  z.strictObject({ kind: z.literal('failed'), id, code: runFailureCode, message: z.string().optional() }),
+])
+
+export const activityStepDetail = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('list-annotations'), codes: z.array(annotationCode).optional(), count: z.number().int().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal('list-materials'), count: z.number().int().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal('read-material'), materialCode, page: page.optional() }),
+  z.strictObject({ kind: z.literal('add-annotation'), createdCode: annotationCode.optional() }),
+  z.strictObject({ kind: z.literal('edit-annotation'), targetCode: z.string() }),
+  z.strictObject({ kind: z.literal('mark-deletion'), targetCode: z.string(), pending: z.boolean() }),
+  z.strictObject({ kind: z.literal('finish-response') }),
 ])
 
 export const activityStep = z.strictObject({
   callId: z.string().min(1),
   tool: z.string().min(1),
   status: z.enum(['running', 'done', 'error']),
-  summary: z.string(),
+  detail: activityStepDetail,
+  errorCode: workbenchErrorCode.optional(),
+  errorParams: errorParams.optional(),
+  errorMessage: z.string().optional(),
   materialId: id.optional(),
   page: page.optional(),
   annotationIds: z.array(id).optional(),
 })
 
-export const activityFocus = z.strictObject({
-  kind: z.enum(['thinking', 'reading-material', 'reading-annotations', 'writing']),
-  label: z.string(),
-  materialId: id.optional(),
-  page: page.optional(),
-  annotationIds: z.array(id),
-})
+export const activityFocus = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('thinking'), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('listing-annotations'), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('reading-annotations'), codes: z.array(annotationCode), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('listing-materials'), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('reading-material'), materialId: id, materialCode, page: page.optional(), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('writing-annotation'), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('editing-annotation'), targetCode: z.string(), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('flagging-deletion'), targetCode: z.string(), pending: z.boolean(), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('finishing'), annotationIds: z.array(id) }),
+])
 
 export const liveActivity = z.strictObject({
   run: runState,
@@ -122,11 +144,18 @@ export const liveActivity = z.strictObject({
   turnUpdatedIds: z.array(id),
 })
 
+export const inputFailure = z.strictObject({
+  code: workbenchErrorCode.optional(),
+  params: errorParams.optional(),
+  message: z.string().optional(),
+  recordedInHistory: z.boolean().optional(),
+})
+
 export const snapshot = z.strictObject({
   materials: z.array(z.strictObject(materialFields)),
   annotations: z.array(annotation),
   activity: liveActivity,
-  inputError: z.string().optional(),
+  inputError: inputFailure.optional(),
 })
 
 export const pdfAssetKind = z.enum(['display', 'worker', 'cmaps', 'standard_fonts'])

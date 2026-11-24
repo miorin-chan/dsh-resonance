@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
 import type { AttachmentStore, FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { BYTE_LIMIT, type MaterialFormat } from '../core/contract.js'
+import { WorkbenchError } from '../core/errors.js'
 import type { StoredMaterial } from '../core/schema.js'
 
 const markdownExtensions = new Set(['.md', '.markdown'])
@@ -17,7 +18,7 @@ const imageExtensions: Readonly<Record<string, ImageMediaType>> = {
 export type NewMaterialDraft = Omit<StoredMaterial, 'code' | 'layout'>
 
 export function describeFile(file: FileAttachmentRef): NewMaterialDraft {
-  if (file.bytes > BYTE_LIMIT) throw new Error('Each original must be 20 MiB or smaller.')
+  if (file.bytes > BYTE_LIMIT) throw new WorkbenchError('file-too-large', 'Each original must be 20 MiB or smaller.')
   const extension = extname(file.name).toLowerCase()
   let format: MaterialFormat = 'file'
   let mediaType = 'application/octet-stream'
@@ -39,7 +40,7 @@ export function describeFile(file: FileAttachmentRef): NewMaterialDraft {
 
 export function describeImage(image: ImageAttachmentRef): NewMaterialDraft {
   const { attachmentId, bytes, mediaType, width, height } = image
-  if (bytes > BYTE_LIMIT) throw new Error('Each original must be 20 MiB or smaller.')
+  if (bytes > BYTE_LIMIT) throw new WorkbenchError('file-too-large', 'Each original must be 20 MiB or smaller.')
   return {
     id: randomUUID(),
     attachmentId,
@@ -80,6 +81,6 @@ export async function readOriginal(
     offset += chunk.byteLength
   }
   signal.throwIfAborted()
-  if (offset !== ref.bytes) throw new Error('The original file length changed.')
+  if (offset !== ref.bytes) throw new WorkbenchError('file-length-changed', 'The original file length changed.')
   return result
 }
