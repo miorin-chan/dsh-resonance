@@ -1,9 +1,12 @@
 import type { DomainSpec, KvTable } from '@deepseek-ai/dsh-storage-domain'
-import type { WorkbenchSnapshot } from './contract.js'
-import { sessionRecord, type SessionRecord } from './schema.js'
+import type { WorkbenchSnapshot } from '../core/contract.js'
+import { emptyRecord } from '../core/graph.js'
+import { sessionRecord, type SessionRecord } from '../core/schema.js'
 
 export const spec = {
-  name: 'resonance', version: 1, layout: 'per-record',
+  name: 'resonance_canvas',
+  version: 1,
+  layout: 'per-record',
   tables: { sessions: { valueSchema: sessionRecord } },
 } satisfies DomainSpec
 
@@ -16,7 +19,7 @@ export class WorkbenchStore {
   constructor(private readonly table: KvTable<string, SessionRecord>) {}
 
   read(id: string): SessionRecord {
-    return this.table.get(id) ?? { annotations: [], materials: [], submissions: [] }
+    return this.table.get(id) ?? emptyRecord()
   }
 
   async serial<T>(id: string, signal: AbortSignal, operation: () => T | Promise<T>): Promise<T> {
@@ -50,25 +53,35 @@ export class WorkbenchStore {
     for (const listener of this.listeners.get(id) ?? []) listener()
   }
 
-  async *watch(id: string, state: () => Pick<WorkbenchSnapshot, 'run' | 'inputError'>,
-    callerSignal: AbortSignal): AsyncIterable<WorkbenchSnapshot> {
+  async *watch(
+    id: string,
+    state: () => Pick<WorkbenchSnapshot, 'activity' | 'inputError'>,
+    callerSignal: AbortSignal,
+  ): AsyncIterable<WorkbenchSnapshot> {
     const signal = AbortSignal.any([callerSignal, this.lifetime.signal])
     signal.throwIfAborted()
     const listeners = this.listeners.get(id) ?? new Set<() => void>()
     this.listeners.set(id, listeners)
     let dirty = true
     let wake: (() => void) | undefined
-    const changed = () => { dirty = true; wake?.() }
+    const changed = () => {
+      dirty = true
+      wake?.()
+    }
     listeners.add(changed)
     signal.addEventListener('abort', changed, { once: true })
     try {
       while (!signal.aborted) {
-        if (!dirty) await new Promise<void>(resolve => { wake = resolve })
+        if (!dirty) await new Promise<void>((resolve) => { wake = resolve })
         wake = undefined
         if (signal.aborted) return
         dirty = false
         const { materials, annotations } = this.read(id)
-        yield { materials: materials.map(({ attachmentId, image, ...material }) => material), annotations, ...state() }
+        yield {
+          materials: materials.map(({ attachmentId, image, ...material }) => material),
+          annotations,
+          ...state(),
+        }
       }
     } finally {
       signal.removeEventListener('abort', changed)

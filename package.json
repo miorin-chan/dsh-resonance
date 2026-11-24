@@ -23,7 +23,7 @@
   "files": [
     "index.js",
     "client.js",
-    "lib/*.js",
+    "lib/**/*.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -48,7 +48,6 @@
       "inject": [
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-input-trigger",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-api-gateway",
         "@deepseek-ai/dsh-api-session-controller",
@@ -92,10 +91,10 @@
     "@types/node": "22.20.5",
     "@types/react": "19.3.0",
     "esbuild": "0.28.2",
-    "pdfjs-dist": "6.3.289",
     "typescript": "5.7.3"
   },
   "dependencies": {
+    "pdfjs-dist": "6.3.289",
     "unpdf": "2.2.2",
     "zod": "4.6.6"
   },

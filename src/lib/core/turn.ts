@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { MessageId, StreamChunk, UserMessage, FinishReason } from '@deepseek-ai/dsh-llm'
+import type { FinishReason, MessageId, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { buildSummonPrompt } from './context.js'
 import type { RunState } from './contract.js'
+import type { SessionRecord } from './schema.js'
 
 export const SUMMON_SOURCE = 'resonance-summon'
 export const MATERIAL_SOURCE = 'resonance-original'
@@ -14,12 +16,12 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-export function summonMessage(selection: readonly string[]): UserMessage {
+export function summonMessage(record: SessionRecord, selection: readonly string[]): UserMessage {
   return {
     id: randomUUID() as MessageId,
     role: 'user',
     source: { kind: SUMMON_SOURCE },
-    content: [{ type: 'text', text: `Respond to the selected annotations. Selected annotation IDs: ${JSON.stringify(selection)}` }],
+    content: [{ type: 'text', text: buildSummonPrompt(record, selection) }],
   }
 }
 

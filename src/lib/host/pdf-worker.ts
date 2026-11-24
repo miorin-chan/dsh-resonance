@@ -19,14 +19,16 @@ async function readPage({ bytes, page, visual }: PdfPageRequest): Promise<PdfPag
     if (page > document.numPages) throw new Error(`This PDF has ${document.numPages} pages.`)
     const proxy = await document.getPage(page)
     const content = await proxy.getTextContent()
-    const text = content.items.flatMap(item => 'str' in item ? [item.str + (item.hasEOL ? '\n' : ' ')] : []).join('').trimEnd()
+    const text = content.items.flatMap((item) => ('str' in item ? [item.str + (item.hasEOL ? '\n' : ' ')] : [])).join('').trimEnd()
     const result = { ok: true as const, pages: document.numPages, text }
     if (!visual) return result
     try {
       const viewport = proxy.getViewport({ scale: 1 })
       const scale = Math.min(2, 1400 / Math.max(viewport.width, viewport.height))
       const image = await renderPageAsImage(document, page, {
-        scale, format: 'png', canvasImport: () => import('@napi-rs/canvas'),
+        scale,
+        format: 'png',
+        canvasImport: () => import('@napi-rs/canvas'),
       })
       return { ...result, image }
     } catch (error) {

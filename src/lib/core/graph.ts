@@ -1,0 +1,267 @@
+import { randomUUID } from 'node:crypto'
+import {
+  READER_MAX_SIZE, READER_MIN_SIZE,
+  type Anchor, type Annotation, type AnnotationInput, type MaterialPresentation,
+} from './contract.js'
+import { placeNewAnnotation, placeNewMaterial } from './layout.js'
+import type { SessionRecord, StoredMaterial } from './schema.js'
+
+export type StoredAnnotation = SessionRecord['annotations'][number]
+
+function cloneAnchor(anchor: Anchor | null): StoredAnnotation['anchor'] {
+  if (!anchor) return null
+  switch (anchor.kind) {
+    case 'article':
+      return { kind: 'article', materialId: anchor.materialId }
+    case 'text':
+      return { kind: 'text', materialId: anchor.materialId, start: anchor.start, end: anchor.end, quote: anchor.quote }
+    case 'pdf-text':
+      return {
+        kind: 'pdf-text',
+        materialId: anchor.materialId,
+        page: anchor.page,
+        quote: anchor.quote,
+        rects: anchor.rects.map((rect) => ({ ...rect })),
+      }
+    case 'region':
+      return { kind: 'region', materialId: anchor.materialId, page: anchor.page, rect: { ...anchor.rect } }
+  }
+}
+
+export function emptyRecord(): SessionRecord {
+  return { nextMaterialSeq: 1, nextAnnotationSeq: 1, materials: [], annotations: [], submissions: [] }
+}
+
+export function resolveMaterial(record: SessionRecord, ref: string): StoredMaterial {
+  const byId = record.materials.find((item) => item.id === ref)
+  if (byId) return byId
+  const normalized = ref.trim().toUpperCase()
+  const byCode = record.materials.find((item) => item.code === normalized)
+  if (byCode) return byCode
+  throw new Error('This original does not belong to the current workbench.')
+}
+
+export function resolveAnnotation(record: SessionRecord, ref: string, revision?: number): StoredAnnotation {
+  const normalized = ref.trim().toUpperCase()
+  const annotation = record.annotations.find((item) => item.id === ref || item.code === normalized)
+  if (!annotation) throw new Error('This annotation is no longer in the workbench.')
+  if (revision !== undefined && annotation.revision !== revision) {
+    throw new Error('This annotation has changed. Review its latest revision.')
+  }
+  return annotation
+}
+
+function wouldFormCycle(record: SessionRecord, editingId: string, replyTo: readonly string[]): boolean {
+  const byId = new Map(record.annotations.map((item) => [item.id, item]))
+  const visited = new Set<string>()
+  const queue = [...replyTo]
+  while (queue.length > 0) {
+    const current = queue.shift()
+    if (!current || visited.has(current)) continue
+    if (current === editingId) return true
+    visited.add(current)
+    const node = byId.get(current)
+    if (node) queue.push(...node.replyTo)
+  }
+  return false
+}
+
+/** Both browser and model call the same validators before writing an annotation. */
+export function checkAnnotation(record: SessionRecord, input: AnnotationInput, editingId?: string): void {
+  const { anchor, replyTo, text } = input
+  if (anchor === null && !text.trim()) throw new Error('An insight needs text or an original position.')
+  for (const target of replyTo) {
+    if (target === editingId) throw new Error('An annotation cannot reply to itself.')
+    resolveAnnotation(record, target)
+  }
+  if (editingId !== undefined && wouldFormCycle(record, editingId, replyTo)) {
+    throw new Error('Annotations cannot form a reply cycle.')
+  }
+  if (anchor === null) return
+  const { format } = resolveMaterial(record, anchor.materialId)
+  const compatible = anchor.kind === 'article'
+    || (anchor.kind === 'text' && (format === 'text' || format === 'markdown'))
+    || (anchor.kind === 'pdf-text' && format === 'pdf')
+    || (anchor.kind === 'region' && (format === 'pdf' || (format === 'image' && anchor.page === 1)))
+  if (!compatible) throw new Error('The position does not match the original format.')
+}
+
+export function addMaterial(
+  record: SessionRecord,
+  draft: Omit<StoredMaterial, 'code' | 'layout'>,
+): StoredMaterial {
+  const material: StoredMaterial = {
+    ...draft,
+    code: `M${record.nextMaterialSeq++}`,
+    layout: placeNewMaterial(record),
+  }
+  record.materials.push(material)
+  return material
+}
+
+export function addAnnotation(
+  record: SessionRecord,
+  input: AnnotationInput,
+  author: Annotation['author'],
+  options?: {
+    readonly turn?: number
+    readonly preferredPosition?: { readonly x: number; readonly y: number }
+    readonly now?: number
+  },
+): StoredAnnotation {
+  checkAnnotation(record, input)
+  const now = options?.now ?? Date.now()
+  const annotation: StoredAnnotation = {
+    text: input.text,
+    replyTo: [...input.replyTo],
+    anchor: cloneAnchor(input.anchor),
+    id: randomUUID(),
+    code: `A${record.nextAnnotationSeq++}`,
+    author,
+    revision: 1,
+    pendingDeletion: false,
+    createdAt: now,
+    updatedAt: now,
+    ...(options?.turn !== undefined ? { turn: options.turn } : {}),
+    layout: placeNewAnnotation(record, input, options?.preferredPosition),
+  }
+  record.annotations.push(annotation)
+  return annotation
+}
+
+export function editAnnotation(
+  record: SessionRecord,
+  ref: string,
+  revision: number,
+  input: AnnotationInput,
+  now = Date.now(),
+): StoredAnnotation {
+  const before = resolveAnnotation(record, ref, revision)
+  const summary = record.materials.find((material) => material.articleAnnotationId === before.id)
+  if (summary && (input.anchor?.kind !== 'article' || input.anchor.materialId !== summary.id)) {
+    throw new Error('The article annotation stays linked to its original.')
+  }
+  checkAnnotation(record, input, before.id)
+  Object.assign(before, {
+    text: input.text,
+    replyTo: [...input.replyTo],
+    anchor: cloneAnchor(input.anchor),
+    revision: before.revision + 1,
+    updatedAt: now,
+  })
+  return before
+}
+
+export function deleteAnnotation(record: SessionRecord, id: string, revision: number, now = Date.now()): void {
+  const target = resolveAnnotation(record, id, revision)
+  record.annotations = record.annotations.filter((annotation) => annotation.id !== target.id)
+  for (const annotation of record.annotations) {
+    if (!annotation.replyTo.includes(target.id)) continue
+    annotation.replyTo = annotation.replyTo.filter((reply) => reply !== target.id)
+    annotation.revision++
+    annotation.updatedAt = now
+  }
+  const material = record.materials.find((item) => item.articleAnnotationId === target.id)
+  if (material) Object.assign(material, { articleAnnotationId: null, presentation: 'expanded' })
+}
+
+export function markAnnotationDeletion(
+  record: SessionRecord,
+  ref: string,
+  revision: number,
+  pending: boolean,
+  now = Date.now(),
+): StoredAnnotation {
+  const item = resolveAnnotation(record, ref, revision)
+  if (item.pendingDeletion !== pending) {
+    item.pendingDeletion = pending
+    item.revision++
+    item.updatedAt = now
+  }
+  return item
+}
+
+export function presentMaterial(
+  record: SessionRecord,
+  materialRef: string,
+  presentation: MaterialPresentation,
+  excerpt?: string,
+  now = Date.now(),
+): void {
+  const material = resolveMaterial(record, materialRef)
+  if (presentation === 'collapsed') {
+    if (material.articleAnnotationId === null) {
+      const input: AnnotationInput = {
+        text: excerpt?.trim() ? excerpt : '',
+        replyTo: [],
+        anchor: { kind: 'article', materialId: material.id },
+      }
+      checkAnnotation(record, input)
+      const article: StoredAnnotation = {
+        text: input.text,
+        replyTo: [],
+        anchor: cloneAnchor(input.anchor),
+        id: randomUUID(),
+        code: `A${record.nextAnnotationSeq++}`,
+        author: 'user',
+        revision: 1,
+        pendingDeletion: false,
+        createdAt: now,
+        updatedAt: now,
+        layout: {
+          x: Math.round(material.layout.x),
+          y: Math.round(material.layout.y),
+          pinned: material.layout.pinned,
+        },
+      }
+      record.annotations.push(article)
+      material.articleAnnotationId = article.id
+    } else {
+      const article = resolveAnnotation(record, material.articleAnnotationId)
+      if (!article.layout.pinned) {
+        article.layout = {
+          x: Math.round(material.layout.x),
+          y: Math.round(material.layout.y),
+          pinned: material.layout.pinned,
+        }
+      }
+      if (excerpt !== undefined && article.text !== excerpt) {
+        article.text = excerpt
+        article.revision++
+        article.updatedAt = now
+      }
+    }
+    material.presentation = 'collapsed'
+    return
+  }
+
+  if (material.presentation === 'collapsed' && material.articleAnnotationId !== null) {
+    const article = record.annotations.find((item) => item.id === material.articleAnnotationId)
+    if (article) {
+      material.layout = {
+        ...material.layout,
+        x: Math.round(article.layout.x),
+        y: Math.round(article.layout.y),
+        pinned: article.layout.pinned,
+      }
+    }
+  }
+  material.presentation = 'expanded'
+}
+
+export function moveMaterial(record: SessionRecord, materialId: string, x: number, y: number): void {
+  const material = resolveMaterial(record, materialId)
+  material.layout = { ...material.layout, x: Math.round(x), y: Math.round(y), pinned: true }
+}
+
+export function resizeMaterial(record: SessionRecord, materialId: string, width: number, height: number): void {
+  const material = resolveMaterial(record, materialId)
+  const clampedWidth = Math.round(Math.min(READER_MAX_SIZE.width, Math.max(READER_MIN_SIZE.width, width)))
+  const clampedHeight = Math.round(Math.min(READER_MAX_SIZE.height, Math.max(READER_MIN_SIZE.height, height)))
+  material.layout = { ...material.layout, width: clampedWidth, height: clampedHeight }
+}
+
+export function moveAnnotation(record: SessionRecord, id: string, x: number, y: number): void {
+  const annotation = resolveAnnotation(record, id)
+  annotation.layout = { x: Math.round(x), y: Math.round(y), pinned: true }
+}

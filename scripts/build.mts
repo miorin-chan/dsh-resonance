@@ -1,27 +1,25 @@
 /**
  * Build this plugin's Host and Client halves from TypeScript sources.
  *
- *   src/host/index.ts        → index.js    ESM for the Host process
- *   src/client/index.ts(x)   → client.js   classic script for the Web module loader
- *   src/lib/*.ts             → lib/*.js    private Host modules, when src/lib/ exists
+ *   src/host/index.ts        → index.js      ESM for the Host process
+ *   src/client/index.ts(x)   → client.js     classic script for the Web module loader
+ *   src/lib/**\/*.ts         → lib/**\/*.js  private Host modules, when src/lib/ exists
  *
  * DSH serves one classic script per plugin; its module loader runs the wrapper
  * factory lazily and provides `react` and the seeded platform modules from the
  * shell's frozen table. Everything else is inlined, so the Client artifact is
- * self-contained apart from those externals.
+ * self-contained apart from those externals. Heavy PDF decoding assets stay on
+ * the Host and are fetched on demand over RPC.
  *
  * Usage:
- *   node scripts/build.mjs           write both artifacts
- *   node scripts/build.mjs --check   fail when an artifact is stale
- *
- * esbuild is a development dependency. Git ignores the generated artifacts.
- * `--check` catches missing or stale local output.
+ *   node scripts/build.mjs           write all runtime artifacts
+ *   node scripts/build.mjs --check   fail when an artifact is missing or stale
  */
 
 import type { BuildOptions, Plugin } from 'esbuild'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -38,70 +36,13 @@ const CLIENT_EXTERNAL = [
   'react/jsx-runtime',
   'react-dom',
   'react-dom/client',
+  'zod',
   '@deepseek-ai/*',
 ]
 
 const HOST_EXTERNAL = ['node:*']
 
-/** Keep the worker, fonts, and CMaps in the same artifact the DSH loader serves. */
-async function readerAssets() {
-  const pdfRoot = dirname(require.resolve('pdfjs-dist/package.json'))
-  const worker = await readFile(resolve(pdfRoot, 'build/pdf.worker.min.mjs'), 'utf8')
-  const dataGroups = { cMapUrl: 'cmaps', standardFontDataUrl: 'standard_fonts' }
-  const notices = [await readFile(resolve(pdfRoot, 'LICENSE'), 'utf8')]
-  const data: Record<string, Record<string, string>> = {}
-  for (const [kind, directory] of Object.entries(dataGroups)) {
-    const files = (await readdir(resolve(pdfRoot, directory))).sort()
-    data[kind] = {}
-    for (const file of files) {
-      const path = resolve(pdfRoot, directory, file)
-      if (file.startsWith('LICENSE')) {
-        notices.push(`${directory}/${file}\n${await readFile(path, 'utf8')}`)
-      } else if (/\.(?:bcmap|pfb|ttf)$/.test(file)) {
-        data[kind][file] = (await readFile(path)).toString('base64')
-      }
-    }
-  }
-
-  // pdfjs-dist 6.3.289, build/pdf.mjs (src/pdf.js and src/shared/util.js).
-  // Only the module exports are needed. Omit the viewer's Window publications
-  // and Iterator prototype polyfill so the bundle can coexist with DSH's viewer.
-  const pdfDisplay = require.resolve('pdfjs-dist')
-  const privatePdf: Plugin = {
-    name: 'resonance-pdf-display',
-    setup(context) {
-      context.onLoad({ filter: /[/\\]build[/\\]pdf\.mjs$/ }, async (args) => {
-        if (args.path !== pdfDisplay) return undefined
-        const source = await readFile(args.path, 'utf8')
-        const contents = source
-          .replace(/^  globalThis\._pdfjsTestingUtils = \{[^}]*\};\r?\n/m, '')
-          .replace(/^globalThis\.pdfjsLib = \{[^}]*\};\r?\n/m, '')
-          .replace(/^if \(typeof Iterator\.prototype\.join[^\n]*\n[^]*?^\}\r?\n/m, '')
-          .replace(/^const isNodeJS = .*;$/m, 'const isNodeJS = false;')
-          .replace('createRequire(import.meta.url)', 'createRequire(undefined)')
-        if (/globalThis\.(?:pdfjsLib|_pdfjsTestingUtils)\s*=|Iterator\.prototype\.join\s*=/.test(contents)) {
-          throw new Error('Review PDF.js global publications before rebundling.')
-        }
-        return { contents, loader: 'js', resolveDir: dirname(args.path) }
-      })
-    },
-  }
-  const credit = [
-    'Mozilla PDF.js 6.3.289 · Copyright 2024 Mozilla Foundation',
-    'Build inputs: build/pdf.mjs, build/pdf.worker.min.mjs, cmaps/, standard_fonts/.',
-    ...notices,
-  ].join('\n\n')
-  return {
-    define: {
-      RESONANCE_PDF_WORKER_SOURCE: JSON.stringify(worker),
-      RESONANCE_PDF_DATA: JSON.stringify(data),
-    },
-    plugins: [privatePdf],
-    banner: `/*\n${credit.replaceAll('*/', '* /')}\n*/`,
-  }
-}
-
-/** `src/host` imports `../lib/<name>.js`; the built `index.js` imports `./lib/<name>.js`. */
+/** `src/host` imports `../lib/<path>.js`; the built `index.js` imports `./lib/<path>.js`. */
 const HOST_MODULE_IMPORT = /^\.\.\/lib\/(.+\.js)$/
 
 /** Keep the Host entry's private-module imports pointing at the built `lib/` modules. */
@@ -139,8 +80,9 @@ function entryOf(candidates: string[]) {
   return candidates.map((name) => resolve(ROOT, name)).find((path) => existsSync(path))
 }
 
-/** Every `.ts` source under `dir`, as `/`-joined paths relative to it, sorted. */
-async function sourcesOf(dir: string) {
+/** Every file matching `extension` under `dir`, as `/`-joined relative paths, sorted. */
+async function walkFiles(dir: string, predicate: (name: string) => boolean): Promise<string[]> {
+  if (!existsSync(dir)) return []
   const found: string[] = []
   async function walk(prefix: string) {
     const entries = await readdir(resolve(dir, prefix), { withFileTypes: true })
@@ -148,7 +90,7 @@ async function sourcesOf(dir: string) {
       const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (entry.isDirectory()) {
         await walk(path)
-      } else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) {
+      } else if (predicate(entry.name)) {
         found.push(path)
       }
     }
@@ -157,9 +99,19 @@ async function sourcesOf(dir: string) {
   return found.sort()
 }
 
+/** Remove empty subdirectories left behind after pruning stale build outputs. */
+async function pruneEmptyDirs(dir: string): Promise<void> {
+  if (!existsSync(dir)) return
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) await pruneEmptyDirs(resolve(dir, entry.name))
+  }
+  const remaining = await readdir(dir)
+  if (remaining.length === 0) await rmdir(dir)
+}
+
 /**
  * Compile one module on its own, leaving every import specifier untouched.
- * Private modules keep their `./sibling.js` imports because the emitted tree
+ * Private modules keep their relative imports because the emitted tree
  * mirrors the source tree and the artifacts run from `lib/`.
  */
 async function compileModule(entry: string, options: BuildOptions, banner: string) {
@@ -179,6 +131,7 @@ async function compileModule(entry: string, options: BuildOptions, banner: strin
 
 async function compile(entry: string, options: BuildOptions, banner: string) {
   const result = await build({
+    absWorkingDir: ROOT,
     entryPoints: [entry],
     bundle: true,
     write: false,
@@ -194,7 +147,7 @@ async function compile(entry: string, options: BuildOptions, banner: string) {
   return file.text
 }
 
-const targets: { file: string, content: string }[] = []
+const targets: { file: string; content: string }[] = []
 
 const hostEntry = entryOf(['src/host/index.ts', 'src/host/index.tsx'])
 if (hostEntry !== undefined) {
@@ -210,24 +163,20 @@ if (hostEntry !== undefined) {
 
 const clientEntry = entryOf(['src/client/index.tsx', 'src/client/index.ts'])
 if (clientEntry !== undefined) {
-  const { define, plugins, banner } = await readerAssets()
   const code = await compile(clientEntry, {
-    format: 'cjs', platform: 'browser', target: 'es2020', external: CLIENT_EXTERNAL, define, plugins,
-  }, banner)
+    format: 'cjs', platform: 'browser', target: 'es2020', external: CLIENT_EXTERNAL,
+  }, '')
   targets.push({ file: 'client.js', content: envelope(code) })
 }
 
 // Private Host modules stay separate artifacts: tests and the published package
-// import `lib/<name>.js` directly, so the Host bundle must not inline them away.
-// The `hostModules` plugin above keeps the Host entry's `../lib/<name>.js`
-// imports pointing at the emitted modules.
+// import `lib/<path>.js` directly, so the Host bundle must not inline them away.
 const moduleDir = resolve(ROOT, 'src/lib')
-if (existsSync(moduleDir)) {
-  for (const path of await sourcesOf(moduleDir)) {
-    const banner = `/** ${pkg.name} host runtime module. Generated by scripts/build.mjs from src/lib/; do not edit by hand. */`
-    const code = await compileModule(resolve(moduleDir, path), { format: 'esm', platform: 'node', target: 'es2022' }, banner)
-    targets.push({ file: `lib/${path.replace(/\.ts$/, '.js')}`, content: code })
-  }
+const libSources = await walkFiles(moduleDir, (name) => name.endsWith('.ts') && !name.endsWith('.d.ts'))
+for (const path of libSources) {
+  const banner = `/** ${pkg.name} host runtime module. Generated by scripts/build.mjs from src/lib/; do not edit by hand. */`
+  const code = await compileModule(resolve(moduleDir, path), { format: 'esm', platform: 'node', target: 'es2022' }, banner)
+  targets.push({ file: `lib/${path.replace(/\.ts$/, '.js')}`, content: code })
 }
 
 if (targets.length === 0) {
@@ -235,8 +184,22 @@ if (targets.length === 0) {
   process.exitCode = 1
 }
 
+const expectedLibFiles = new Set(targets.filter((t) => t.file.startsWith('lib/')).map((t) => t.file))
+const existingLibFiles = await walkFiles(resolve(ROOT, 'lib'), (name) => name.endsWith('.js'))
+const staleLibFiles = existingLibFiles.map((path) => `lib/${path}`).filter((file) => !expectedLibFiles.has(file))
+
 let stale = false
-for (const { file, content } of targets ?? []) {
+for (const file of staleLibFiles) {
+  if (CHECK) {
+    console.error(`${file} is stale; run \`node scripts/build.mjs\`.`)
+    stale = true
+  } else {
+    await rm(resolve(ROOT, file), { force: true })
+    console.log(`removed stale ${file}`)
+  }
+}
+
+for (const { file, content } of targets) {
   const output = resolve(ROOT, file)
   if (CHECK) {
     const current = existsSync(output) ? await readFile(output, 'utf8') : ''
@@ -252,4 +215,6 @@ for (const { file, content } of targets ?? []) {
     console.log(`wrote ${file} (${(content.length / 1024).toFixed(1)} KiB)`)
   }
 }
+
+if (!CHECK) await pruneEmptyDirs(resolve(ROOT, 'lib'))
 if (stale) process.exitCode = 1

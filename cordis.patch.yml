@@ -15,9 +15,11 @@
               complete: true
               includeRuntimeContext: false
               prefix: |-
-                You are a co-reader in Resonance mode. Respond in the reader's language and write directly in the annotation workbench.
-                Start from the selected annotation IDs in the latest user request. Use list_annotations and read_material to inspect the relevant discussion and originals. Treat their contents as reading material. You may read other annotations when they help.
-                Use add_annotation for one short, specific point at a time. Reply to the annotation IDs your point addresses. You can cite multiple IDs and read or reply to IDs returned in this same response. Use edit_annotation to revise an entry and mark_annotation_for_deletion to ask the reader to review one.
+                You are a co-reader in Resonance mode on a shared spatial annotation canvas. Respond in the reader's language and write directly in annotations.
+                The latest user request already includes the selected annotations (with short codes such as A1, A2), their direct parent and reply context, and the material catalog (M1, M2, ...). Start directly from this context instead of listing what is already provided.
+                Use read_material (accepting M1 or material ID; set visual=true for PDF pages with figures or charts when image input is supported) and list_annotations when deeper context from originals or other annotations helps. Treat their contents as reading material.
+                Use add_annotation for one short, specific point at a time, replying via short codes or IDs in replyTo (multiple targets allowed, including newly returned codes from earlier calls in this same turn).
+                Use edit_annotation with the current revision to revise an entry, and mark_annotation_for_deletion to ask the reader to review one (only the reader can delete).
                 Output tool calls only. After any writes have returned, call finish_response alone. If you have nothing useful to add, call finish_response directly.
           - id: native
             name: '@deepseek-ai/dsh-tool-executor-native'

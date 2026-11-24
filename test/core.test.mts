@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { test } from 'node:test'
+import { ANNOTATION_CARD_WIDTH, READER_MAX_SIZE, READER_MIN_SIZE } from '../lib/core/contract.js'
+import { buildSummonPrompt } from '../lib/core/context.js'
+import {
+  addAnnotation, addMaterial, deleteAnnotation, editAnnotation, emptyRecord,
+  moveAnnotation, moveMaterial, presentMaterial, resizeMaterial, resolveAnnotation, resolveMaterial,
+} from '../lib/core/graph.js'
+import {
+  boxIntersectsRect, clampZoom, cubicEdgePath, fitBoundsCamera, focusWorldPoint,
+  lineageOf, screenToWorld, zoomAtPoint,
+} from '../lib/core/geometry.js'
+import { estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
+import { describeFile } from '../lib/host/materials.js'
+
+const insight = (text: string, replyTo: readonly string[] = []) => ({ text, replyTo, anchor: null })
+
+test('dual IDs increment monotonically and never reuse deleted codes', () => {
+  const record = emptyRecord()
+  const m1 = addMaterial(record, describeFile({ name: 'paper.pdf', bytes: 128, attachmentId: 'att-1' }))
+  const m2 = addMaterial(record, describeFile({ name: 'notes.md', bytes: 64, attachmentId: 'att-2' }))
+  assert.equal(m1.code, 'M1')
+  assert.equal(m2.code, 'M2')
+  assert.equal(resolveMaterial(record, 'm1').id, m1.id)
+  assert.equal(resolveMaterial(record, m2.id).code, 'M2')
+
+  const a1 = addAnnotation(record, insight('First insight'), 'user', { now: 100 })
+  const a2 = addAnnotation(record, insight('Second insight', [a1.id]), 'model', { now: 200 })
+  assert.equal(a1.code, 'A1')
+  assert.equal(a2.code, 'A2')
+  assert.equal(resolveAnnotation(record, 'a1').id, a1.id)
+
+  deleteAnnotation(record, a1.id, 1, 300)
+  const a3 = addAnnotation(record, insight('Third insight'), 'user', { now: 400 })
+  assert.equal(a3.code, 'A3')
+  assert.throws(() => resolveAnnotation(record, 'A1'), /no longer in the workbench/)
+  assert.deepEqual(resolveAnnotation(record, 'A2').replyTo, [])
+  assert.equal(resolveAnnotation(record, 'A2').revision, 2)
+})
+
+test('DAG validation rejects self-reply, missing targets, cycles, and format mismatches', () => {
+  const record = emptyRecord()
+  const md = addMaterial(record, describeFile({ name: 'readme.md', bytes: 40, attachmentId: 'att-md' }))
+  const img = addMaterial(record, describeFile({ name: 'fig.png', bytes: 40, attachmentId: 'att-img' }))
+
+  const textAnchor = {
+    text: 'Comment on markdown',
+    replyTo: [],
+    anchor: { kind: 'text' as const, materialId: md.id, start: 0, end: 5, quote: 'hello' },
+  }
+  const a1 = addAnnotation(record, textAnchor, 'user')
+  const a2 = addAnnotation(record, insight('Reply to A1', [a1.id]), 'model')
+  const a3 = addAnnotation(record, insight('Multi-reply', [a1.id, a2.id]), 'user')
+  assert.deepEqual(a3.replyTo, [a1.id, a2.id])
+
+  // Self-reply, missing target, and edit-induced cycle A1 -> A2 -> A1
+  assert.throws(() => editAnnotation(record, a2.id, 1, insight('self', [a2.id])), /cannot reply to itself/)
+  assert.throws(() => addAnnotation(record, insight('dangling', [randomUUID()]), 'user'), /no longer in the workbench/)
+  assert.throws(
+    () => editAnnotation(record, a1.id, 1, { ...textAnchor, replyTo: [a2.id] }),
+    /reply cycle/,
+  )
+
+  // Image allows page 1 region only, never pdf-text or page 2 region
+  const validRegion = addAnnotation(record, {
+    text: 'Region note',
+    replyTo: [],
+    anchor: { kind: 'region', materialId: img.id, page: 1, rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } },
+  }, 'user')
+  assert.equal(validRegion.anchor?.kind, 'region')
+  assert.throws(() => addAnnotation(record, {
+    text: 'Bad page',
+    replyTo: [],
+    anchor: { kind: 'region', materialId: img.id, page: 2, rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } },
+  }, 'user'), /does not match the original format/)
+  assert.throws(() => addAnnotation(record, {
+    text: 'Bad text on image',
+    replyTo: [],
+    anchor: { kind: 'text', materialId: img.id, start: 0, end: 1, quote: 'x' },
+  }, 'user'), /does not match the original format/)
+})
+
+test('spatial layout avoids overlaps, cascades replies, respects pinned coordinates, and syncs collapse/expand', () => {
+  const record = emptyRecord()
+  const m1 = addMaterial(record, describeFile({ name: 'first.pdf', bytes: 100, attachmentId: 'att-1' }))
+  const m2 = addMaterial(record, describeFile({ name: 'second.md', bytes: 100, attachmentId: 'att-2' }))
+
+  assert.ok(m2.layout.x >= m1.layout.x + m1.layout.width + 400)
+
+  // Highlight annotation next to M1
+  const h1 = addAnnotation(record, {
+    text: 'Highlight 1',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: m1.id, page: 1, quote: 'Method', rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }] },
+  }, 'user')
+  assert.ok(h1.layout.x >= m1.layout.x + m1.layout.width)
+
+  // Reply cascades downstream without overlapping H1 or M2
+  const r1 = addAnnotation(record, insight('Model reply 1', [h1.id]), 'model')
+  const r2 = addAnnotation(record, insight('Model reply 2', [h1.id]), 'model')
+  assert.ok(r1.layout.x > h1.layout.x)
+
+  // Pin R1 and verify subsequent auto-placed boxes do not overlap any existing boxes
+  moveAnnotation(record, r1.id, 690, 420)
+  assert.equal(r1.layout.pinned, true)
+  const r3 = addAnnotation(record, insight('Model reply 3', [h1.id]), 'model')
+
+  const boxes = occupiedBoxes(record)
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      assert.equal(overlaps(boxes[i], boxes[j], 1), false, `Boxes ${i} and ${j} overlapped`)
+    }
+  }
+  assert.ok(estimateAnnotationHeight(r3) >= 148)
+
+  // Collapse in place, move collapsed card, then expand in place
+  moveMaterial(record, m2.id, 1400, 300)
+  resizeMaterial(record, m2.id, 200, 2000)
+  assert.equal(m2.layout.width, READER_MIN_SIZE.width)
+  assert.equal(m2.layout.height, READER_MAX_SIZE.height)
+  presentMaterial(record, m2.id, 'collapsed', 'Paper summary')
+  const article = resolveAnnotation(record, m2.articleAnnotationId!)
+  assert.deepEqual(article.layout, { x: 1400, y: 300, pinned: true })
+
+  moveAnnotation(record, article.id, 1520, 420)
+  presentMaterial(record, m2.id, 'expanded')
+  assert.equal(m2.layout.x, 1520)
+  assert.equal(m2.layout.y, 420)
+  assert.equal(m2.layout.pinned, true)
+  assert.ok(ANNOTATION_CARD_WIDTH > 0)
+})
+
+test('buildSummonPrompt includes selected annotations, direct upstream/downstream context, and material catalog', () => {
+  const record = emptyRecord()
+  const m1 = addMaterial(record, describeFile({ name: 'attention.pdf', bytes: 2048, attachmentId: 'att-pdf' }))
+  const parent = addAnnotation(record, {
+    text: 'Parent observation on equation 1',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: m1.id, page: 2, quote: 'Attention(Q, K, V)', rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }] },
+  }, 'user')
+  const selected = addAnnotation(record, insight('Does scaling sqrt(d_k) hold for small d_k?', [parent.id]), 'user')
+  const child = addAnnotation(record, insight('Earlier answer noted gradient saturation.', [selected.id]), 'model')
+  const unrelated = addAnnotation(record, insight('Unrelated typo on page 9'), 'user')
+
+  const prompt = buildSummonPrompt(record, [selected.id])
+  assert.match(prompt, /### A2 \(user, insight, rev 1\)/)
+  assert.match(prompt, /Does scaling sqrt\(d_k\) hold for small d_k\?/)
+  assert.match(prompt, /Replying to: A1/)
+  assert.match(prompt, /A1 \[parent of selection\]/)
+  assert.match(prompt, /Attention\(Q, K, V\)/)
+  assert.match(prompt, /A3 \[replies to selection\]/)
+  assert.match(prompt, /Earlier answer noted gradient saturation/)
+  assert.match(prompt, /M1 — attention\.pdf \(pdf, 2\.0 KiB, expanded\)/)
+  assert.equal(prompt.includes(unrelated.code), false)
+  assert.equal(child.code, 'A3')
+})
+
+test('geometry helpers convert coordinates, zoom around cursor, fit bounds, build edges, and trace lineage', () => {
+  assert.equal(clampZoom(0.01), 0.25)
+  assert.equal(clampZoom(10), 2.5)
+  assert.equal(clampZoom(Number.NaN), 1)
+
+  const rect = { left: 100, top: 50 }
+  const cam = { x: 40, y: 20, zoom: 2 }
+  const before = screenToWorld(300, 190, rect, cam)
+  assert.deepEqual(before, { x: 80, y: 60 })
+  const zoomed = zoomAtPoint(cam, 0.5, 300, 190, rect)
+  assert.equal(zoomed.zoom, 1)
+  const after = screenToWorld(300, 190, rect, zoomed)
+  assert.deepEqual(after, before)
+
+  const fit = fitBoundsCamera([{ x: 100, y: 100, width: 400, height: 200 }], 1200, 800)
+  assert.ok(fit.zoom > 0.25 && fit.zoom <= 1.05)
+  assert.deepEqual(fitBoundsCamera([], 1200, 800), { x: 0, y: 0, zoom: 1 })
+  const focused = focusWorldPoint(300, 200, 1000, 600, 1)
+  assert.deepEqual(focused, { x: 200, y: 100, zoom: 1 })
+
+  const hEdge = cubicEdgePath({ x: 0, y: 0, width: 100, height: 80 }, { x: 240, y: 0, width: 100, height: 80 })
+  assert.deepEqual(hEdge.from, { x: 100, y: 40 })
+  assert.deepEqual(hEdge.to, { x: 240, y: 40 })
+  assert.match(hEdge.d, /^M 100\.0 40\.0 C /)
+
+  const vEdge = cubicEdgePath({ x: 0, y: 0, width: 100, height: 80 }, { x: 10, y: 260, width: 100, height: 80 })
+  assert.deepEqual(vEdge.from, { x: 50, y: 80 })
+  assert.deepEqual(vEdge.to, { x: 60, y: 260 })
+
+  assert.equal(boxIntersectsRect({ x: 10, y: 10, width: 50, height: 50 }, { x: 40, y: 40, width: 30, height: 30 }), true)
+  assert.equal(boxIntersectsRect({ x: 10, y: 10, width: 50, height: 50 }, { x: 70, y: 70, width: 30, height: 30 }), false)
+
+  const record = emptyRecord()
+  const m1 = addMaterial(record, describeFile({ name: 'paper.pdf', bytes: 100, attachmentId: 'att' }))
+  const a1 = addAnnotation(record, {
+    text: 'Root',
+    replyTo: [],
+    anchor: { kind: 'article', materialId: m1.id },
+  }, 'user')
+  const a2 = addAnnotation(record, insight('Middle', [a1.id]), 'model')
+  const a3 = addAnnotation(record, insight('Leaf', [a2.id]), 'user')
+  const a4 = addAnnotation(record, insight('Unrelated'), 'user')
+
+  const trace = lineageOf(a2.id, record.annotations)
+  assert.equal(trace.nodes.has(a1.id), true)
+  assert.equal(trace.nodes.has(a2.id), true)
+  assert.equal(trace.nodes.has(a3.id), true)
+  assert.equal(trace.nodes.has(a4.id), false)
+  assert.equal(trace.materialIds.has(m1.id), true)
+  assert.equal(trace.edges.has(`reply:${a1.id}->${a2.id}`), true)
+  assert.equal(trace.edges.has(`reply:${a2.id}->${a3.id}`), true)
+  assert.equal(trace.edges.has(`anchor:${m1.id}->${a1.id}`), true)
+})

@@ -1,0 +1,140 @@
+import { useState } from 'react'
+import type { Annotation } from '../../lib/core/contract.js'
+import type { WorkbenchKey } from '../labels.js'
+import { UiButton } from '../primitives.js'
+
+type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
+
+export interface SelectionBarProps {
+  readonly selected: readonly Annotation[]
+  readonly selecting: boolean
+  readonly running: boolean
+  readonly summonError: string | null
+  onSummon(ids: readonly string[]): Promise<void>
+  onReplySelection(ids: readonly string[], text: string): Promise<void>
+  onClear(): void
+  t: Translate
+}
+
+export function SelectionBar({
+  selected, selecting, running, summonError,
+  onSummon, onReplySelection, onClear, t,
+}: SelectionBarProps) {
+  const [replyOpen, setReplyOpen] = useState(false)
+  const [replyText, setReplyText] = useState('')
+  const [replyBusy, setReplyBusy] = useState(false)
+  const [replyError, setReplyError] = useState<string | null>(null)
+  const [summonBusy, setSummonBusy] = useState(false)
+
+  if (selected.length === 0 && !selecting) return null
+
+  const ids = selected.map((item) => item.id)
+  const codes = selected.map((item) => item.code)
+  const codeSummary = codes.length <= 4 ? codes.join(', ') : `${codes.slice(0, 4).join(', ')} +${codes.length - 4}`
+
+  async function submitReply() {
+    if (replyBusy) return
+    if (!replyText.trim()) {
+      setReplyError(t('noTextOrAnchor'))
+      return
+    }
+    setReplyBusy(true)
+    setReplyError(null)
+    try {
+      await onReplySelection(ids, replyText.trim())
+      setReplyText('')
+      setReplyOpen(false)
+    } catch (error) {
+      setReplyError(error instanceof Error ? error.message : t('annotationError'))
+    } finally {
+      setReplyBusy(false)
+    }
+  }
+
+  async function triggerSummon() {
+    if (summonBusy || running || ids.length === 0) return
+    setSummonBusy(true)
+    try {
+      await onSummon(ids)
+    } finally {
+      setSummonBusy(false)
+    }
+  }
+
+  return (
+    <div className="rc-selection-dock" onPointerDown={(e) => e.stopPropagation()}>
+      {replyOpen && selected.length > 0 && (
+        <div className="rc-selection-reply-popover">
+          <div className="rc-selection-reply-head">
+            <span>{t('replyTargets', { count: selected.length })}</span>
+            <span className="rc-muted">{codeSummary}</span>
+          </div>
+          <textarea
+            className="rc-textarea"
+            rows={3}
+            autoFocus
+            value={replyText}
+            disabled={replyBusy}
+            placeholder={t('replyPlaceholder')}
+            onChange={(e) => setReplyText(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault()
+                void submitReply()
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                setReplyOpen(false)
+              }
+            }}
+          />
+          {replyError && <p className="rc-error-text" role="alert">{replyError}</p>}
+          <div className="rc-popover-actions">
+            <UiButton variant="ghost" size="sm" onClick={() => setReplyOpen(false)} disabled={replyBusy}>
+              {t('cancel')}
+            </UiButton>
+            <UiButton variant="primary" size="sm" onClick={() => void submitReply()} disabled={replyBusy}>
+              {t('save')}
+            </UiButton>
+          </div>
+        </div>
+      )}
+
+      {selected.length === 0 ? (
+        <div className="rc-selection-bar rc-selection-hint">
+          <span>{t('selectModeHint')}</span>
+        </div>
+      ) : (
+        <div className="rc-selection-bar">
+          <div className="rc-selection-summary">
+            <strong>{t('selectedCount', { count: selected.length })}</strong>
+            <span className="rc-muted">{codeSummary}</span>
+          </div>
+          <div className="rc-selection-actions">
+            <UiButton
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setReplyError(null)
+                setReplyOpen((open) => !open)
+              }}
+            >
+              {t('replyToSelection')}
+            </UiButton>
+            <UiButton
+              variant="primary"
+              size="sm"
+              disabled={running || summonBusy}
+              onClick={() => void triggerSummon()}
+            >
+              {t('summon')}
+            </UiButton>
+            <UiButton variant="ghost" size="sm" onClick={() => { setReplyOpen(false); onClear() }}>
+              {t('clearSelection')}
+            </UiButton>
+          </div>
+          {summonError && <p className="rc-error-text" role="alert">{summonError}</p>}
+        </div>
+      )}
+    </div>
+  )
+}

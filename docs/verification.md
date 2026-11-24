@@ -1,5 +1,35 @@
 # 共振模式验证
 
+## 空间画布
+
+2026-11-24。DSH Web `0.2.2-rc.5`（Cordis `4.1.0`），
+在一次性隔离 Web profile 通过 headless Chrome（`1440×900`）与本地流式 OpenAI 兼容模拟模型夹具完成端到端实测。
+另设未勾选共振预设的普通会话作隔离对照。
+
+- **Bundle 瘦身与按需资产**：`pdfjs-dist` 移出浏览器入口，`client.js` 为 207.0 KiB；
+  `zod` 与 `@deepseek-ai/dsh-client-ui-primitives` 复用 DSH Web 平台模块表，
+  PDF 渲染器、Worker 与 CMaps 在展开 PDF 时经 `readPdfAsset` 按需加载并隔离挂载，
+  `Slides`（2 页 PDF）在 Chrome 内连续渲染出清晰画布与可选文字层。
+- **空白激活与零干预保存**：选中 `共振模式 · Resonance` 后空间画布渲染于原生输入框之上，
+  首次同时提交文字见解与 Markdown / PDF / PNG 三份材料后生成无重叠 `M1`–`M3` 阅读器与 `A1` 见解；
+  模型请求计数保持 0，原生编辑器未注入 `/resonance-annotation` 命令草稿。
+- **画布空间操作与就地交互**：验证批注拖拽与阅读器移动/缩放；Markdown 渲染态↔源码态切换与文本高亮、
+  锚点跳转 `<mark>`；图片阅读器带摘录原地折叠为文章批注（保持原坐标）与再展开；卡片行内编辑——全程模型请求数为 0。
+- **Shift / 选择模式与 DAG 连线**：无卡片表单复选框，
+  点击顶栏「选择」及按住 `Shift` 点击多条批注均正确高亮并弹出底部浮动选择栏；
+  「回应已选」创建多父回复 `A4` 并生成全部 SVG 三次贝塞尔连线。
+- **呼唤模型与只走工具约束**：选中 `A1`、`A2` 点击「呼唤模型」，模拟服务端验证首包完整包含选中批注、
+  直接上下游上下文（含 `A4`）及 `M1`–`M3` 材料目录，且在 `read_material(visual=true)` 后收到 PDF 渲染页图。
+  5 次工具调用（`read_material`×2、`add_annotation`×2、`mark_annotation_for_deletion`）以 `finish_response` 干净结束，
+  无额外总结请求；回合中流式推送的推理过程与可点击跳转的 `Tool steps` 在活动抽屉呈现，PDF 画布在实时更新中无闪烁；
+  夹杂的普通正文被过滤，未污染界面或后续请求。
+- **异常与隔离**：纯正文无工具响应触发 `Response failed` 并阻止正文入库；「对话」↔「轨迹」切换保持同一原生输入框节点；
+  普通会话无画布及共振工具；切回共振会话并刷新页面后，批注、折叠状态与拖拽固定坐标完整保留。
+- **视觉验收与单测**：人工审阅浅色与深色模式截图（见 `research/resonance-mode/2026-11-24-spatial-canvas/`），
+  确认卡片边框对比度、贝塞尔连线、浅深双主题与底部栏排布均无遮挡或溢出；插件单测 18/18 通过，构建校验、
+  `typecheck`、`sync-types.mjs --check`、`new-dsh-plugin --check` 与 `npm pack --dry-run` 均通过，
+  浏览器零 console / 异常 / 加载错误。
+
 ## 原生输入框
 
 2026-11-24。在 DSH `0.2.2-rc.5` 的一次性 Web profile 通过 Chrome 和本地 DeepSeek Messages 夹具验证。

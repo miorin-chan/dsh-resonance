@@ -1,0 +1,134 @@
+/** Domain contract, spatial layout constants, and browser-to-host API types. */
+export const PACKAGE = '@miorin/dsh-resonance'
+export const PRESET = 'resonance'
+export const BYTE_LIMIT = 20 * 1024 * 1024
+export const MAX_FILES = 12
+export const MAX_TEXT = 20_000
+export const MAX_QUOTE = 2000
+
+export const READER_DEFAULT_SIZE = { width: 580, height: 680 } as const
+export const READER_MIN_SIZE = { width: 340, height: 320 } as const
+export const READER_MAX_SIZE = { width: 1200, height: 1400 } as const
+export const ANNOTATION_CARD_WIDTH = 320
+export const ANNOTATION_CARD_MIN_HEIGHT = 148
+
+export type MaterialCode = `M${number}`
+export type AnnotationCode = `A${number}`
+
+export interface CanvasPoint {
+  readonly x: number
+  readonly y: number
+  readonly pinned: boolean
+}
+
+export interface MaterialLayout extends CanvasPoint {
+  readonly width: number
+  readonly height: number
+}
+
+export interface Rect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+export type Anchor =
+  | { readonly kind: 'article'; readonly materialId: string }
+  | { readonly kind: 'text'; readonly materialId: string; readonly start: number; readonly end: number; readonly quote: string }
+  | { readonly kind: 'pdf-text'; readonly materialId: string; readonly page: number; readonly quote: string; readonly rects: readonly Rect[] }
+  | { readonly kind: 'region'; readonly materialId: string; readonly page: number; readonly rect: Rect }
+
+export interface AnnotationInput {
+  readonly text: string
+  readonly replyTo: readonly string[]
+  readonly anchor: Anchor | null
+}
+
+export interface Annotation extends AnnotationInput {
+  readonly id: string
+  readonly code: AnnotationCode
+  readonly author: 'user' | 'model'
+  readonly revision: number
+  readonly pendingDeletion: boolean
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly turn?: number
+  readonly layout: CanvasPoint
+}
+
+export type MaterialFormat = 'pdf' | 'markdown' | 'text' | 'image' | 'file'
+export type MaterialPresentation = 'expanded' | 'collapsed'
+
+export interface MaterialSummary {
+  readonly id: string
+  readonly code: MaterialCode
+  readonly name: string
+  readonly format: MaterialFormat
+  readonly mediaType: string
+  readonly bytes: number
+  readonly presentation: MaterialPresentation
+  readonly articleAnnotationId: string | null
+  readonly layout: MaterialLayout
+}
+
+export type RunState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'running' | 'completed' | 'stopped'; readonly id: string }
+  | { readonly kind: 'failed'; readonly id: string; readonly message: string }
+
+export interface ActivityStep {
+  readonly callId: string
+  readonly tool: string
+  readonly status: 'running' | 'done' | 'error'
+  readonly summary: string
+  readonly materialId?: string
+  readonly page?: number
+  readonly annotationIds?: readonly string[]
+}
+
+export interface ActivityFocus {
+  readonly kind: 'thinking' | 'reading-material' | 'reading-annotations' | 'writing'
+  readonly label: string
+  readonly materialId?: string
+  readonly page?: number
+  readonly annotationIds: readonly string[]
+}
+
+export interface LiveActivity {
+  readonly run: RunState
+  readonly reasoning: string
+  readonly focus: ActivityFocus | null
+  readonly steps: readonly ActivityStep[]
+  readonly turnCreatedIds: readonly string[]
+  readonly turnUpdatedIds: readonly string[]
+}
+
+export interface WorkbenchSnapshot {
+  readonly materials: readonly MaterialSummary[]
+  readonly annotations: readonly Annotation[]
+  readonly activity: LiveActivity
+  readonly inputError?: string
+}
+
+export type PdfAssetKind = 'display' | 'worker' | 'cmaps' | 'standard_fonts'
+
+export type Mutation =
+  | { readonly kind: 'retryInput' }
+  | { readonly kind: 'add'; readonly annotation: AnnotationInput; readonly position?: { readonly x: number; readonly y: number } }
+  | { readonly kind: 'edit'; readonly id: string; readonly revision: number; readonly annotation: AnnotationInput }
+  | { readonly kind: 'delete' | 'markDeletion' | 'keep'; readonly id: string; readonly revision: number }
+  | { readonly kind: 'present'; readonly materialId: string; readonly presentation: MaterialPresentation; readonly excerpt?: string }
+  | { readonly kind: 'moveMaterial'; readonly materialId: string; readonly x: number; readonly y: number }
+  | { readonly kind: 'resizeMaterial'; readonly materialId: string; readonly width: number; readonly height: number }
+  | { readonly kind: 'moveAnnotation'; readonly id: string; readonly x: number; readonly y: number }
+
+export interface WorkbenchApi {
+  /** Every subscription starts with the latest committed snapshot. */
+  watch(signal: AbortSignal): AsyncIterable<WorkbenchSnapshot>
+  mutate(operation: Mutation): Promise<void>
+  readMaterial(materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>
+  readPdfAsset(kind: PdfAssetKind, name: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>
+  summon(selection: readonly string[]): Promise<void>
+  stop(): Promise<void>
+}

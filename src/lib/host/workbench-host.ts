@@ -7,12 +7,18 @@ import type { GenerateOptions, MessageId, StreamChunk, UserMessage } from '@deep
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { addAnnotation, checkAnnotation, deleteAnnotation, editAnnotation, findAnnotation, findMaterial, presentMaterial } from './annotations.js'
-import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type RunState } from './contract.js'
+import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type PdfAssetKind, type RunState } from '../core/contract.js'
+import {
+  addAnnotation, addMaterial, checkAnnotation, deleteAnnotation, editAnnotation,
+  markAnnotationDeletion, moveAnnotation, moveMaterial, presentMaterial,
+  resizeMaterial, resolveAnnotation, resolveMaterial,
+} from '../core/graph.js'
+import { mutation, type SessionRecord } from '../core/schema.js'
+import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from '../core/turn.js'
+import { ActivityTracker } from './activity.js'
 import { describeFile, describeImage, readOriginal } from './materials.js'
-import type { mutation, SessionRecord } from './schema.js'
+import { readPdfAsset } from './pdf-assets.js'
 import type { WorkbenchStore } from './store.js'
-import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from './turn.js'
 
 type Operation = ReturnType<typeof mutation.parse>
 
@@ -24,20 +30,22 @@ function nativeRequestId(message: UserMessage): string | undefined {
 
 export class WorkbenchHost {
   private readonly running = new Map<string, ActiveRun & { signal?: AbortSignal }>()
-  private readonly settled = new Map<string, RunState>()
   private readonly claimedInputs = new WeakMap<Agent, Map<MessageId, UserMessage>>()
   private readonly inheritedInputs = new WeakMap<Agent, ReadonlySet<MessageId>>()
   private readonly inputFailures = new Map<SessionId, Map<MessageId, string>>()
   private readonly inputLifetime = new AbortController()
+  readonly activity: ActivityTracker
 
-  constructor(readonly ctx: Context, readonly store: WorkbenchStore) {}
+  constructor(readonly ctx: Context, readonly store: WorkbenchStore) {
+    this.activity = new ActivityTracker((id) => this.store.notify(id))
+  }
 
   private assertPreset(session: Session): void {
     if (this.ctx.agentPresets.presetForSession(session) !== PRESET) throw new Error('Open a session with the Resonance preset.')
   }
 
   private async assertSession(id: SessionId, signal: AbortSignal): Promise<void> {
-    await this.ctx.sessionQuery.inspectSession(id, session => this.assertPreset(session), signal)
+    await this.ctx.sessionQuery.inspectSession(id, (session) => this.assertPreset(session), signal)
     signal.throwIfAborted()
   }
 
@@ -52,23 +60,32 @@ export class WorkbenchHost {
   async *watch(id: SessionId, signal: AbortSignal) {
     await this.assertSession(id, signal)
     yield* this.store.watch(id, () => {
-      const active = this.running.get(id)
-      const run: RunState = active ? { kind: 'running', id: active.messageId } : this.settled.get(id) ?? { kind: 'idle' }
+      const activity = this.activity.snapshot(id)
       const inputError = this.inputFailures.get(id)?.values().next().value
-      return inputError === undefined ? { run } : { run, inputError }
+      return inputError === undefined ? { activity } : { activity, inputError }
     }, signal)
   }
 
   async readMaterial(id: SessionId, materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
     await this.assertSession(id, signal)
-    return readOriginal(this.ctx.attachments, findMaterial(this.store.read(id), materialId), signal)
+    return readOriginal(this.ctx.attachments, resolveMaterial(this.store.read(id), materialId), signal)
+  }
+
+  async readPdfAsset(
+    id: SessionId,
+    kind: PdfAssetKind,
+    name: string,
+    signal: AbortSignal,
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    await this.assertSession(id, signal)
+    return readPdfAsset(kind, name, signal)
   }
 
   async validateAnchor(record: SessionRecord, input: AnnotationInput, signal: AbortSignal): Promise<void> {
     checkAnnotation(record, input)
     const anchor = input.anchor
     if (anchor?.kind !== 'text') return
-    const material = findMaterial(record, anchor.materialId)
+    const material = resolveMaterial(record, anchor.materialId)
     const bytes = await readOriginal(this.ctx.attachments, material, signal)
     if (new TextDecoder().decode(bytes).slice(anchor.start, anchor.end) !== anchor.quote) {
       throw new Error('The quoted text does not match the original.')
@@ -81,12 +98,12 @@ export class WorkbenchHost {
       if (agent.status !== 'idle') throw new Error('Wait for the current turn to finish before retrying the save.')
       return this.drainWhileIdle(agent, true)
     }
-    await this.store.update(id, signal, async record => {
+    await this.store.update(id, signal, async (record) => {
       await this.assertSession(id, signal)
       switch (operation.kind) {
         case 'add':
           await this.validateAnchor(record, operation.annotation, signal)
-          addAnnotation(record, operation.annotation, 'user')
+          addAnnotation(record, operation.annotation, 'user', { preferredPosition: operation.position })
           break
         case 'edit':
           await this.validateAnchor(record, operation.annotation, signal)
@@ -96,14 +113,20 @@ export class WorkbenchHost {
           deleteAnnotation(record, operation.id, operation.revision)
           break
         case 'markDeletion':
-        case 'keep': {
-          const annotation = findAnnotation(record, operation.id, operation.revision)
-          annotation.pendingDeletion = operation.kind === 'markDeletion'
-          annotation.revision++
+        case 'keep':
+          markAnnotationDeletion(record, operation.id, operation.revision, operation.kind === 'markDeletion')
           break
-        }
         case 'present':
           presentMaterial(record, operation.materialId, operation.presentation, operation.excerpt)
+          break
+        case 'moveMaterial':
+          moveMaterial(record, operation.materialId, operation.x, operation.y)
+          break
+        case 'resizeMaterial':
+          resizeMaterial(record, operation.materialId, operation.width, operation.height)
+          break
+        case 'moveAnnotation':
+          moveAnnotation(record, operation.id, operation.x, operation.y)
           break
       }
     })
@@ -140,17 +163,17 @@ export class WorkbenchHost {
     const id = agent.id
     try {
       if (!this.store.read(id).submissions.includes(message.id)) {
-        await this.store.update(id, this.inputLifetime.signal, record => {
+        await this.store.update(id, this.inputLifetime.signal, (record) => {
           this.assertPreset(agent.session)
           if (record.submissions.includes(message.id)) return
-          if (message.content.filter(part => part.type === 'file' || part.type === 'image').length > MAX_FILES) {
+          if (message.content.filter((part) => part.type === 'file' || part.type === 'image').length > MAX_FILES) {
             throw new Error(`A submission can include at most ${MAX_FILES} attachments.`)
           }
           const text: string[] = []
           for (const part of message.content) {
             if (part.type === 'text') text.push(part.text)
-            if (part.type === 'file') record.materials.push(describeFile(part.attachment))
-            if (part.type === 'image') record.materials.push(describeImage(part.attachment))
+            if (part.type === 'file') addMaterial(record, describeFile(part.attachment))
+            if (part.type === 'image') addMaterial(record, describeImage(part.attachment))
           }
           const insight = text.join('\n\n')
           if (insight.length > MAX_TEXT) throw new Error(`An insight must be at most ${MAX_TEXT} characters.`)
@@ -159,10 +182,8 @@ export class WorkbenchHost {
         })
       }
     } catch (error) {
-      // Dispatch has already acknowledged the input. Restore a claimed occurrence
-      // to the native queue so the same message can be retried or removed there.
       let messageText = error instanceof Error ? error.message : String(error)
-      if (this.ctx.agents.get(id) === agent && !this.pendingInputs(agent).some(input => input.id === message.id)) {
+      if (this.ctx.agents.get(id) === agent && !this.pendingInputs(agent).some((input) => input.id === message.id)) {
         try {
           agent.inbox.append('next-turn', message)
         } catch {
@@ -184,13 +205,11 @@ export class WorkbenchHost {
 
   private unprocessedInputs(agent: Agent, retryFailures = false): readonly UserMessage[] {
     const failed = this.inputFailures.get(agent.id)
-    return this.pendingInputs(agent).filter(message => this.requestIdFor(agent, message) !== undefined
+    return this.pendingInputs(agent).filter((message) => this.requestIdFor(agent, message) !== undefined
       && (retryFailures || !failed?.has(message.id)))
   }
 
   private async drainNativeInputs(agent: Agent, retryFailures = false): Promise<void> {
-    // The driver can fail before pre-step, or finish a no-step turn without
-    // visiting other inputs it accepted concurrently. The idle sweep sees both.
     const pending = this.unprocessedInputs(agent, retryFailures)
     const claimed = this.claimedInputs.get(agent)
     if (claimed) {
@@ -220,7 +239,7 @@ export class WorkbenchHost {
 
   private async excludeInheritedInputs(agent: Agent): Promise<void> {
     if (agent.session.inheritedEventCount === 0) return
-    const pending = new Set(this.unprocessedInputs(agent, true).map(message => message.id))
+    const pending = new Set(this.unprocessedInputs(agent, true).map((message) => message.id))
     if (pending.size === 0) return
     const inherited = new Set<MessageId>()
     using observation = await this.ctx.sessionQuery.observeSession(agent.id, { projectionMode: 'none', signal: this.inputLifetime.signal })
@@ -234,27 +253,30 @@ export class WorkbenchHost {
     this.inheritedInputs.set(agent, inherited)
   }
 
-  async summon(id: SessionId, ids: readonly string[], signal: AbortSignal): Promise<void> {
+  async summon(id: SessionId, refs: readonly string[], signal: AbortSignal): Promise<void> {
     await this.store.serial(id, signal, async () => {
       await this.assertSession(id, signal)
-      if (!ids.length) throw new Error('Select at least one annotation.')
+      if (!refs.length) throw new Error('Select at least one annotation.')
       const record = this.store.read(id)
-      for (const annotationId of ids) findAnnotation(record, annotationId)
+      const canonicalIds = refs.map((ref) => resolveAnnotation(record, ref).id)
+      if (new Set(canonicalIds).size !== canonicalIds.length) throw new Error('IDs must be distinct.')
       const agent = await this.resolveAgent(id, signal)
       if (!this.ctx.tools.get('finish_response', agent)) throw new Error('The Resonance preset tools are unavailable.')
       if (this.running.has(id) || agent.status !== 'idle') throw new Error('Wait for the current response or stop it first.')
-      // A Host restart can leave its previous wake message in the durable inbox.
-      // Its in-memory permit is gone, so remove it before issuing a new one.
       for (const message of this.pendingInputs(agent)) {
         if (message.source.kind === SUMMON_SOURCE || message.source.kind === MATERIAL_SOURCE) agent.inbox.remove(message.id)
       }
       if (agent.inbox.nextTurn.length || agent.inbox.nextStep.length) {
         throw new Error('Clear pending chat messages before summoning the model.')
       }
-      const message = summonMessage(ids)
+      const message = summonMessage(record, canonicalIds)
       const run = {
-        agent, messageId: message.id, turn: this.ctx.agents.turnBoundaryOf(agent.session).lastTurn + 1,
-        entered: false, finished: false, stopping: false,
+        agent,
+        messageId: message.id,
+        turn: this.ctx.agents.turnBoundaryOf(agent.session).lastTurn + 1,
+        entered: false,
+        finished: false,
+        stopping: false,
       }
       this.running.set(id, run)
       try {
@@ -263,8 +285,7 @@ export class WorkbenchHost {
         this.running.delete(id)
         throw error
       }
-      this.settled.delete(id)
-      this.store.notify(id)
+      this.activity.startRun(id, message.id)
     })
   }
 
@@ -288,8 +309,7 @@ export class WorkbenchHost {
   installGuards(ctx: Context): void {
     ctx.on('agent/inbox/claimed', ({ agent, message }) => { this.rememberClaim(agent, message) })
     ctx.on('agent/inbox/discarded', ({ agent, message }) => {
-      // A native queue edit replaces the message but keeps its identity.
-      if (!this.pendingInputs(agent).some(item => item.id === message.id)) this.clearInputFailure(agent.id, message.id)
+      if (!this.pendingInputs(agent).some((item) => item.id === message.id)) this.clearInputFailure(agent.id, message.id)
     })
     ctx.on('agent/status', ({ agent, status }) => {
       if (status === 'idle') return this.drainWhileIdle(agent)
@@ -298,9 +318,7 @@ export class WorkbenchHost {
       if (!this.acceptsNativeInputs(agent)) return undefined
       await this.excludeInheritedInputs(agent)
       if (source === 'resume') {
-        // Session resolution can be awaited under the same workbench write lock.
-        // Start recovery after Agent creation releases its maintenance phase.
-        void agent.whenIdle().then(() => this.drainWhileIdle(agent, true)).catch(error => {
+        void agent.whenIdle().then(() => this.drainWhileIdle(agent, true)).catch((error) => {
           ctx.logger.warn(`Could not recover pending Resonance submissions: ${String(error)}`)
         })
       }
@@ -326,11 +344,16 @@ export class WorkbenchHost {
       const decision = await next()
       if (decision.kind === 'reject') return decision
       if (run.finished) return { kind: 'enter', messages: [] }
-      const admitted = decision.messages.filter(message => isSummon(message) || message.source.kind === MATERIAL_SOURCE)
+      const admitted = decision.messages.filter((message) => isSummon(message) || message.source.kind === MATERIAL_SOURCE)
       if (step === 1 && !admitted.some(isSummon)) return { kind: 'reject' }
       run.entered = true
       run.signal = signal
       return { ...decision, messages: admitted }
+    })
+    ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      const run = this.running.get(agent.id)
+      if (!run || run.agent !== agent || !run.entered || run.finished || run.stopping) return
+      this.activity.onStreamFrame(agent.id, frame)
     })
     ctx.on('llm/stream', (options, next) => this.guardStream(options, next))
     ctx.on('session/event', (session, event) => {
@@ -358,12 +381,12 @@ export class WorkbenchHost {
 
   private settle(id: string, state: RunState): void {
     this.running.delete(id)
-    this.settled.set(id, state)
-    this.store.notify(id)
+    this.activity.settleRun(id, state)
   }
 
   close(): Promise<void> {
     this.inputLifetime.abort()
+    this.activity.dispose()
     for (const run of this.running.values()) {
       run.agent.cancel({ kind: 'hook', reason: 'Resonance mode unloaded' }, { keepInbox: true })
     }
