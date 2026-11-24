@@ -3,23 +3,32 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, MessageId, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/types'
 import { addAnnotation, checkAnnotation, deleteAnnotation, editAnnotation, findAnnotation, findMaterial, presentMaterial } from './annotations.js'
-import { PRESET, type AnnotationInput, type RunState } from './contract.js'
-import { describeFile, readOriginal } from './materials.js'
+import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type RunState } from './contract.js'
+import { describeFile, describeImage, readOriginal } from './materials.js'
 import type { mutation, SessionRecord } from './schema.js'
 import type { WorkbenchStore } from './store.js'
 import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from './turn.js'
 
 type Operation = ReturnType<typeof mutation.parse>
 
+function nativeRequestId(message: UserMessage): string | undefined {
+  const { source } = message
+  if (source.kind !== 'user' || 'principal' in source || !('rpcId' in source) || typeof source.rpcId !== 'string') return undefined
+  return source.rpcId || undefined
+}
+
 export class WorkbenchHost {
   private readonly running = new Map<string, ActiveRun & { signal?: AbortSignal }>()
   private readonly settled = new Map<string, RunState>()
+  private readonly claimedInputs = new WeakMap<Agent, Map<MessageId, UserMessage>>()
+  private readonly inheritedInputs = new WeakMap<Agent, ReadonlySet<MessageId>>()
+  private readonly inputFailures = new Map<SessionId, Map<MessageId, string>>()
+  private readonly inputLifetime = new AbortController()
 
   constructor(readonly ctx: Context, readonly store: WorkbenchStore) {}
 
@@ -43,8 +52,10 @@ export class WorkbenchHost {
   async *watch(id: SessionId, signal: AbortSignal) {
     await this.assertSession(id, signal)
     yield* this.store.watch(id, () => {
-      const run = this.running.get(id)
-      return run ? { kind: 'running', id: run.messageId } : this.settled.get(id) ?? { kind: 'idle' }
+      const active = this.running.get(id)
+      const run: RunState = active ? { kind: 'running', id: active.messageId } : this.settled.get(id) ?? { kind: 'idle' }
+      const inputError = this.inputFailures.get(id)?.values().next().value
+      return inputError === undefined ? { run } : { run, inputError }
     }, signal)
   }
 
@@ -65,16 +76,14 @@ export class WorkbenchHost {
   }
 
   async mutate(id: SessionId, operation: Operation, signal: AbortSignal): Promise<void> {
+    if (operation.kind === 'retryInput') {
+      const agent = await this.resolveAgent(id, signal)
+      if (agent.status !== 'idle') throw new Error('Wait for the current turn to finish before retrying the save.')
+      return this.drainWhileIdle(agent, true)
+    }
     await this.store.update(id, signal, async record => {
       await this.assertSession(id, signal)
       switch (operation.kind) {
-        case 'save': {
-          if (record.submissions.includes(operation.submissionId)) return
-          if (operation.receiptIds.length) await this.addFiles(id, operation.receiptIds, record, signal)
-          if (operation.text.trim()) addAnnotation(record, { text: operation.text, anchor: null, replyTo: [] }, 'user')
-          record.submissions.push(operation.submissionId)
-          break
-        }
         case 'add':
           await this.validateAnchor(record, operation.annotation, signal)
           addAnnotation(record, operation.annotation, 'user')
@@ -100,14 +109,129 @@ export class WorkbenchHost {
     })
   }
 
-  private async addFiles(id: SessionId, receipts: readonly string[], record: SessionRecord, signal: AbortSignal): Promise<void> {
-    const agent = await this.resolveAgent(id, signal)
-    const materials = receipts.map(receipt => {
-      const stored = this.ctx.fileUploads.resolve(agent, receipt as FileUploadReceiptId)
-      if (stored?.type !== 'file') throw new Error('The attachment upload expired or belongs to another session.')
-      return describeFile(stored.attachment)
-    })
-    record.materials.push(...materials)
+  private acceptsNativeInputs(agent: Agent): boolean {
+    return !this.inputLifetime.signal.aborted && agent.session.header.origin !== 'subagent'
+      && this.ctx.agentPresets.presetForSession(agent.session) === PRESET
+  }
+
+  private clearInputFailure(id: SessionId, messageId: MessageId): void {
+    const failures = this.inputFailures.get(id)
+    if (!failures?.delete(messageId)) return
+    if (failures.size === 0) this.inputFailures.delete(id)
+    this.store.notify(id)
+  }
+
+  private requestIdFor(agent: Agent, message: UserMessage): string | undefined {
+    return this.inheritedInputs.get(agent)?.has(message.id) ? undefined : nativeRequestId(message)
+  }
+
+  private rememberClaim(agent: Agent, message: UserMessage): void {
+    if (!this.acceptsNativeInputs(agent) || this.requestIdFor(agent, message) === undefined) return
+    let claimed = this.claimedInputs.get(agent)
+    if (!claimed) this.claimedInputs.set(agent, claimed = new Map())
+    claimed.set(message.id, message)
+  }
+
+  private pendingInputs(agent: Agent): readonly UserMessage[] {
+    return [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+  }
+
+  private async saveNativeInput(agent: Agent, message: UserMessage, requestId: string): Promise<boolean> {
+    const id = agent.id
+    try {
+      if (!this.store.read(id).submissions.includes(message.id)) {
+        await this.store.update(id, this.inputLifetime.signal, record => {
+          this.assertPreset(agent.session)
+          if (record.submissions.includes(message.id)) return
+          if (message.content.filter(part => part.type === 'file' || part.type === 'image').length > MAX_FILES) {
+            throw new Error(`A submission can include at most ${MAX_FILES} attachments.`)
+          }
+          const text: string[] = []
+          for (const part of message.content) {
+            if (part.type === 'text') text.push(part.text)
+            if (part.type === 'file') record.materials.push(describeFile(part.attachment))
+            if (part.type === 'image') record.materials.push(describeImage(part.attachment))
+          }
+          const insight = text.join('\n\n')
+          if (insight.length > MAX_TEXT) throw new Error(`An insight must be at most ${MAX_TEXT} characters.`)
+          if (insight.trim()) addAnnotation(record, { text: insight, replyTo: [], anchor: null }, 'user')
+          record.submissions.push(message.id)
+        })
+      }
+    } catch (error) {
+      // Dispatch has already acknowledged the input. Restore a claimed occurrence
+      // to the native queue so the same message can be retried or removed there.
+      let messageText = error instanceof Error ? error.message : String(error)
+      if (this.ctx.agents.get(id) === agent && !this.pendingInputs(agent).some(input => input.id === message.id)) {
+        try {
+          agent.inbox.append('next-turn', message)
+        } catch {
+          messageText += ' The native submission is recorded in the session history.'
+        }
+      }
+      let failures = this.inputFailures.get(id)
+      if (!failures) this.inputFailures.set(id, failures = new Map())
+      failures.set(message.id, messageText)
+      this.store.notify(id)
+      return false
+    } finally {
+      this.claimedInputs.get(agent)?.delete(message.id)
+    }
+    this.ctx.fileUploads.retirePrompt(agent, requestId)
+    this.clearInputFailure(id, message.id)
+    return true
+  }
+
+  private unprocessedInputs(agent: Agent, retryFailures = false): readonly UserMessage[] {
+    const failed = this.inputFailures.get(agent.id)
+    return this.pendingInputs(agent).filter(message => this.requestIdFor(agent, message) !== undefined
+      && (retryFailures || !failed?.has(message.id)))
+  }
+
+  private async drainNativeInputs(agent: Agent, retryFailures = false): Promise<void> {
+    // The driver can fail before pre-step, or finish a no-step turn without
+    // visiting other inputs it accepted concurrently. The idle sweep sees both.
+    const pending = this.unprocessedInputs(agent, retryFailures)
+    const claimed = this.claimedInputs.get(agent)
+    if (claimed) {
+      for (const message of claimed.values()) {
+        const requestId = this.requestIdFor(agent, message)
+        if (requestId !== undefined) await this.saveNativeInput(agent, message, requestId)
+      }
+    }
+    for (const message of pending) {
+      const requestId = this.requestIdFor(agent, message)
+      if (requestId === undefined || !this.pendingInputs(agent).includes(message)) continue
+      if (await this.saveNativeInput(agent, message, requestId) && this.pendingInputs(agent).includes(message)) {
+        try {
+          agent.inbox.remove(message.id)
+        } catch (error) {
+          this.ctx.logger.warn(`Could not remove a saved Resonance submission from the inbox: ${String(error)}`)
+        }
+      }
+    }
+  }
+
+  private async drainWhileIdle(agent: Agent, retryFailures = false): Promise<void> {
+    if (!this.acceptsNativeInputs(agent) || this.ctx.agents.get(agent.id) !== agent || agent.status !== 'idle'
+      || (!this.claimedInputs.get(agent)?.size && this.unprocessedInputs(agent, retryFailures).length === 0)) return
+    await agent.runMaintenance(() => this.drainNativeInputs(agent, retryFailures))
+  }
+
+  private async excludeInheritedInputs(agent: Agent): Promise<void> {
+    if (agent.session.inheritedEventCount === 0) return
+    const pending = new Set(this.unprocessedInputs(agent, true).map(message => message.id))
+    if (pending.size === 0) return
+    const inherited = new Set<MessageId>()
+    using observation = await this.ctx.sessionQuery.observeSession(agent.id, { projectionMode: 'none', signal: this.inputLifetime.signal })
+    for (const event of observation.events) {
+      if (event.seq >= observation.inheritedEventCount || pending.size === 0) break
+      if (event.type !== 'agent/inbox/spliced') continue
+      for (const message of event.data.inserted) {
+        if (pending.delete(message.id)) inherited.add(message.id)
+      }
+    }
+    this.inheritedInputs.set(agent, inherited)
   }
 
   async summon(id: SessionId, ids: readonly string[], signal: AbortSignal): Promise<void> {
@@ -121,8 +245,8 @@ export class WorkbenchHost {
       if (this.running.has(id) || agent.status !== 'idle') throw new Error('Wait for the current response or stop it first.')
       // A Host restart can leave its previous wake message in the durable inbox.
       // Its in-memory permit is gone, so remove it before issuing a new one.
-      for (const message of agent.inbox.nextTurn) {
-        if (message.source.kind === SUMMON_SOURCE) agent.inbox.remove(message.id)
+      for (const message of this.pendingInputs(agent)) {
+        if (message.source.kind === SUMMON_SOURCE || message.source.kind === MATERIAL_SOURCE) agent.inbox.remove(message.id)
       }
       if (agent.inbox.nextTurn.length || agent.inbox.nextStep.length) {
         throw new Error('Clear pending chat messages before summoning the model.')
@@ -149,7 +273,7 @@ export class WorkbenchHost {
     const run = this.running.get(id)
     if (!run) return
     run.stopping = true
-    run.agent.cancel({ kind: 'user' })
+    run.agent.cancel({ kind: 'user' }, { keepInbox: true })
   }
 
   active(exec: ToolRunContext): ActiveRun {
@@ -162,12 +286,43 @@ export class WorkbenchHost {
   }
 
   installGuards(ctx: Context): void {
+    ctx.on('agent/inbox/claimed', ({ agent, message }) => { this.rememberClaim(agent, message) })
+    ctx.on('agent/inbox/discarded', ({ agent, message }) => {
+      // A native queue edit replaces the message but keeps its identity.
+      if (!this.pendingInputs(agent).some(item => item.id === message.id)) this.clearInputFailure(agent.id, message.id)
+    })
+    ctx.on('agent/status', ({ agent, status }) => {
+      if (status === 'idle') return this.drainWhileIdle(agent)
+    })
+    ctx.on('agent/created', async ({ agent, source }) => {
+      if (!this.acceptsNativeInputs(agent)) return undefined
+      await this.excludeInheritedInputs(agent)
+      if (source === 'resume') {
+        // Session resolution can be awaited under the same workbench write lock.
+        // Start recovery after Agent creation releases its maintenance phase.
+        void agent.whenIdle().then(() => this.drainWhileIdle(agent, true)).catch(error => {
+          ctx.logger.warn(`Could not recover pending Resonance submissions: ${String(error)}`)
+        })
+      }
+      return undefined
+    })
     ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal }, next) => {
       if (ctx.agentPresets.presetForSession(agent.session) !== PRESET) return next()
+      let hasNativeInput = false
+      if (this.acceptsNativeInputs(agent)) {
+        for (const message of messages) {
+          const requestId = this.requestIdFor(agent, message)
+          if (requestId === undefined) continue
+          hasNativeInput = true
+          await this.saveNativeInput(agent, message, requestId)
+        }
+      }
       const run = this.running.get(agent.id)
       const ownsTurn = run?.agent === agent && run.turn === turn && !run.stopping
-      const isSummon = (message: (typeof messages)[number]) => message.id === run?.messageId && message.source.kind === SUMMON_SOURCE
-      if (!ownsTurn || (step === 1 ? !messages.some(isSummon) : !run.entered)) return { kind: 'reject' }
+      const isSummon = (message: UserMessage) => message.id === run?.messageId && message.source.kind === SUMMON_SOURCE
+      if (!ownsTurn || (step === 1 ? !messages.some(isSummon) : !run.entered)) {
+        return step === 1 && hasNativeInput ? { kind: 'enter', messages: [] } : { kind: 'reject' }
+      }
       const decision = await next()
       if (decision.kind === 'reject') return decision
       if (run.finished) return { kind: 'enter', messages: [] }
@@ -208,7 +363,10 @@ export class WorkbenchHost {
   }
 
   close(): Promise<void> {
-    for (const run of this.running.values()) run.agent.cancel({ kind: 'hook', reason: 'Resonance mode unloaded' })
+    this.inputLifetime.abort()
+    for (const run of this.running.values()) {
+      run.agent.cancel({ kind: 'hook', reason: 'Resonance mode unloaded' }, { keepInbox: true })
+    }
     return this.store.close()
   }
 }

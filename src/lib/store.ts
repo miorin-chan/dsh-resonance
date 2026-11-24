@@ -1,5 +1,5 @@
 import type { DomainSpec, KvTable } from '@deepseek-ai/dsh-storage-domain'
-import type { RunState, WorkbenchSnapshot } from './contract.js'
+import type { WorkbenchSnapshot } from './contract.js'
 import { sessionRecord, type SessionRecord } from './schema.js'
 
 export const spec = {
@@ -50,7 +50,8 @@ export class WorkbenchStore {
     for (const listener of this.listeners.get(id) ?? []) listener()
   }
 
-  async *watch(id: string, run: () => RunState, callerSignal: AbortSignal): AsyncIterable<WorkbenchSnapshot> {
+  async *watch(id: string, state: () => Pick<WorkbenchSnapshot, 'run' | 'inputError'>,
+    callerSignal: AbortSignal): AsyncIterable<WorkbenchSnapshot> {
     const signal = AbortSignal.any([callerSignal, this.lifetime.signal])
     signal.throwIfAborted()
     const listeners = this.listeners.get(id) ?? new Set<() => void>()
@@ -67,7 +68,7 @@ export class WorkbenchStore {
         if (signal.aborted) return
         dirty = false
         const { materials, annotations } = this.read(id)
-        yield { materials: materials.map(({ attachmentId, ...material }) => material), annotations, run: run() }
+        yield { materials: materials.map(({ attachmentId, image, ...material }) => material), annotations, ...state() }
       }
     } finally {
       signal.removeEventListener('abort', changed)

@@ -1,15 +1,13 @@
 export const workbenchStyle = `
 .dsh-resonance-workbench {
   --resonance-gutter: clamp(14px, 3vi, 32px);
-  --resonance-clearance: var(--dsh-frame-top-clearance, 0px);
   --resonance-stroke: var(--dsw-alias-border-l2);
   --resonance-muted: var(--dsw-alias-label-secondary);
   --resonance-surface: var(--dsw-alias-bg-base);
-  block-size: 100%;
   min-block-size: 0;
   min-inline-size: 0;
   overflow: auto;
-  scroll-padding-block-start: calc(var(--resonance-clearance) + 84px);
+  scroll-padding-block-start: 84px;
   container: resonance / inline-size;
   isolation: isolate;
   background: var(--resonance-surface);
@@ -17,16 +15,6 @@ export const workbenchStyle = `
   font-family: var(--dsw-font-family, inherit);
   font-size: var(--dsh-content-font-size, 14px);
   line-height: 1.5;
-}
-
-html[data-windows-titlebar] .dsh-resonance-workbench,
-.dsh-resonance-workbench[data-conversation-composer-overlay] {
-  --resonance-clearance: 0px;
-}
-
-.dsh-resonance-workbench[data-conversation-composer-overlay] {
-  --resonance-composer-clearance: var(--dsh-composer-height, 152px);
-  scroll-padding-block-end: var(--resonance-composer-clearance);
 }
 
 .dsh-resonance-workbench .resonance-inner {
@@ -40,7 +28,7 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
-  padding-block: calc(var(--resonance-clearance) + 10px) 10px;
+  padding-block: 10px;
   background: var(--resonance-surface);
   border-block-end: var(--dsh-hairline-width, 1px) solid var(--resonance-stroke);
 }
@@ -50,17 +38,6 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-}
-
-.dsh-resonance-workbench .resonance-toolbar-row h1 {
-  flex: 1 1 10em;
-  min-inline-size: 0;
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 1.25em;
-  font-weight: 650;
 }
 
 .dsh-resonance-workbench .resonance-run {
@@ -76,8 +53,7 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
   overflow-wrap: anywhere;
 }
 
-.dsh-resonance-workbench .resonance-run-status:empty,
-.dsh-resonance-workbench .resonance-save-status:empty {
+.dsh-resonance-workbench .resonance-run-status:empty {
   display: none;
 }
 
@@ -111,7 +87,7 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
   display: grid;
   align-items: start;
   gap: 24px;
-  padding-block: 20px calc(32px + var(--resonance-composer-clearance, 0px));
+  padding-block: 20px 32px;
 }
 
 .dsh-resonance-workbench :is(.resonance-materials, .resonance-annotations) {
@@ -157,11 +133,7 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
 }
 
 .dsh-resonance-workbench .resonance-section-heading,
-.dsh-resonance-workbench .resonance-spread {
-  justify-content: space-between;
-}
-
-.dsh-resonance-workbench :is(.resonance-section-heading, .resonance-form, .resonance-annotation) :is(h2, h3) {
+.dsh-resonance-workbench :is(.resonance-section-heading, .resonance-annotation) :is(h2, h3) {
   margin: 0;
   color: inherit;
   overflow-wrap: anywhere;
@@ -181,7 +153,7 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
   color: var(--resonance-muted);
 }
 
-.dsh-resonance-workbench :is(.resonance-button, .resonance-link, .resonance-textarea) {
+.dsh-resonance-workbench :is(.resonance-button, .resonance-link) {
   box-sizing: border-box;
   max-inline-size: 100%;
   color: inherit;
@@ -220,17 +192,6 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
   cursor: default;
 }
 
-.dsh-resonance-workbench .resonance-icon-button {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
-  inline-size: 32px;
-  padding: 0;
-  border-color: transparent;
-  font-size: 1.25em;
-  line-height: 1;
-}
-
 .dsh-resonance-workbench .resonance-link {
   padding: 1px 0;
   border: 0;
@@ -244,51 +205,17 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
   cursor: pointer;
 }
 
-.dsh-resonance-workbench :is(.resonance-button, .resonance-link, .resonance-textarea, .resonance-reading h3, .resonance-annotation, .resonance-relations summary):focus-visible {
+.dsh-resonance-workbench :is(.resonance-button, .resonance-link, .resonance-reading h3, .resonance-annotation, .resonance-relations summary):focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
 
-.dsh-resonance-workbench .resonance-form {
+.dsh-resonance-workbench .resonance-editor-context {
   display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: var(--dsh-hairline-width, 1px) solid var(--resonance-stroke);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-card-fill);
+  gap: 8px;
 }
 
-.dsh-resonance-workbench .resonance-form[hidden] {
-  display: none;
-}
-
-.dsh-resonance-workbench .resonance-form > label {
-  display: grid;
-  gap: 5px;
-  min-inline-size: 0;
-  color: var(--resonance-muted);
-}
-
-.dsh-resonance-workbench .resonance-textarea {
-  display: block;
-  inline-size: 100%;
-  min-inline-size: 0;
-  min-block-size: 4em;
-  padding: 8px 10px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-sm);
-  background: var(--resonance-surface);
-  color: var(--dsw-alias-label-primary);
-  resize: vertical;
-}
-
-@media (pointer: coarse) {
-  .dsh-resonance-workbench .resonance-textarea {
-    font-size: max(16px, 1em);
-  }
-}
-
-.dsh-resonance-workbench :is(.resonance-library, .resonance-file-draft, .resonance-annotation-list, .resonance-reply-links ul, .resonance-relations ul) {
+.dsh-resonance-workbench :is(.resonance-library, .resonance-annotation-list, .resonance-reply-links ul, .resonance-relations ul) {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -319,22 +246,6 @@ html[data-windows-titlebar] .dsh-resonance-workbench,
 .dsh-resonance-workbench .resonance-material-item[aria-pressed='true'] {
   border-color: var(--dsw-alias-border-selected);
   background: var(--dsw-alias-interactive-bg-active);
-}
-
-.dsh-resonance-workbench .resonance-file-draft {
-  display: grid;
-  gap: 3px;
-}
-
-.dsh-resonance-workbench .resonance-file-draft li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-  padding-inline-start: 6px;
-  border-radius: var(--dsw-radius-sm);
-  background: var(--resonance-surface);
-  overflow-wrap: anywhere;
 }
 
 .dsh-resonance-workbench .resonance-reading {

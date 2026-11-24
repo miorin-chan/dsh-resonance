@@ -1,7 +1,6 @@
 /** Stored workbench records and the operations exposed to its browser client. */
 export const PACKAGE = '@miorin/dsh-resonance'
 export const PRESET = 'resonance'
-export const PANEL = 'resonance'
 export const BYTE_LIMIT = 20 * 1024 * 1024
 export const MAX_FILES = 12
 export const MAX_TEXT = 20_000
@@ -52,10 +51,11 @@ export interface WorkbenchSnapshot {
   readonly materials: readonly MaterialSummary[]
   readonly annotations: readonly Annotation[]
   readonly run: RunState
+  readonly inputError?: string
 }
 
 export type Mutation =
-  | { readonly kind: 'save'; readonly submissionId: string; readonly text: string; readonly receiptIds: readonly string[] }
+  | { readonly kind: 'retryInput' }
   | { readonly kind: 'add'; readonly annotation: AnnotationInput }
   | { readonly kind: 'edit'; readonly id: string; readonly revision: number; readonly annotation: AnnotationInput }
   | { readonly kind: 'delete' | 'markDeletion' | 'keep'; readonly id: string; readonly revision: number }
@@ -65,8 +65,6 @@ export interface WorkbenchApi {
   /** Every subscription starts with the latest committed snapshot. */
   watch(signal: AbortSignal): AsyncIterable<WorkbenchSnapshot>
   mutate(operation: Mutation): Promise<void>
-  /** Uploads in order, then commits the raw text and uploaded receipts atomically. */
-  save(submissionId: string, text: string, files: readonly File[]): Promise<void>
   readMaterial(materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>
   summon(selection: readonly string[]): Promise<void>
   stop(): Promise<void>

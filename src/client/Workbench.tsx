@@ -1,9 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { FormEvent, RefObject } from 'react'
-import { BYTE_LIMIT, MAX_FILES, MAX_TEXT } from '../lib/contract.js'
 import type {
   Anchor, Annotation, AnnotationInput, MaterialSummary, Mutation, RunState, WorkbenchApi, WorkbenchSnapshot,
 } from '../lib/contract.js'
+import type { AnnotationDraft, ComposerEdit, ComposerEditState, WorkbenchComposer } from './composer.js'
 import { Reader, type ReaderKey } from './Reader.js'
 import type { WorkbenchKey } from './labels.js'
 import { workbenchStyle } from './workbench-style.js'
@@ -11,7 +10,9 @@ import { workbenchStyle } from './workbench-style.js'
 type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
 export interface WorkbenchProps {
   api: WorkbenchApi
-  standalone?: { title: string; close(): void }
+  composer: WorkbenchComposer
+  editing: ComposerEditState
+  target: ComposerEdit | undefined
   t: Translate
 }
 
@@ -133,112 +134,6 @@ function RunControls({ api, ready, run, selected, t }: {
   </div>
 }
 
-function newSubmissionId(): string {
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-
-  // Non-secure Web origins can still draw random bytes for a version 4 UUID.
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
-function MaterialForm({ id, open, ready, api, t, onSaved }: {
-  id: string
-  open: boolean
-  ready: boolean
-  api: WorkbenchApi
-  t: Translate
-  onSaved(): void
-}) {
-  const input = useRef<HTMLInputElement>(null)
-  const submissionId = useRef<string | null>(null)
-  const savingRef = useRef(false)
-  const [text, setText] = useState('')
-  const [files, setFiles] = useState<readonly File[]>([])
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
-  const [failure, setFailure] = useState<Failure | null>(null)
-  const tooLarge = files.find((file) => file.size > BYTE_LIMIT)
-  const tooMany = files.length > MAX_FILES
-  const tooLong = text.length > MAX_TEXT
-  const canSave = ready && !saving && !tooLarge && !tooMany && !tooLong && (text.trim().length > 0 || files.length > 0)
-
-  function updateDraft() {
-    submissionId.current = null
-    setSaved(false)
-    setFailure(null)
-  }
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!canSave || savingRef.current) return
-    savingRef.current = true
-    setSaving(true)
-    setFailure(null)
-    try {
-      // Retry the same payload with the same ID, including after a lost response.
-      submissionId.current ??= newSubmissionId()
-      await api.save(submissionId.current, text, files)
-      submissionId.current = null
-      setText('')
-      setFiles([])
-      setSaved(true)
-      onSaved()
-    } catch (error) {
-      setFailure(failureOf('saveMaterialsError', error))
-    } finally {
-      savingRef.current = false
-      setSaving(false)
-    }
-  }
-
-  return <>
-    <form className="resonance-form" id={id} hidden={!open} onSubmit={(event) => void save(event)}>
-      <label>
-        <span>{t('rawText')}</span>
-        <textarea className="resonance-textarea" rows={3} value={text} disabled={saving} aria-invalid={tooLong}
-          onChange={(event) => {
-            updateDraft()
-            setText(event.currentTarget.value)
-          }} />
-      </label>
-      <input type="file" multiple hidden ref={input} disabled={saving} onChange={(event) => {
-        const chosen = Array.from(event.currentTarget.files ?? [])
-        event.currentTarget.value = ''
-        if (chosen.length) {
-          updateDraft()
-          setFiles((previous) => [...previous, ...chosen])
-        }
-      }} />
-      {files.length > 0 && <ul className="resonance-file-draft">
-        {files.map((file, index) => <li key={`${index}-${file.name}`}>
-          <span>{file.name}</span>
-          <button className="resonance-button resonance-icon-button" type="button" disabled={saving}
-            aria-label={t('removeFile', { name: file.name })} title={t('removeFile', { name: file.name })}
-            onClick={() => { updateDraft(); setFiles((previous) => previous.filter((_, i) => i !== index)) }}>×</button>
-        </li>)}
-      </ul>}
-      {tooLong && <p className="resonance-error" role="alert">{t('textTooLong', { limit: MAX_TEXT })}</p>}
-      {tooLarge && <p className="resonance-error" role="alert">
-        {t('fileTooLarge', { name: tooLarge.name, limit: BYTE_LIMIT / (1024 * 1024) })}
-      </p>}
-      {tooMany && <p className="resonance-error" role="alert">{t('tooManyFiles', { limit: MAX_FILES })}</p>}
-      {failure && <ErrorNotice failure={failure} t={t} />}
-      <div className="resonance-actions resonance-spread">
-        <button className="resonance-button" type="button" disabled={saving} onClick={() => input.current?.click()}>
-          {t('attachFiles')}
-        </button>
-        <button className="resonance-button" data-primary type="submit" disabled={!canSave}>
-          {t(saving ? 'savingMaterials' : 'saveMaterials')}
-        </button>
-      </div>
-    </form>
-    <div className="resonance-muted resonance-save-status" role="status">{saved && t('materialsSaved')}</div>
-  </>
-}
-
 function annotationKind(anchor: Anchor | null, t: Translate): string {
   switch (anchor?.kind) {
     case 'article': return t('articleAnnotation')
@@ -266,47 +161,23 @@ type EditorRequest =
   | { kind: 'add'; anchor: Anchor | null; replyTo: readonly string[] }
   | { kind: 'edit'; annotation: Annotation }
 
-function AnnotationEditor({ request, annotations, preview, input, ready, busy, write, close, t }: {
-  request: EditorRequest
+function AnnotationDetails({ draft, annotations, preview, busy, loadLatest, t }: {
+  draft: AnnotationDraft
   annotations: ReadonlyMap<string, Annotation>
   preview(annotation: Annotation): string
-  input: RefObject<HTMLTextAreaElement | null>
-  ready: boolean
   busy: boolean
-  write(operation: Mutation, done?: () => void): void
-  close(): void
+  loadLatest(annotation: Annotation): void
   t: Translate
 }) {
-  const [base, setBase] = useState(request.kind === 'edit' ? request.annotation : null)
-  const [text, setText] = useState(base?.text ?? '')
-  const [replyTo, setReplyTo] = useState<readonly string[]>(request.kind === 'edit' ? request.annotation.replyTo : request.replyTo)
-  const anchor = request.kind === 'add' ? request.anchor : base?.anchor ?? null
+  const { base, anchor } = draft
+  const [replyTo, setReplyTo] = useState(draft.replyTo)
   const latest = base && annotations.get(base.id)
-  const conflict = Boolean(latest && latest.revision !== base?.revision)
-  const options = [...annotations.keys()].filter((id) => id !== base?.id)
-  const missing = replyTo.filter((id) => !annotations.has(id))
-  const tooLong = text.length > MAX_TEXT
-  const valid = ready && !busy && !tooLong && missing.length === 0
-    && (anchor !== null || text.trim().length > 0) && (!base || (latest && !conflict))
   const quote = annotationQuote(anchor)
-  const heading = useId()
+  const options = [...annotations.keys()].filter(id => id !== base?.id)
+  const missing = replyTo.filter(id => !annotations.has(id))
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!valid) return
-    const annotation: AnnotationInput = { text, replyTo, anchor }
-    if (base) write({ kind: 'edit', id: base.id, revision: base.revision, annotation }, close)
-    else write({ kind: 'add', annotation }, close)
-  }
-
-  return <form className="resonance-form" aria-labelledby={heading} onSubmit={submit}>
-    <h3 id={heading}>{t(base ? 'editAnnotation' : anchor ? 'newHighlight' : 'newInsight')}</h3>
+  return <div className="resonance-editor-context">
     {quote && <blockquote className="resonance-quote">{quote}</blockquote>}
-    <label><span>{t(anchor ? 'optionalComment' : 'annotationText')}</span>
-      <textarea className="resonance-textarea" ref={input} autoFocus rows={3} value={text} disabled={busy} aria-invalid={tooLong}
-        onChange={(event) => setText(event.currentTarget.value)} />
-    </label>
-    {tooLong && <p className="resonance-error" role="alert">{t('textTooLong', { limit: MAX_TEXT })}</p>}
     {missing.length > 0 && <p className="resonance-error" role="alert">{t('removeDeletedReplies')}</p>}
     {(options.length > 0 || missing.length > 0) && <details className="resonance-relations" open={missing.length > 0 || undefined}>
       <summary>{t('replyCount', { count: replyTo.length })}</summary>
@@ -314,27 +185,21 @@ function AnnotationEditor({ request, annotations, preview, input, ready, busy, w
         {[...options, ...missing].map((id) => {
           const target = annotations.get(id)
           return <li key={id}><label>
-            <input type="checkbox" checked={replyTo.includes(id)} disabled={busy}
-              onChange={(event) => setReplyTo(event.currentTarget.checked ? [...replyTo, id] : replyTo.filter((item) => item !== id))} />
+            <input type="checkbox" checked={replyTo.includes(id)} disabled={busy} onChange={(event) => {
+              draft.replyTo = event.currentTarget.checked ? [...replyTo, id] : replyTo.filter(item => item !== id)
+              setReplyTo(draft.replyTo)
+            }} />
             <span>{target ? preview(target) : t('deletedAnnotation')}</span>
           </label></li>
         })}
       </ul>
     </details>}
     {base && !latest && <p className="resonance-error" role="alert">{t('deletedAnnotation')}</p>}
-    {latest && conflict && <div className="resonance-conflict">
+    {latest && latest.revision !== base?.revision && <div className="resonance-conflict">
       <p role="status">{t('editConflict')}</p>
-      <button className="resonance-button" type="button" disabled={busy} onClick={() => {
-        setBase(latest)
-        setText(latest.text)
-        setReplyTo(latest.replyTo)
-      }}>{t('loadCurrent')}</button>
+      <button className="resonance-button" type="button" disabled={busy} onClick={() => loadLatest(latest)}>{t('loadCurrent')}</button>
     </div>}
-    <div className="resonance-actions">
-      <button className="resonance-button" data-primary type="submit" disabled={!valid}>{t('saveAnnotation')}</button>
-      <button className="resonance-button" type="button" disabled={busy} onClick={close}>{t('cancel')}</button>
-    </div>
-  </form>
+  </div>
 }
 
 type ReadingTarget = {
@@ -352,7 +217,7 @@ const NO_MATERIALS: readonly MaterialSummary[] = []
 const NO_ANNOTATIONS: readonly Annotation[] = []
 const IDLE_RUN: RunState = { kind: 'idle' }
 
-export function Workbench({ api, standalone, t }: WorkbenchProps) {
+export function Workbench({ api, composer, editing, target, t }: WorkbenchProps) {
   const { connection, retry } = useWorkbenchWatch(api)
   const snapshot = connection.snapshot
   const ready = connection.kind === 'live'
@@ -368,21 +233,14 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
     || materials.find((item) => item.presentation === 'expanded') || materials[0]
   const showOriginal = material && (material.presentation === 'expanded' || (reading?.materialId === material.id && reading.showOriginal))
   const articleAnnotationId = material?.articleAnnotationId
-  const [materialsOpen, setMaterialsOpen] = useState<boolean | null>(null)
-  const showMaterialsForm = materialsOpen ?? (!materials.length && !annotations.length)
-  const [excerpt, setExcerpt] = useState<{ materialId: string; text: string; originalText: string } | null>(null)
-  const [editor, setEditor] = useState<EditorRequest | null>(null)
+  const editor = target?.annotation
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [writeState, setWriteState] = useState<WriteState>({ kind: 'idle' })
   const writingRef = useRef(false)
   const writing = writeState.kind === 'writing'
   const writeError = writeState.kind === 'error' ? writeState : null
-  const composerToggle = useRef<HTMLButtonElement>(null)
   const readerHeading = useRef<HTMLHeadingElement>(null)
-  const editorInput = useRef<HTMLTextAreaElement>(null)
-  const editorTrigger = useRef<HTMLElement | null>(null)
   const cardRefs = useRef(new Map<string, HTMLElement>())
-  const formId = useId()
   const materialsHeading = useId()
   const annotationsHeading = useId()
 
@@ -394,13 +252,6 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
     setAppliedReveal(reading)
   }, [reading])
 
-  useEffect(() => {
-    if (editor === null) {
-      editorTrigger.current?.focus()
-      editorTrigger.current = null
-    }
-  }, [editor])
-
   function write(operation: Mutation, done?: () => void) {
     if (!ready || writingRef.current) return
     writingRef.current = true
@@ -411,7 +262,8 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
         setWriteState({ kind: 'idle' })
         done?.()
       } catch (error) {
-        setWriteState({ kind: 'error', operation, failure: failureOf(operation.kind === 'present' ? 'presentError' : 'annotationError', error) })
+        const message = operation.kind === 'retryInput' ? 'saveMaterialsError' : operation.kind === 'present' ? 'presentError' : 'annotationError'
+        setWriteState({ kind: 'error', operation, failure: failureOf(message, error) })
       } finally {
         writingRef.current = false
       }
@@ -435,18 +287,22 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
   }
 
   function beginEditor(request: EditorRequest) {
-    if (editor) {
-      editorInput.current?.focus()
-      return
+    if (!ready || writing) return
+    const base = request.kind === 'edit' ? request.annotation : undefined
+    const draft: AnnotationDraft = {
+      base,
+      anchor: request.kind === 'add' ? request.anchor : request.annotation.anchor,
+      replyTo: request.kind === 'add' ? request.replyTo : request.annotation.replyTo,
     }
-    if (writeState.kind === 'error' && writeState.operation.kind !== 'present') setWriteState({ kind: 'idle' })
-    editorTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setEditor(request)
-  }
-
-  function closeEditor() {
-    setEditor(null)
-    setWriteState((current) => current.kind === 'error' && current.operation.kind !== 'present' ? { kind: 'idle' } : current)
+    composer.open({
+      text: base?.text ?? '',
+      hint: t(base ? 'editAnnotation' : draft.anchor ? 'optionalComment' : 'replyToSelection'),
+      annotation: draft,
+      mutation(text) {
+        const annotation: AnnotationInput = { text, replyTo: draft.replyTo, anchor: draft.anchor }
+        return base ? { kind: 'edit', id: base.id, revision: base.revision, annotation } : { kind: 'add', annotation }
+      },
+    })
   }
 
   function preview(annotation: Annotation) {
@@ -455,17 +311,10 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
 
   const readerTranslation: (key: ReaderKey) => string = t
 
-  // dsh-client-ui-conversation 0.2.2-rc.5, ConversationRoot.module.css:
-  // this opt-in lets a view scroll independently of the resident composer.
-  return <section className="dsh-resonance-workbench" aria-label={t('summary')}
-    data-conversation-composer-overlay={standalone ? undefined : ''}>
+  return <section className="dsh-resonance-workbench" aria-label={t('summary')}>
     <style>{workbenchStyle}</style>
     <header className="resonance-toolbar">
       <div className="resonance-inner resonance-toolbar-row">
-        {standalone && <>
-          <button className="resonance-button" type="button" onClick={standalone.close}>{t('returnToSession')}</button>
-          <h1 title={standalone.title}>{standalone.title}</h1>
-        </>}
         <RunControls api={api} ready={ready} run={snapshot?.run ?? IDLE_RUN} selected={selected} t={t} />
         {snapshot && <nav className="resonance-section-links" aria-label={t('summary')}>
           <button className="resonance-link" type="button" onClick={() => jumpToSection(materialsHeading)}>{t('materials')}</button>
@@ -479,17 +328,17 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
         <button className="resonance-button" type="button" onClick={retry}>{t('retry')}</button>
       </>}
     </div>}
+    {snapshot?.inputError && <div className="resonance-inner">
+      <ErrorNotice failure={{ message: 'saveMaterialsError', detail: snapshot.inputError }} t={t} />
+      <button className="resonance-button" type="button" disabled={!ready || writing}
+        onClick={() => write({ kind: 'retryInput' })}>{t('retry')}</button>
+      {writeError?.operation.kind === 'retryInput' && <ErrorNotice failure={writeError.failure} t={t} />}
+    </div>}
     {snapshot && <div className="resonance-inner resonance-columns">
       <section className="resonance-materials" aria-labelledby={materialsHeading}>
         <div className="resonance-section-heading">
           <h2 id={materialsHeading} tabIndex={-1}>{t('materials')}</h2>
-          <button className="resonance-button" type="button" aria-expanded={showMaterialsForm} aria-controls={formId}
-            ref={composerToggle} onClick={() => setMaterialsOpen(!showMaterialsForm)}>{t('addMaterials')}</button>
         </div>
-        <MaterialForm id={formId} api={api} t={t} open={showMaterialsForm} ready={ready} onSaved={() => {
-          setMaterialsOpen(false)
-          composerToggle.current?.focus()
-        }} />
         {materials.length > 0 && <ul className="resonance-library">
           {materials.map((item) => <li key={item.id}>
             <button className="resonance-button resonance-material-item" type="button" aria-pressed={item.id === material?.id}
@@ -498,48 +347,27 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
             </button>
           </li>)}
         </ul>}
-        {!material && !showMaterialsForm && <p className="resonance-muted">{t('materialsEmpty')}</p>}
         {material && <section className="resonance-reading" aria-label={material.name}>
           <div className="resonance-section-heading">
             <h3 tabIndex={-1} ref={readerHeading}>{material.name}</h3>
-            {material.presentation === 'expanded' && excerpt?.materialId !== material.id && <button className="resonance-button"
-              type="button" disabled={!ready || writing} onClick={() => {
-                const text = (articleAnnotationId && annotationsById.get(articleAnnotationId)?.text) || ''
-                setExcerpt({ materialId: material.id, text, originalText: text })
+            {material.presentation === 'expanded' && <button className="resonance-button"
+              type="button" disabled={!ready || writing || editing !== null} onClick={() => {
+                const original = (articleAnnotationId && annotationsById.get(articleAnnotationId)?.text) || ''
+                composer.open({
+                  text: original,
+                  hint: t('excerptOptional'),
+                  mutation(text) {
+                    return { kind: 'present', materialId: material.id, presentation: 'annotation',
+                      ...(text === original ? {} : { excerpt: text }),
+                    }
+                  },
+                })
               }}>
               {t('useAsAnnotation')}
             </button>}
           </div>
           {writeError?.operation.kind === 'present' && writeError.operation.materialId === material.id &&
             <ErrorNotice failure={writeError.failure} t={t} />}
-          {material.presentation === 'expanded' && excerpt?.materialId === material.id &&
-            <form className="resonance-form" onSubmit={(event) => {
-              event.preventDefault()
-              if (excerpt.text.length > MAX_TEXT) return
-              const operation: Mutation = { kind: 'present', materialId: material.id, presentation: 'annotation',
-                ...(excerpt.text !== excerpt.originalText && { excerpt: excerpt.text }),
-              }
-              write(operation, () => {
-                setExcerpt(null)
-                setReading((current) => current === reading ? { materialId: material.id, showOriginal: false } : current)
-              })
-            }}>
-              <label><span>{t('excerptOptional')}</span>
-                <textarea className="resonance-textarea" rows={2} value={excerpt.text} disabled={writing} autoFocus
-                  aria-invalid={excerpt.text.length > MAX_TEXT}
-                  onChange={(event) => setExcerpt({ ...excerpt, text: event.currentTarget.value })} />
-              </label>
-              {excerpt.text.length > MAX_TEXT && <p className="resonance-error" role="alert">{t('textTooLong', { limit: MAX_TEXT })}</p>}
-              <div className="resonance-actions">
-                <button className="resonance-button" data-primary type="submit" disabled={!ready || writing || excerpt.text.length > MAX_TEXT}>
-                  {t('useAsAnnotation')}
-                </button>
-                <button className="resonance-button" type="button" disabled={writing} onClick={() => {
-                  setExcerpt(null)
-                  if (writeError?.operation.kind === 'present') setWriteState({ kind: 'idle' })
-                }}>{t('cancel')}</button>
-              </div>
-            </form>}
           {material.presentation === 'annotation' && <div className="resonance-actions">
             {!showOriginal && <button className="resonance-button" type="button" onClick={() => revealOriginal(material.id)}>
               {t('viewOriginal')}
@@ -563,17 +391,20 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
         <div className="resonance-section-heading">
           <h2 id={annotationsHeading} tabIndex={-1}>{t('annotations')}</h2>
           <div className="resonance-actions">
-            <button className="resonance-button" type="button" disabled={editor !== null}
-              onClick={() => beginEditor({ kind: 'add', anchor: null, replyTo: [] })}>{t('newInsight')}</button>
-            {selected.length > 0 && <button className="resonance-button" type="button" disabled={editor !== null}
-              onClick={() => beginEditor({ kind: 'add', anchor: null, replyTo: selected })}>{t('replyToSelection')}</button>}
+            {editing !== null ? <button className="resonance-button" type="button" disabled={editing === 'submitting'}
+              onClick={composer.cancel}>{t(target === undefined ? 'keepDraft' : 'cancel')}</button> : <>
+              {selected.length > 0 && <button className="resonance-button" type="button" disabled={!ready}
+                onClick={() => beginEditor({ kind: 'add', anchor: null, replyTo: selected })}>{t('replyToSelection')}</button>}
+            </>}
           </div>
         </div>
-        {writeError && (writeError.operation.kind === 'add' || writeError.operation.kind === 'edit') &&
-          <ErrorNotice failure={writeError.failure} t={t} />}
-        {editor && <AnnotationEditor request={editor} annotations={annotationsById} preview={preview} input={editorInput}
-          ready={ready} busy={writing} write={write} close={closeEditor} t={t} />}
-        {!annotations.length && !editor && <p className="resonance-muted">{t('annotationsEmpty')}</p>}
+        {editing !== null && editor && <AnnotationDetails key={`${editor.base?.id ?? 'new'}:${editor.base?.revision ?? 0}`}
+          draft={editor} annotations={annotationsById} preview={preview} busy={editing === 'submitting'} t={t}
+          loadLatest={annotation => {
+            composer.cancel()
+            beginEditor({ kind: 'edit', annotation })
+          }} />}
+        {!annotations.length && <p className="resonance-muted">{t('annotationsEmpty')}</p>}
         {annotations.length > 0 && <ul className="resonance-annotation-list">
           {annotations.map((annotation) => {
             const { id, author, anchor, text, replyTo, revision, pendingDeletion } = annotation
@@ -581,7 +412,7 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
             const quote = annotationQuote(anchor)
             const article = anchor?.kind === 'article'
             const selected = selection.has(id)
-            const canWrite = ready && !writing && !(editor?.kind === 'edit' && editor.annotation.id === id)
+            const canWrite = ready && !writing && editor?.base?.id !== id
             return <li key={id}>
               <article className="resonance-annotation" data-selected={selected} tabIndex={-1}
                 aria-label={preview(annotation)} ref={(element) => {
@@ -626,7 +457,7 @@ export function Workbench({ api, standalone, t }: WorkbenchProps) {
                 {writeError && (writeError.operation.kind === 'keep' || writeError.operation.kind === 'delete')
                   && writeError.operation.id === id && <ErrorNotice failure={writeError.failure} t={t} />}
                 <div className="resonance-actions resonance-annotation-actions">
-                  <button className="resonance-button" type="button" disabled={editor !== null}
+                  <button className="resonance-button" type="button" disabled={!ready || writing || editing !== null}
                     onClick={() => beginEditor({ kind: 'edit', annotation })}>{t('edit')}</button>
                   {pendingDeletion && <button className="resonance-button" type="button" disabled={!canWrite}
                     onClick={() => write({ kind: 'keep', id, revision })}>{t('keep')}</button>}

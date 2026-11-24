@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
-import type { AttachmentStore, FileAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentStore, FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { BYTE_LIMIT, type MaterialSummary } from './contract.js'
 import type { StoredMaterial } from './schema.js'
 
@@ -27,7 +27,26 @@ export function describeFile(file: FileAttachmentRef): StoredMaterial {
   return { ...file, id: randomUUID(), format, mediaType, presentation: 'expanded', articleAnnotationId: null }
 }
 
+export function describeImage(image: ImageAttachmentRef): StoredMaterial {
+  const { attachmentId, bytes, mediaType, width, height } = image
+  if (bytes > BYTE_LIMIT) throw new Error('Each original must be 20 MiB or smaller.')
+  return {
+    id: randomUUID(), attachmentId, bytes, mediaType, format: 'image',
+    name: image.name ?? `image.${mediaType.slice('image/'.length)}`,
+    presentation: 'expanded', articleAnnotationId: null,
+    image: { mediaType, width, height },
+  }
+}
+
 export async function readOriginal(attachments: AttachmentStore, material: StoredMaterial, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+  if (material.image !== undefined) {
+    const { data } = await attachments.readImage({
+      ...material.image, attachmentId: material.attachmentId as ImageAttachmentRef['attachmentId'],
+      name: material.name, bytes: material.bytes,
+    }, signal)
+    signal.throwIfAborted()
+    return Uint8Array.from(data)
+  }
   const ref: FileAttachmentRef = {
     attachmentId: material.attachmentId as FileAttachmentRef['attachmentId'], name: material.name, bytes: material.bytes,
   }

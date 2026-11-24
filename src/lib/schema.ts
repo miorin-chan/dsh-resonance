@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { BYTE_LIMIT, MAX_FILES, MAX_QUOTE, MAX_TEXT } from './contract.js'
+import { BYTE_LIMIT, MAX_QUOTE, MAX_TEXT } from './contract.js'
 
 export const id = z.uuid()
 export const sessionId = z.string().min(1).max(256)
@@ -41,7 +41,15 @@ const materialFields = {
   presentation,
   articleAnnotationId: id.nullable(),
 }
-export const storedMaterial = z.strictObject({ ...materialFields, attachmentId: z.string().min(1) })
+export const storedMaterial = z.strictObject({
+  ...materialFields,
+  attachmentId: z.string().min(1),
+  image: z.strictObject({
+    mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+  }).optional(),
+})
 export type StoredMaterial = z.infer<typeof storedMaterial>
 
 export const sessionRecord = z.strictObject({
@@ -61,13 +69,12 @@ export const snapshot = z.strictObject({
     z.strictObject({ kind: z.literal('stopped'), id }),
     z.strictObject({ kind: z.literal('failed'), id, message: z.string() }),
   ]),
+  inputError: z.string().optional(),
 })
 
 const change = { id, revision }
 export const mutation = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('save'), submissionId: id, text: body, receiptIds: z.array(z.string().min(1).max(256)).max(MAX_FILES) })
-    .refine(({ text, receiptIds }) => (text.trim().length > 0 || receiptIds.length > 0) && new Set(receiptIds).size === receiptIds.length,
-      'Supply text or distinct attachment receipts.'),
+  z.strictObject({ kind: z.literal('retryInput') }),
   z.strictObject({ kind: z.literal('add'), annotation: annotationInput }),
   z.strictObject({ kind: z.literal('edit'), ...change, annotation: annotationInput }),
   z.strictObject({ kind: z.literal('delete'), ...change }),
