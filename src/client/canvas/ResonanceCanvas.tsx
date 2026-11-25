@@ -3,13 +3,13 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
   ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, READER_MAX_SIZE, READER_MIN_SIZE,
   type Anchor, type Annotation, type AnnotationInput, type LiveActivity,
-  type MaterialSummary, type Mutation, type WorkbenchApi, type WorkbenchSnapshot,
+  type MaterialPresentation, type MaterialSummary, type Mutation, type WorkbenchApi, type WorkbenchSnapshot,
 } from '../../lib/core/contract.js'
 import {
   boxIntersectsRect, boxVisibleInViewport, clampZoom, fitBoundsCamera, focusWorldPoint,
   lineageOf, screenToWorld, zoomAtPoint, type Camera, type ViewportInsets,
 } from '../../lib/core/geometry.js'
-import type { Box } from '../../lib/core/layout.js'
+import { computeTidyLayout, type Box, type TidyLayoutPlan } from '../../lib/core/layout.js'
 import { formatInputError, formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 import { Button, IconCloseOutlineRegular, IconLayersOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -82,9 +82,17 @@ type InlineComposerState =
 type Gesture =
   | { readonly kind: 'pan'; readonly startX: number; readonly startY: number; readonly originX: number; readonly originY: number }
   | { readonly kind: 'marquee'; readonly startWX: number; readonly startWY: number; readonly currentWX: number; readonly currentWY: number }
-  | { readonly kind: 'moveMaterial'; readonly id: string; readonly startX: number; readonly startY: number; readonly originX: number; readonly originY: number; readonly moved: boolean }
+  | { readonly kind: 'moveMaterial'; readonly id: string; readonly startX: number; readonly startY: number; readonly originX: number; readonly originY: number; readonly originPinned: boolean; readonly moved: boolean }
   | { readonly kind: 'resizeMaterial'; readonly id: string; readonly startX: number; readonly startY: number; readonly originW: number; readonly originH: number }
-  | { readonly kind: 'moveAnnotation'; readonly id: string; readonly startX: number; readonly startY: number; readonly originX: number; readonly originY: number; readonly moved: boolean }
+  | { readonly kind: 'moveAnnotation'; readonly id: string; readonly startX: number; readonly startY: number; readonly originX: number; readonly originY: number; readonly originPinned: boolean; readonly moved: boolean }
+
+type UndoEntry =
+  | { readonly kind: 'applyLayout'; readonly before: TidyLayoutPlan; readonly after: TidyLayoutPlan }
+  | { readonly kind: 'resizeMaterial'; readonly materialId: string; readonly before: { readonly width: number; readonly height: number }; readonly after: { readonly width: number; readonly height: number } }
+  | { readonly kind: 'editAnnotation'; readonly id: string; readonly before: AnnotationInput; readonly after: AnnotationInput }
+  | { readonly kind: 'markDeletion'; readonly id: string; readonly beforePending: boolean; readonly afterPending: boolean }
+  | { readonly kind: 'presentMaterial'; readonly materialId: string; readonly before: MaterialPresentation; readonly after: MaterialPresentation; readonly excerpt?: string }
+  | { readonly kind: 'deleteAnnotation'; readonly deleted: Annotation; readonly restoredAt?: number }
 
 const IDLE_ACTIVITY: LiveActivity = {
   run: { kind: 'idle' },
@@ -195,6 +203,17 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const [lastSummonIds, setLastSummonIds] = useState<readonly string[]>([])
   const [indexOpen, setIndexOpen] = useState(false)
   const [composerHintDismissed, setComposerHintDismissed] = useState(readComposerHintDismissed)
+  const [undoStack, setUndoStack] = useState<readonly UndoEntry[]>([])
+  const [redoStack, setRedoStack] = useState<readonly UndoEntry[]>([])
+  const undoStackRef = useRef(undoStack)
+  undoStackRef.current = undoStack
+  const redoStackRef = useRef(redoStack)
+  redoStackRef.current = redoStack
+  const [undoBusy, setUndoBusy] = useState(false)
+  const undoBusyRef = useRef(false)
+  undoBusyRef.current = undoBusy
+  const [deleteToast, setDeleteToast] = useState<{ readonly code: string } | null>(null)
+  const deleteToastTimerRef = useRef<number | undefined>(undefined)
   const [mutationError, setMutationError] = useState<{ readonly error: unknown; readonly fallback: WorkbenchKey } | null>(null)
   const [summonError, setSummonError] = useState<{ readonly error: unknown } | null>(null)
 
@@ -224,6 +243,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   materialsRef.current = materials
   const annotationsRef = useRef(annotations)
   annotationsRef.current = annotations
+  const materialsByIdRef = useRef(materialsById)
+  materialsByIdRef.current = materialsById
+  const annotationsByIdRef = useRef(annotationsById)
+  annotationsByIdRef.current = annotationsById
 
   const annotationBoxes = useMemo(() => {
     const map = new Map<string, Box>()
@@ -272,6 +295,139 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [api])
   const runMutationRef = useRef(runMutation)
   runMutationRef.current = runMutation
+
+  const pushUndo = useCallback((entry: UndoEntry) => {
+    setUndoStack((prev) => [...prev.slice(-39), entry])
+    setRedoStack([])
+  }, [])
+  const pushUndoRef = useRef(pushUndo)
+  pushUndoRef.current = pushUndo
+
+  const showDeleteToast = useCallback((code: string) => {
+    window.clearTimeout(deleteToastTimerRef.current)
+    setDeleteToast({ code })
+    deleteToastTimerRef.current = window.setTimeout(() => setDeleteToast(null), 8000)
+  }, [])
+
+  const applyUndoOrRedo = useCallback(async (direction: 'undo' | 'redo', entry: UndoEntry): Promise<UndoEntry | null> => {
+    const revOf = (id: string) => {
+      const target = annotationsByIdRef.current.get(id)
+      return target?.revision
+    }
+    switch (entry.kind) {
+      case 'applyLayout': {
+        const target = direction === 'undo' ? entry.before : entry.after
+        await runMutationRef.current({ kind: 'applyLayout', materials: target.materials, annotations: target.annotations })
+        return entry
+      }
+      case 'resizeMaterial': {
+        const size = direction === 'undo' ? entry.before : entry.after
+        await runMutationRef.current({ kind: 'resizeMaterial', materialId: entry.materialId, width: size.width, height: size.height })
+        return entry
+      }
+      case 'editAnnotation': {
+        const rev = revOf(entry.id)
+        if (rev === undefined) return null
+        const input = direction === 'undo' ? entry.before : entry.after
+        await runMutationRef.current({ kind: 'edit', id: entry.id, revision: rev, annotation: input })
+        return entry
+      }
+      case 'markDeletion': {
+        const rev = revOf(entry.id)
+        if (rev === undefined) return null
+        const pending = direction === 'undo' ? entry.beforePending : entry.afterPending
+        await runMutationRef.current({ kind: pending ? 'markDeletion' : 'keep', id: entry.id, revision: rev })
+        return entry
+      }
+      case 'presentMaterial': {
+        const presentation = direction === 'undo' ? entry.before : entry.after
+        await runMutationRef.current({
+          kind: 'present',
+          materialId: entry.materialId,
+          presentation,
+          ...(presentation === 'collapsed' && entry.excerpt !== undefined ? { excerpt: entry.excerpt } : {}),
+        }, 'presentError')
+        return entry
+      }
+      case 'deleteAnnotation': {
+        if (direction === 'undo') {
+          const startedAt = Date.now()
+          if (entry.deleted.anchor?.kind === 'article') {
+            await runMutationRef.current({
+              kind: 'present',
+              materialId: entry.deleted.anchor.materialId,
+              presentation: 'collapsed',
+              excerpt: entry.deleted.text,
+            }, 'presentError')
+          } else {
+            const liveParents = entry.deleted.replyTo.filter((pid) => annotationsByIdRef.current.has(pid))
+            await runMutationRef.current({
+              kind: 'add',
+              annotation: { text: entry.deleted.text, replyTo: liveParents, anchor: entry.deleted.anchor },
+              position: { x: entry.deleted.layout.x, y: entry.deleted.layout.y },
+            })
+          }
+          return { ...entry, restoredAt: startedAt }
+        }
+        if (entry.deleted.anchor?.kind === 'article') {
+          const mat = materialsByIdRef.current.get(entry.deleted.anchor.materialId)
+          const article = mat?.articleAnnotationId ? annotationsByIdRef.current.get(mat.articleAnnotationId) : undefined
+          if (!article) return null
+          await runMutationRef.current({ kind: 'delete', id: article.id, revision: article.revision })
+          return entry
+        }
+        const restored = [...annotationsRef.current].reverse().find((item) => (
+          item.text === entry.deleted.text
+          && item.layout.x === entry.deleted.layout.x
+          && item.layout.y === entry.deleted.layout.y
+          && (entry.restoredAt === undefined || item.createdAt >= entry.restoredAt - 2000)
+        ))
+        if (!restored) return null
+        await runMutationRef.current({ kind: 'delete', id: restored.id, revision: restored.revision })
+        return entry
+      }
+    }
+  }, [])
+
+  const handleUndo = useCallback(async () => {
+    if (undoBusyRef.current || undoStackRef.current.length === 0) return
+    const entry = undoStackRef.current.at(-1)!
+    setUndoBusy(true)
+    setDeleteToast(null)
+    try {
+      const nextRedo = await applyUndoOrRedo('undo', entry)
+      setUndoStack((prev) => prev.slice(0, -1))
+      if (nextRedo) setRedoStack((prev) => [...prev.slice(-39), nextRedo])
+    } catch {
+      // Keep stack unchanged and surface error via runMutation
+    } finally {
+      setUndoBusy(false)
+    }
+  }, [applyUndoOrRedo])
+
+  const handleRedo = useCallback(async () => {
+    if (undoBusyRef.current || redoStackRef.current.length === 0) return
+    const entry = redoStackRef.current.at(-1)!
+    setUndoBusy(true)
+    try {
+      const nextUndo = await applyUndoOrRedo('redo', entry)
+      setRedoStack((prev) => prev.slice(0, -1))
+      if (nextUndo) setUndoStack((prev) => [...prev.slice(-39), nextUndo])
+    } catch {
+      // Keep stack unchanged and surface error via runMutation
+    } finally {
+      setUndoBusy(false)
+    }
+  }, [applyUndoOrRedo])
+
+  const handleUndoRef = useRef(handleUndo)
+  handleUndoRef.current = handleUndo
+  const handleRedoRef = useRef(handleRedo)
+  handleRedoRef.current = handleRedo
+
+  useEffect(() => () => {
+    window.clearTimeout(deleteToastTimerRef.current)
+  }, [])
 
   const measureHeight = useCallback((id: string, height: number) => {
     setMeasuredHeights((prev) => {
@@ -414,6 +570,16 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       } else if (event.code === 'Space' && !isSpaceInteractiveTarget(event.target)) {
         event.preventDefault()
         setSpaceHeld(true)
+      } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !isEditableTarget(event.target)) {
+        const key = event.key.toLowerCase()
+        if (key === 'z') {
+          event.preventDefault()
+          if (event.shiftKey) void handleRedoRef.current()
+          else void handleUndoRef.current()
+        } else if (key === 'y' && !event.shiftKey) {
+          event.preventDefault()
+          void handleRedoRef.current()
+        }
       } else if (event.key === 'Escape' && !isEditableTarget(event.target)) {
         setInlineComposer(null)
         setIndexOpen(false)
@@ -600,6 +766,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           setDragOverride(key, { x: pos.x, y: pos.y, settled: true })
           void runMutationRef.current({ kind: 'moveMaterial', materialId: gesture.id, x: pos.x, y: pos.y })
             .then(() => {
+              pushUndoRef.current({
+                kind: 'applyLayout',
+                before: { materials: [{ materialId: gesture.id, x: gesture.originX, y: gesture.originY, pinned: gesture.originPinned }], annotations: [] },
+                after: { materials: [{ materialId: gesture.id, x: pos.x, y: pos.y, pinned: true }], annotations: [] },
+              })
               const committed = materialsRef.current.find((m) => m.id === gesture.id)
               if (!committed || (committed.layout.x === pos.x && committed.layout.y === pos.y)) {
                 clearDragOverride(key)
@@ -619,6 +790,14 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           setResizeOverrides(next)
           void runMutationRef.current({ kind: 'resizeMaterial', materialId: gesture.id, width: size.width, height: size.height })
             .then(() => {
+              if (size.width !== gesture.originW || size.height !== gesture.originH) {
+                pushUndoRef.current({
+                  kind: 'resizeMaterial',
+                  materialId: gesture.id,
+                  before: { width: gesture.originW, height: gesture.originH },
+                  after: { width: size.width, height: size.height },
+                })
+              }
               const committed = materialsRef.current.find((m) => m.id === gesture.id)
               if (!committed || (committed.layout.width === size.width && committed.layout.height === size.height)) {
                 clearResizeOverride(gesture.id)
@@ -641,6 +820,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           setDragOverride(key, { x: pos.x, y: pos.y, settled: true })
           void runMutationRef.current({ kind: 'moveAnnotation', id: gesture.id, x: pos.x, y: pos.y })
             .then(() => {
+              pushUndoRef.current({
+                kind: 'applyLayout',
+                before: { materials: [], annotations: [{ id: gesture.id, x: gesture.originX, y: gesture.originY, pinned: gesture.originPinned }] },
+                after: { materials: [], annotations: [{ id: gesture.id, x: pos.x, y: pos.y, pinned: true }] },
+              })
               const committed = annotationsRef.current.find((a) => a.id === gesture.id)
               if (!committed || (committed.layout.x === pos.x && committed.layout.y === pos.y)) {
                 clearDragOverride(key)
@@ -832,6 +1016,37 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     setCamera(fitBoundsCamera(activeFocusBoxes, width, height, getViewportInsets()))
   }, [activeFocusBoxes, panToBox, getViewportInsets])
 
+  const handleTidyLayout = useCallback(async () => {
+    if (!ready || (materials.length === 0 && annotations.length === 0)) return
+    const before: TidyLayoutPlan = {
+      materials: materials.map((m) => ({ materialId: m.id, x: m.layout.x, y: m.layout.y, pinned: m.layout.pinned })),
+      annotations: annotations.map((a) => ({ id: a.id, x: a.layout.x, y: a.layout.y, pinned: a.layout.pinned })),
+    }
+    const after = computeTidyLayout({ materials, annotations }, measuredHeights)
+    await runMutation({ kind: 'applyLayout', materials: after.materials, annotations: after.annotations })
+    pushUndo({ kind: 'applyLayout', before, after })
+    const { width, height } = viewportSizeRef.current
+    if (width > 0 && height > 0) {
+      const nextBoxes: Box[] = [
+        ...after.materials
+          .filter((m) => materialsById.get(m.materialId)?.presentation === 'expanded')
+          .map((m) => {
+            const mat = materialsById.get(m.materialId)!
+            return { x: m.x, y: m.y, width: mat.layout.width, height: mat.layout.height }
+          }),
+        ...after.annotations.map((a) => ({
+          x: a.x,
+          y: a.y,
+          width: ANNOTATION_CARD_WIDTH,
+          height: measuredHeights.get(a.id) ?? ANNOTATION_CARD_MIN_HEIGHT,
+        })),
+      ]
+      if (nextBoxes.length > 0) {
+        setCamera(fitBoundsCamera(nextBoxes, width, height, getViewportInsets()))
+      }
+    }
+  }, [ready, materials, annotations, measuredHeights, materialsById, runMutation, pushUndo, getViewportInsets])
+
   const createdTurnSet = useMemo(() => new Set(activity.turnCreatedIds), [activity.turnCreatedIds])
   const updatedTurnSet = useMemo(() => new Set(activity.turnUpdatedIds), [activity.turnUpdatedIds])
   const turnAnnotationSet = useMemo(
@@ -920,6 +1135,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                     startY: event.clientY,
                     originX: box.x,
                     originY: box.y,
+                    originPinned: material.layout.pinned,
                     moved: false,
                   }
                 }}
@@ -937,6 +1153,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 onFocusAnnotation={handleFocusAnnotation}
                 onCollapse={async (id, excerpt) => {
                   await runMutation({ kind: 'present', materialId: id, presentation: 'collapsed', excerpt }, 'presentError')
+                  pushUndo({ kind: 'presentMaterial', materialId: id, before: 'expanded', after: 'collapsed', excerpt })
                 }}
                 t={t}
               />
@@ -1005,6 +1222,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                     startY: event.clientY,
                     originX: pos.x,
                     originY: pos.y,
+                    originPinned: annotation.layout.pinned,
                     moved: false,
                   }
                 }}
@@ -1012,16 +1230,35 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 onSummonOne={(id) => { void handleSummon([id]) }}
                 onJumpToAnchor={(ann) => void handleJumpToAnchor(ann)}
                 onExpandMaterial={async (materialId) => {
+                  const excerpt = materialsById.get(materialId)?.articleAnnotationId
+                    ? annotationsById.get(materialsById.get(materialId)!.articleAnnotationId!)?.text
+                    : undefined
                   await runMutation({ kind: 'present', materialId, presentation: 'expanded' }, 'presentError')
+                  pushUndo({ kind: 'presentMaterial', materialId, before: 'collapsed', after: 'expanded', excerpt })
                 }}
                 onEdit={async (id, revision, input) => {
+                  const prevAnn = annotationsById.get(id)
                   await runMutation({ kind: 'edit', id, revision, annotation: input })
+                  if (prevAnn) {
+                    pushUndo({
+                      kind: 'editAnnotation',
+                      id,
+                      before: { text: prevAnn.text, replyTo: prevAnn.replyTo, anchor: prevAnn.anchor },
+                      after: input,
+                    })
+                  }
                 }}
                 onKeep={async (id, revision) => {
                   await runMutation({ kind: 'keep', id, revision })
+                  pushUndo({ kind: 'markDeletion', id, beforePending: true, afterPending: false })
                 }}
                 onDelete={async (id, revision) => {
+                  const target = annotationsById.get(id)
                   await runMutation({ kind: 'delete', id, revision })
+                  if (target) {
+                    pushUndo({ kind: 'deleteAnnotation', deleted: target })
+                    showDeleteToast(target.code)
+                  }
                 }}
                 onMeasureHeight={measureHeight}
                 t={t}
@@ -1132,6 +1369,36 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         </div>
 
         <div className="rc-hud rc-hud-top-right" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="rc-hud-group">
+            <button
+              type="button"
+              className="rc-hud-btn"
+              aria-label={t('undo')}
+              title={t('undo')}
+              disabled={!ready || undoBusy || undoStack.length === 0}
+              onClick={() => void handleUndo()}
+            >
+              ↩
+            </button>
+            <button
+              type="button"
+              className="rc-hud-btn"
+              aria-label={t('redo')}
+              title={t('redo')}
+              disabled={!ready || undoBusy || redoStack.length === 0}
+              onClick={() => void handleRedo()}
+            >
+              ↪
+            </button>
+            <button
+              type="button"
+              className="rc-hud-btn"
+              disabled={!ready || (materials.length === 0 && annotations.length === 0)}
+              onClick={() => void handleTidyLayout()}
+            >
+              {t('tidyLayout')}
+            </button>
+          </div>
           <Tooltip label={t('selectModeHint')} shortcutKeys={['Shift']} portal>
             <button
               type="button"
@@ -1231,8 +1498,19 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           />
         )}
 
-        {(connection.kind !== 'live' || snapshot?.inputError || mutationError) && (
+        {(connection.kind !== 'live' || snapshot?.inputError || mutationError || deleteToast) && (
           <div className="rc-banner-stack">
+            {deleteToast && (
+              <div className="rc-banner" role="status">
+                <span>{t('deletedUndoHint', { code: deleteToast.code })}</span>
+                <Button variant="outline" size="sm" disabled={undoBusy} onClick={() => void handleUndo()}>
+                  {t('undo')}
+                </Button>
+                <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => setDeleteToast(null)}>
+                  <IconCloseOutlineRegular size={14} />
+                </button>
+              </div>
+            )}
             {connection.kind !== 'live' && (
               <div className="rc-banner rc-banner-top" role={connection.kind === 'error' ? 'alert' : 'status'}>
                 {connection.kind === 'loading' ? (

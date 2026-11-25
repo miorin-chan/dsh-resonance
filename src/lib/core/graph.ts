@@ -266,3 +266,20 @@ export function moveAnnotation(record: SessionRecord, id: string, x: number, y: 
   const annotation = resolveAnnotation(record, id)
   annotation.layout = { x: Math.round(x), y: Math.round(y), pinned: true }
 }
+
+export function applyLayout(
+  record: SessionRecord,
+  materials: readonly { readonly materialId: string; readonly x: number; readonly y: number; readonly pinned: boolean }[],
+  annotations: readonly { readonly id: string; readonly x: number; readonly y: number; readonly pinned: boolean }[],
+): void {
+  const matsById = new Map(record.materials.map((item) => [item.id, item]))
+  for (const item of materials) {
+    const mat = matsById.get(item.materialId)
+    if (mat) mat.layout = { ...mat.layout, x: Math.round(item.x), y: Math.round(item.y), pinned: item.pinned }
+  }
+  const annsById = new Map(record.annotations.map((item) => [item.id, item]))
+  for (const item of annotations) {
+    const ann = annsById.get(item.id)
+    if (ann) ann.layout = { x: Math.round(item.x), y: Math.round(item.y), pinned: item.pinned }
+  }
+}

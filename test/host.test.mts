@@ -748,3 +748,38 @@ test('oversized or excessive referenced @file submissions fail without partial m
   await stream2.return?.()
   await excessive.close()
 })
+
+test('applyLayout atomically updates multiple material and annotation layouts while skipping missing IDs', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-apply-layout-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const fixture = workbench('resonance', workspace)
+  await fixture.preStep([native({ type: 'file', attachment: fixture.file }, textPart('First note'))])
+  let record = await fixture.readRecord()
+  const m1 = record.materials[0]!
+  const a1 = record.annotations[0]!
+
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'applyLayout',
+    materials: [
+      { materialId: m1.id, x: 180, y: 220, pinned: false },
+      { materialId: randomUUID(), x: 999, y: 999, pinned: true },
+    ],
+    annotations: [
+      { id: a1.id, x: 820, y: 260, pinned: true },
+      { id: randomUUID(), x: 111, y: 222, pinned: false },
+    ],
+  }, signal)
+
+  record = await fixture.readRecord()
+  assert.deepEqual(record.materials[0]!.layout, {
+    x: 180,
+    y: 220,
+    width: m1.layout.width,
+    height: m1.layout.height,
+    pinned: false,
+  })
+  assert.deepEqual(record.annotations[0]!.layout, { x: 820, y: 260, pinned: true })
+
+  await fixture.close()
+})

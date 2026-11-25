@@ -148,6 +148,11 @@ export type Mutation =
   | { readonly kind: 'moveMaterial'; readonly materialId: string; readonly x: number; readonly y: number }
   | { readonly kind: 'resizeMaterial'; readonly materialId: string; readonly width: number; readonly height: number }
   | { readonly kind: 'moveAnnotation'; readonly id: string; readonly x: number; readonly y: number }
+  | {
+      readonly kind: 'applyLayout'
+      readonly materials: readonly { readonly materialId: string; readonly x: number; readonly y: number; readonly pinned: boolean }[]
+      readonly annotations: readonly { readonly id: string; readonly x: number; readonly y: number; readonly pinned: boolean }[]
+    }
 
 export interface WorkbenchApi {
   /** Every subscription starts with the latest committed snapshot. */

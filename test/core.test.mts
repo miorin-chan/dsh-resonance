@@ -12,7 +12,7 @@ import {
   filterAnnotations, findPageSearchMatches, findTextAnchorMatch, fitBoundsCamera, focusWorldPoint,
   lineageOf, screenToWorld, zoomAtPoint,
 } from '../lib/core/geometry.js'
-import { estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
+import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
 import { describeFile } from '../lib/host/materials.js'
 
@@ -131,6 +131,30 @@ test('spatial layout avoids overlaps, cascades replies, respects pinned coordina
   assert.equal(m2.layout.y, 420)
   assert.equal(m2.layout.pinned, true)
   assert.ok(ANNOTATION_CARD_WIDTH > 0)
+
+  // computeTidyLayout places expanded readers, collapsed article annotations, highlights, and insights without overlap
+  presentMaterial(record, m2.id, 'collapsed', 'Collapsed summary')
+  const standalone = addAnnotation(record, insight('Standalone thought'), 'user')
+  moveAnnotation(record, standalone.id, m1.layout.x + 20, m1.layout.y + 20)
+  const tidy = computeTidyLayout(record)
+  assert.equal(tidy.materials.every((m) => m.pinned === false), true)
+  assert.equal(tidy.annotations.every((a) => a.pinned === false), true)
+  const tidyMatBoxes = tidy.materials
+    .filter((m) => record.materials.find((src) => src.id === m.materialId)?.presentation === 'expanded')
+    .map((m) => {
+      const src = record.materials.find((item) => item.id === m.materialId)!
+      return { x: m.x, y: m.y, width: src.layout.width, height: src.layout.height }
+    })
+  const tidyAnnBoxes = tidy.annotations.map((a) => {
+    const src = record.annotations.find((item) => item.id === a.id)!
+    return { x: a.x, y: a.y, width: ANNOTATION_CARD_WIDTH, height: estimateAnnotationHeight(src) }
+  })
+  const allTidyBoxes = [...tidyMatBoxes, ...tidyAnnBoxes]
+  for (let i = 0; i < allTidyBoxes.length; i++) {
+    for (let j = i + 1; j < allTidyBoxes.length; j++) {
+      assert.equal(overlaps(allTidyBoxes[i]!, allTidyBoxes[j]!, 1), false, `Tidy boxes ${i} and ${j} overlapped`)
+    }
+  }
 })
 
 test('buildSummonPrompt includes selected annotations, direct upstream/downstream context, and material catalog', () => {

@@ -173,4 +173,9 @@ export const mutation = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('moveMaterial'), materialId: id, x: coord, y: coord }),
   z.strictObject({ kind: z.literal('resizeMaterial'), materialId: id, width: readerWidth, height: readerHeight }),
   z.strictObject({ kind: z.literal('moveAnnotation'), id, x: coord, y: coord }),
+  z.strictObject({
+    kind: z.literal('applyLayout'),
+    materials: z.array(z.strictObject({ materialId: id, x: coord, y: coord, pinned: z.boolean() })).max(512),
+    annotations: z.array(z.strictObject({ id, x: coord, y: coord, pinned: z.boolean() })).max(512),
+  }),
 ])

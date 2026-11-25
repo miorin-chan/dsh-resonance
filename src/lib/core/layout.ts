@@ -1,6 +1,6 @@
 import {
   ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, READER_DEFAULT_SIZE,
-  type Anchor, type AnnotationInput, type CanvasPoint, type MaterialLayout,
+  type Anchor, type Annotation, type AnnotationInput, type CanvasPoint, type MaterialLayout, type MaterialSummary,
 } from './contract.js'
 import type { SessionRecord } from './schema.js'
 
@@ -173,4 +173,138 @@ export function placeNewAnnotation(
 
   const spot = findFreeSpot(target, size, occupied)
   return { x: spot.x, y: spot.y, pinned: false }
+}
+
+export interface TidyLayoutPlan {
+  readonly materials: readonly { readonly materialId: string; readonly x: number; readonly y: number; readonly pinned: boolean }[]
+  readonly annotations: readonly { readonly id: string; readonly x: number; readonly y: number; readonly pinned: boolean }[]
+}
+
+function anchorOrderKey(anchor: Anchor | null): number {
+  if (!anchor) return Number.MAX_SAFE_INTEGER
+  if (anchor.kind === 'text') return anchor.start
+  if (anchor.kind === 'pdf-text' || anchor.kind === 'region') return anchor.page * 1000 + Math.round(anchor.kind === 'region' ? anchor.rect.y * 100 : (anchor.rects[0]?.y ?? 0) * 100)
+  return 0
+}
+
+export function computeTidyLayout(
+  record: { readonly materials: readonly MaterialSummary[]; readonly annotations: readonly Annotation[] },
+  measuredHeights?: ReadonlyMap<string, number>,
+): TidyLayoutPlan {
+  const placedBoxes: Box[] = []
+  const placedMat = new Map<string, Box>()
+  const placedAnn = new Map<string, Box>()
+  const matPlans: { readonly materialId: string; readonly x: number; readonly y: number; readonly pinned: boolean }[] = []
+  const annPlans: { readonly id: string; readonly x: number; readonly y: number; readonly pinned: boolean }[] = []
+
+  let nextMatX = 60
+  let maxExpandedBottom = 60
+  let hasExpanded = false
+  for (const mat of record.materials) {
+    if (mat.presentation !== 'expanded') continue
+    hasExpanded = true
+    const box: Box = { x: nextMatX, y: 60, width: mat.layout.width, height: mat.layout.height }
+    placedBoxes.push(box)
+    placedMat.set(mat.id, box)
+    matPlans.push({ materialId: mat.id, x: box.x, y: box.y, pinned: false })
+    nextMatX += mat.layout.width + 420
+    maxExpandedBottom = Math.max(maxExpandedBottom, box.y + box.height)
+  }
+
+  let collapsedY = 60
+  const collapsedX = hasExpanded ? nextMatX : 60
+  for (const mat of record.materials) {
+    if (mat.presentation === 'expanded') continue
+    const article = mat.articleAnnotationId
+      ? record.annotations.find((item) => item.id === mat.articleAnnotationId)
+      : undefined
+    if (article) {
+      const height = measuredHeights?.get(article.id) ?? estimateAnnotationHeight(article)
+      const spot = findFreeSpot({ x: collapsedX, y: collapsedY }, { width: ANNOTATION_CARD_WIDTH, height }, placedBoxes)
+      const box: Box = { x: spot.x, y: spot.y, width: ANNOTATION_CARD_WIDTH, height }
+      placedBoxes.push(box)
+      placedAnn.set(article.id, box)
+      annPlans.push({ id: article.id, x: box.x, y: box.y, pinned: false })
+      matPlans.push({ materialId: mat.id, x: box.x, y: box.y, pinned: false })
+      collapsedY = box.y + box.height + 36
+    } else {
+      matPlans.push({ materialId: mat.id, x: mat.layout.x, y: mat.layout.y, pinned: false })
+    }
+  }
+
+  const remaining = record.annotations.filter((ann) => !placedAnn.has(ann.id))
+  const remainingById = new Map(remaining.map((ann) => [ann.id, ann]))
+  const depthMemo = new Map<string, number>()
+  const visiting = new Set<string>()
+  const depthOf = (id: string): number => {
+    const cached = depthMemo.get(id)
+    if (cached !== undefined) return cached
+    if (visiting.has(id)) return 0
+    visiting.add(id)
+    const ann = remainingById.get(id)
+    let depth = 0
+    if (ann) {
+      for (const parentId of ann.replyTo) {
+        if (remainingById.has(parentId)) depth = Math.max(depth, depthOf(parentId) + 1)
+      }
+    }
+    visiting.delete(id)
+    depthMemo.set(id, depth)
+    return depth
+  }
+
+  const ordered = [...remaining].sort((a, b) => {
+    const da = depthOf(a.id)
+    const db = depthOf(b.id)
+    if (da !== db) return da - db
+    const oa = anchorOrderKey(a.anchor)
+    const ob = anchorOrderKey(b.anchor)
+    if (oa !== ob) return oa - ob
+    return a.createdAt - b.createdAt
+  })
+
+  const siblingCountByMat = new Map<string, number>()
+  let standaloneIdx = 0
+  const standaloneBaseY = hasExpanded ? maxExpandedBottom + 56 : 60
+
+  for (const ann of ordered) {
+    const height = measuredHeights?.get(ann.id) ?? estimateAnnotationHeight(ann)
+    const size = { width: ANNOTATION_CARD_WIDTH, height }
+    const parents = ann.replyTo
+      .map((pid) => placedAnn.get(pid))
+      .filter((b): b is Box => b !== undefined)
+
+    let preferred: { x: number; y: number }
+    if (parents.length > 0) {
+      const x = Math.max(...parents.map((p) => p.x + p.width)) + 64
+      const y = parents.reduce((sum, p) => sum + p.y, 0) / parents.length
+      preferred = { x, y }
+    } else if (ann.anchor) {
+      const matBox = placedMat.get(ann.anchor.materialId)
+      if (matBox) {
+        const count = siblingCountByMat.get(ann.anchor.materialId) ?? 0
+        siblingCountByMat.set(ann.anchor.materialId, count + 1)
+        preferred = { x: matBox.x + matBox.width + 48, y: matBox.y + count * 56 }
+      } else {
+        const mat = record.materials.find((m) => m.id === ann.anchor?.materialId)
+        const articleBox = mat?.articleAnnotationId ? placedAnn.get(mat.articleAnnotationId) : undefined
+        preferred = articleBox
+          ? { x: articleBox.x + ANNOTATION_CARD_WIDTH + 64, y: articleBox.y }
+          : { x: 60 + (standaloneIdx % 3) * (ANNOTATION_CARD_WIDTH + 32), y: standaloneBaseY + Math.floor(standaloneIdx++ / 3) * 200 }
+      }
+    } else {
+      const col = standaloneIdx % 3
+      const row = Math.floor(standaloneIdx / 3)
+      standaloneIdx++
+      preferred = { x: 60 + col * (ANNOTATION_CARD_WIDTH + 32), y: standaloneBaseY + row * 200 }
+    }
+
+    const spot = findFreeSpot(preferred, size, placedBoxes)
+    const box: Box = { x: spot.x, y: spot.y, width: ANNOTATION_CARD_WIDTH, height }
+    placedBoxes.push(box)
+    placedAnn.set(ann.id, box)
+    annPlans.push({ id: ann.id, x: box.x, y: box.y, pinned: false })
+  }
+
+  return { materials: matPlans, annotations: annPlans }
 }

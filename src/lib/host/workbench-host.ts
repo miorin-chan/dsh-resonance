@@ -11,7 +11,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type InputFailure, type MaterialCode, type PdfAssetKind, type RunState } from '../core/contract.js'
 import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
-  addAnnotation, addMaterial, checkAnnotation, deleteAnnotation, editAnnotation,
+  addAnnotation, addMaterial, applyLayout, checkAnnotation, deleteAnnotation, editAnnotation,
   markAnnotationDeletion, moveAnnotation, moveMaterial, presentMaterial,
   resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../core/graph.js'
@@ -148,6 +148,9 @@ export class WorkbenchHost {
           break
         case 'moveAnnotation':
           moveAnnotation(record, operation.id, operation.x, operation.y)
+          break
+        case 'applyLayout':
+          applyLayout(record, operation.materials, operation.annotations)
           break
       }
     })

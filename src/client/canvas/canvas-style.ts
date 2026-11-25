@@ -945,6 +945,7 @@ export const canvasStyles = `
   color: var(--dsw-alias-state-business-primary);
 }
 
+.dsh-resonance-canvas .rc-hud-btn:disabled,
 .dsh-resonance-canvas .rc-toolbar-btn:disabled,
 .dsh-resonance-canvas .rc-segmented button:disabled {
   opacity: 0.45;
