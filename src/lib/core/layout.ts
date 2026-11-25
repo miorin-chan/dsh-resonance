@@ -1,5 +1,5 @@
 import {
-  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, READER_DEFAULT_SIZE,
+  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, isInPlaceAnchorAnnotation, READER_DEFAULT_SIZE,
   type Anchor, type Annotation, type AnnotationInput, type CanvasPoint, type MaterialLayout, type MaterialSummary,
 } from './contract.js'
 import type { SessionRecord } from './schema.js'
@@ -46,6 +46,7 @@ export function overlaps(a: Box, b: Box, gap = DEFAULT_GAP): boolean {
 export function occupiedBoxes(
   record: SessionRecord,
   exclude?: { readonly materialId?: string; readonly annotationId?: string },
+  options?: { readonly materialHeights?: ReadonlyMap<string, number> },
 ): Box[] {
   const boxes: Box[] = []
   for (const material of record.materials) {
@@ -54,11 +55,11 @@ export function occupiedBoxes(
       x: material.layout.x,
       y: material.layout.y,
       width: material.layout.width,
-      height: material.layout.height,
+      height: options?.materialHeights?.get(material.id) ?? material.layout.height,
     })
   }
   for (const annotation of record.annotations) {
-    if (annotation.id === exclude?.annotationId) continue
+    if (annotation.id === exclude?.annotationId || isInPlaceAnchorAnnotation(annotation)) continue
     boxes.push({
       x: annotation.layout.x,
       y: annotation.layout.y,
@@ -162,9 +163,15 @@ export function placeNewAnnotation(
   if (!target) {
     const expanded = record.materials.filter((item) => item.presentation === 'expanded')
     if (expanded.length > 0) {
-      target = {
-        x: Math.min(...expanded.map((item) => item.layout.x)),
-        y: Math.max(...expanded.map((item) => item.layout.y + item.layout.height)) + 48,
+      const maxExpandedHeight = Math.max(...expanded.map((item) => item.layout.height))
+      if (maxExpandedHeight > 1200) {
+        const first = expanded[0]!
+        target = { x: first.layout.x + first.layout.width + 48, y: first.layout.y }
+      } else {
+        target = {
+          x: Math.min(...expanded.map((item) => item.layout.x)),
+          y: Math.max(...expanded.map((item) => item.layout.y + item.layout.height)) + 48,
+        }
       }
     } else {
       target = { x: 60, y: 60 }
@@ -190,6 +197,7 @@ function anchorOrderKey(anchor: Anchor | null): number {
 export function computeTidyLayout(
   record: { readonly materials: readonly MaterialSummary[]; readonly annotations: readonly Annotation[] },
   measuredHeights?: ReadonlyMap<string, number>,
+  materialHeights?: ReadonlyMap<string, number>,
 ): TidyLayoutPlan {
   const placedBoxes: Box[] = []
   const placedMat = new Map<string, Box>()
@@ -203,7 +211,8 @@ export function computeTidyLayout(
   for (const mat of record.materials) {
     if (mat.presentation !== 'expanded') continue
     hasExpanded = true
-    const box: Box = { x: nextMatX, y: 60, width: mat.layout.width, height: mat.layout.height }
+    const matHeight = materialHeights?.get(mat.id) ?? mat.layout.height
+    const box: Box = { x: nextMatX, y: 60, width: mat.layout.width, height: matHeight }
     placedBoxes.push(box)
     placedMat.set(mat.id, box)
     matPlans.push({ materialId: mat.id, x: box.x, y: box.y, pinned: false })
@@ -232,7 +241,7 @@ export function computeTidyLayout(
     }
   }
 
-  const remaining = record.annotations.filter((ann) => !placedAnn.has(ann.id))
+  const remaining = record.annotations.filter((ann) => !placedAnn.has(ann.id) && !isInPlaceAnchorAnnotation(ann))
   const remainingById = new Map(remaining.map((ann) => [ann.id, ann]))
   const depthMemo = new Map<string, number>()
   const visiting = new Set<string>()

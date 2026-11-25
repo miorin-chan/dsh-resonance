@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode, RefObject } from 'react'
+import type { CSSProperties, KeyboardEvent, PointerEvent, RefObject } from 'react'
 import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask, TextLayer } from 'pdfjs-dist'
-import { MAX_QUOTE, type Anchor, type Annotation, type MaterialSummary, type Rect, type WorkbenchApi } from '../../lib/core/contract.js'
+import {
+  isInPlaceAnchorAnnotation, MAX_QUOTE, READER_MAX_SIZE, READER_MIN_SIZE,
+  type Anchor, type Annotation, type MaterialSummary, type Rect, type WorkbenchApi,
+} from '../../lib/core/contract.js'
 import { classifyWorkbenchError } from '../../lib/core/errors.js'
-import { findPageSearchMatches, findTextAnchorMatch, type PdfSearchMatch } from '../../lib/core/geometry.js'
+import {
+  boxIntersectsRect, computePdfPageLayout, findPageSearchMatches, findTextAnchorMatch,
+  screenToWorld, visibleWorldRect, type Camera, type MaterialAnchorGeometry, type PdfSearchMatch,
+} from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import {
-  Button, FileTypeIcon, fileSizeText, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
-  IconCloseOutlineRegular, IconDownloadOutlineRegular, IconFlatListOutlineRegular,
-  IconFullscreenOutlineRegular, IconSearchOutlineRegular, ImageLightbox, MarkdownText, Tooltip,
+  Button, FileTypeIcon, fileSizeText, IconBranchOutlineRegular, IconCheckOutlineRegular,
+  IconChevronUpOutlineRegular, IconCloseOutlineRegular, IconDownloadOutlineRegular,
+  IconThinkOutlineRegular, IconTrashOutlineRegular, ImageLightbox, MarkdownText, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
 import { createPdfDataFactory, loadPdfRuntime, type PdfJsModule } from './pdf-runtime.js'
+import type { FlatOutlineItem, ReaderToolbarState } from './ReaderToolbar.js'
 
 export interface ReaderFocusRequest {
   readonly key: number
@@ -30,20 +37,43 @@ export interface ReaderFrameProps {
   readonly focusRequest: ReaderFocusRequest | null
   readonly dim: boolean
   readonly front?: boolean
-  readonly canvasZoom?: number
+  readonly selecting?: boolean
+  readonly busy?: boolean
+  readonly running?: boolean
+  readonly camera: Camera
+  readonly viewportSize: { readonly width: number; readonly height: number }
   readonly readMaterial: WorkbenchApi['readMaterial']
   readonly readPdfAsset: WorkbenchApi['readPdfAsset']
   onReplaceMaterial(materialId: string, file: File): Promise<void>
   onInteract?(clearFocus: boolean): void
   onStartMove(event: PointerEvent<HTMLElement>): void
   onStartResize(event: PointerEvent<HTMLElement>): void
-  onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
+  onStepWidth(materialId: string, delta: number): void
+  onCreateAnchor(anchor: Anchor): void
   onFocusAnnotation(annotationId: string): void
+  onSelectToggle(annotationId: string): void
+  onHoverAnnotation(annotationId: string | null): void
+  onStartReply(annotation: Annotation): void
+  onSummonOne(annotationId: string): void
+  onKeepAnnotation(id: string, revision: number): Promise<void>
+  onDeleteAnnotation(id: string, revision: number): Promise<void>
   onCollapse(materialId: string, excerpt?: string): Promise<void>
+  onGeometryChange(materialId: string, totalHeight: number, geometry: MaterialAnchorGeometry): void
+  onPanToWorldRect(worldBox: Box, alignTop?: boolean): void
+  onToolbarState(materialId: string, state: ReaderToolbarState | null): void
   t: Translate
 }
 
 type Point = { x: number; y: number }
+type ReaderBodyGeometry =
+  | { readonly kind: 'pdf'; readonly pages: ReadonlyMap<number, { readonly x: number; readonly y: number; readonly width: number; readonly height: number }> }
+  | { readonly kind: 'image'; readonly surface: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } }
+  | {
+      readonly kind: 'text'
+      readonly surface: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+      readonly textLength: number
+      readonly markBoxes?: ReadonlyMap<string, { readonly x: number; readonly y: number; readonly width: number; readonly height: number }>
+    }
 type Content =
   | { kind: 'text'; url: string; text: string }
   | { kind: 'pdf'; url: string; bytes: Uint8Array<ArrayBuffer> }
@@ -75,57 +105,44 @@ function selectedRange(root: HTMLElement | null): Range | null {
   return root.contains(range.startContainer) && root.contains(range.endContainer) ? range : null
 }
 
-function scrollIntoReaderContainer(target: HTMLElement | null, block: 'start' | 'center' | 'nearest' = 'center'): void {
-  if (!target) return
-  const host = target.closest('[data-reader-scroll]') as HTMLElement | null
-  if (!host) return
-  const hostRect = host.getBoundingClientRect()
-  const targetRect = target.getBoundingClientRect()
-  if (hostRect.height <= 0) return
-  const scale = hostRect.height / Math.max(1, host.clientHeight)
-  const relTop = (targetRect.top - hostRect.top) / scale
-  const relHeight = targetRect.height / scale
-  if (block === 'nearest' && relTop >= 8 && relTop + relHeight <= host.clientHeight - 8) return
-  const desiredTop = block === 'start'
-    ? host.scrollTop + relTop - 12
-    : host.scrollTop + relTop - (host.clientHeight - relHeight) / 2
-  host.scrollTop = Math.max(0, Math.min(host.scrollHeight - host.clientHeight, desiredTop))
-}
-
-function selectionFabCoords(range: Range | null, root: HTMLElement | null): { readonly left: number; readonly top: number } | null {
-  if (!range || !root) return null
-  const host = root.closest('[data-reader-scroll]') as HTMLElement | null
-  if (!host) return null
-  const hostRect = host.getBoundingClientRect()
+function selectionFabCoords(range: Range | null, container: HTMLElement | null): { readonly left: number; readonly top: number } | null {
+  if (!range || !container) return null
+  const hostRect = container.getBoundingClientRect()
   const rangeRect = range.getBoundingClientRect()
   if (hostRect.width <= 0 || hostRect.height <= 0 || (rangeRect.width === 0 && rangeRect.height === 0)) return null
-  const scaleX = hostRect.width / Math.max(1, host.clientWidth)
-  const scaleY = hostRect.height / Math.max(1, host.clientHeight)
+  const width = Math.max(1, container.offsetWidth || hostRect.width)
+  const height = Math.max(1, container.offsetHeight || hostRect.height)
+  const scaleX = hostRect.width / width
+  const scaleY = hostRect.height / height
   const relLeft = (rangeRect.left - hostRect.left) / scaleX
   const relTop = (rangeRect.top - hostRect.top) / scaleY
   const relBottom = (rangeRect.bottom - hostRect.top) / scaleY
-  const localTop = relTop >= 38 ? host.scrollTop + relTop - 32 : host.scrollTop + relBottom + 6
-  const localLeft = host.scrollLeft + Math.max(8, Math.min(host.clientWidth - 116, relLeft))
+  const localTop = relTop >= 36 ? relTop - 32 : relBottom + 6
+  const localLeft = Math.max(8, Math.min(width - 96, relLeft))
   return { left: Math.round(localLeft), top: Math.round(localTop) }
 }
 
-function useSelection(root: RefObject<HTMLElement | null>, enabled: boolean): { readonly left: number; readonly top: number } | null {
+function useSelection(
+  targetRef: RefObject<HTMLElement | null>,
+  hostRef: RefObject<HTMLElement | null>,
+  enabled: boolean,
+): { readonly left: number; readonly top: number } | null {
   const [fab, setFab] = useState<{ readonly left: number; readonly top: number } | null>(null)
   useEffect(() => {
-    const doc = root.current?.ownerDocument
+    const doc = targetRef.current?.ownerDocument
     const update = () => {
       if (!enabled) {
         setFab(null)
         return
       }
-      const range = selectedRange(root.current)
-      setFab(range ? (selectionFabCoords(range, root.current) ?? { left: 12, top: 12 }) : null)
+      const range = selectedRange(targetRef.current)
+      setFab(range ? (selectionFabCoords(range, hostRef.current ?? targetRef.current) ?? { left: 12, top: 12 }) : null)
     }
     update()
     if (!enabled || !doc) return
     doc.addEventListener('selectionchange', update)
     return () => doc.removeEventListener('selectionchange', update)
-  }, [root, enabled])
+  }, [targetRef, hostRef, enabled])
   return enabled ? fab : null
 }
 
@@ -158,12 +175,129 @@ function rectangleStyle({ x, y, width, height }: Rect): CSSProperties {
   return { left: `${x * 100}%`, top: `${y * 100}%`, width: `${width * 100}%`, height: `${height * 100}%` }
 }
 
+function elementRelativeBox(el: HTMLElement, ancestor: HTMLElement): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null {
+  const elRect = el.getBoundingClientRect()
+  const baseRect = ancestor.getBoundingClientRect()
+  if (baseRect.width <= 0 || baseRect.height <= 0) return null
+  const scaleX = baseRect.width / Math.max(1, ancestor.offsetWidth)
+  const scaleY = baseRect.height / Math.max(1, ancestor.offsetHeight)
+  return {
+    x: (elRect.left - baseRect.left) / scaleX,
+    y: (elRect.top - baseRect.top) / scaleY,
+    width: elRect.width / scaleX,
+    height: elRect.height / scaleY,
+  }
+}
+
+function InPlaceMicroBar({
+  annotation, style, busy, running, onSummonOne, onStartReply, onKeep, onDelete, t,
+}: {
+  readonly annotation: Annotation
+  readonly style: CSSProperties
+  readonly busy: boolean
+  readonly running: boolean
+  onSummonOne(id: string): void
+  onStartReply(annotation: Annotation): void
+  onKeep(id: string, revision: number): Promise<void>
+  onDelete(id: string, revision: number): Promise<void>
+  t: Translate
+}) {
+  const [actionBusy, setActionBusy] = useState(false)
+  const { id, code, revision, pendingDeletion } = annotation
+  return (
+    <div
+      className="rc-inplace-actions"
+      style={style}
+      role="toolbar"
+      aria-label={code}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <span className="rc-code-pill">{code}</span>
+      <Tooltip label={t('summon')} portal>
+        <button
+          type="button"
+          className="rc-icon-btn"
+          aria-label={t('summon')}
+          disabled={busy || running || actionBusy}
+          onClick={() => onSummonOne(id)}
+        >
+          <IconThinkOutlineRegular size={14} />
+        </button>
+      </Tooltip>
+      <Tooltip label={t('reply')} portal>
+        <button
+          type="button"
+          className="rc-icon-btn"
+          aria-label={t('reply')}
+          disabled={busy || actionBusy}
+          onClick={() => onStartReply(annotation)}
+        >
+          <IconBranchOutlineRegular size={14} />
+        </button>
+      </Tooltip>
+      {pendingDeletion ? (
+        <>
+          <Tooltip label={t('keep')} portal>
+            <button
+              type="button"
+              className="rc-icon-btn"
+              aria-label={t('keep')}
+              disabled={busy || actionBusy}
+              onClick={async () => {
+                setActionBusy(true)
+                try { await onKeep(id, revision) } finally { setActionBusy(false) }
+              }}
+            >
+              <IconCheckOutlineRegular size={14} />
+            </button>
+          </Tooltip>
+          <Tooltip label={t('delete')} portal>
+            <button
+              type="button"
+              className="rc-icon-btn rc-icon-danger"
+              aria-label={t('delete')}
+              disabled={busy || actionBusy}
+              onClick={async () => {
+                setActionBusy(true)
+                try { await onDelete(id, revision) } finally { setActionBusy(false) }
+              }}
+            >
+              <IconCloseOutlineRegular size={14} />
+            </button>
+          </Tooltip>
+        </>
+      ) : (
+        <Tooltip label={t('delete')} portal>
+          <button
+            type="button"
+            className="rc-icon-btn rc-icon-danger"
+            aria-label={t('delete')}
+            disabled={busy || actionBusy}
+            onClick={async () => {
+              setActionBusy(true)
+              try { await onDelete(id, revision) } finally { setActionBusy(false) }
+            }}
+          >
+            <IconTrashOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+      )}
+    </div>
+  )
+}
+
 export function ReaderFrame(props: ReaderFrameProps) {
   const {
     material, box, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-    focusRequest, dim, front, canvasZoom = 1, readMaterial, readPdfAsset, onReplaceMaterial, onInteract, onStartMove, onStartResize,
-    onCreateAnchor, onFocusAnnotation, onCollapse, t,
+    focusRequest, dim, front, selecting = false, busy = false, running = false,
+    camera, viewportSize, readMaterial, readPdfAsset,
+    onReplaceMaterial, onInteract, onStartMove, onStartResize, onStepWidth,
+    onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
+    onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation,
+    onCollapse, onGeometryChange, onPanToWorldRect, onToolbarState, t,
   } = props
+
   const [content, setContent] = useState<Content | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
   const [reuploadBusy, setReuploadBusy] = useState(false)
@@ -173,7 +307,12 @@ export function ReaderFrame(props: ReaderFrameProps) {
   const [collapsing, setCollapsing] = useState(false)
   const [excerpt, setExcerpt] = useState('')
   const [collapseBusy, setCollapseBusy] = useState(false)
-  const [toolbarControls, setToolbarControls] = useState<ReactNode>(null)
+
+  const frameRef = useRef<HTMLElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [headerHeight, setHeaderHeight] = useState(42)
+  const bodyGeomRef = useRef<ReaderBodyGeometry | null>(null)
 
   const ownAnnotations = useMemo(
     () => annotations.filter((item) => item.anchor?.materialId === material.id),
@@ -184,10 +323,46 @@ export function ReaderFrame(props: ReaderFrameProps) {
     [annotations, material.articleAnnotationId],
   )
 
+  const reportGeometry = useCallback((bodyGeom?: ReaderBodyGeometry | null) => {
+    if (bodyGeom !== undefined) bodyGeomRef.current = bodyGeom
+    const frameH = Math.max(200, Math.round(frameRef.current?.offsetHeight || box.height))
+    const hH = Math.round(headerRef.current?.offsetHeight || headerHeight)
+    const activeBody = bodyGeomRef.current
+    const geom: MaterialAnchorGeometry = activeBody
+      ? ({ ...activeBody, headerHeight: hH } as MaterialAnchorGeometry)
+      : {
+          kind: 'text',
+          headerHeight: hH,
+          surface: { x: 0, y: 0, width: box.width, height: Math.max(120, frameH - hH) },
+          textLength: 1,
+        }
+    onGeometryChange(material.id, frameH, geom)
+  }, [material.id, box.height, box.width, headerHeight, onGeometryChange])
+
+  const reportGeometryRef = useRef(reportGeometry)
+  reportGeometryRef.current = reportGeometry
+
+  useLayoutEffect(() => {
+    const frameEl = frameRef.current
+    const headerEl = headerRef.current
+    if (!frameEl || !headerEl) return
+    const sync = () => {
+      const nextHeader = Math.round(headerEl.offsetHeight || 42)
+      setHeaderHeight(nextHeader)
+      reportGeometryRef.current()
+    }
+    const observer = new ResizeObserver(sync)
+    observer.observe(frameEl)
+    observer.observe(headerEl)
+    sync()
+    return () => observer.disconnect()
+  }, [material.id])
+
   useEffect(() => {
     const lifetime = new AbortController()
     let url: string | undefined
     setContent(null)
+    bodyGeomRef.current = null
     void (async () => {
       try {
         const bytes = await readMaterial(material.id, lifetime.signal)
@@ -218,18 +393,36 @@ export function ReaderFrame(props: ReaderFrameProps) {
   }, [material.id, material.format, material.name, material.bytes, material.mediaType, reloadSeq, readMaterial])
 
   useEffect(() => {
-    if (!content || content.kind === 'unsupported' || content.kind === 'error' || content.kind === 'missing') {
-      setToolbarControls(null)
-    }
-  }, [content])
-
-  useEffect(() => {
     if (material.backupState === 'missing' && content !== null && content.kind !== 'missing') {
       setReloadSeq((n) => n + 1)
     } else if (content?.kind === 'missing' && material.backupState !== undefined && material.backupState !== 'missing') {
       setReloadSeq((n) => n + 1)
     }
   }, [material.backupState, content?.kind])
+
+  const requestCollapse = useCallback(() => {
+    setExcerpt(existingExcerpt)
+    setCollapsing(true)
+    onPanToWorldRect({ x: box.x, y: box.y, width: box.width, height: 220 }, true)
+  }, [existingExcerpt, onPanToWorldRect, box.x, box.y, box.width])
+
+  const requestCollapseRef = useRef(requestCollapse)
+  requestCollapseRef.current = requestCollapse
+
+  useEffect(() => {
+    if (content === null || content.kind === 'unsupported' || content.kind === 'error' || content.kind === 'missing'
+      || (content.kind === 'text' && material.format !== 'markdown')) {
+      onToolbarState(material.id, {
+        kind: 'basic',
+        materialId: material.id,
+        code: material.code,
+        name: material.name,
+        requestCollapse: () => requestCollapseRef.current(),
+      })
+    }
+  }, [content, material.id, material.code, material.name, material.format, onToolbarState])
+
+  useEffect(() => () => onToolbarState(material.id, null), [material.id, onToolbarState])
 
   async function handleReuploadFile(file: File | null | undefined) {
     if (!file || reuploadBusy) return
@@ -262,6 +455,7 @@ export function ReaderFrame(props: ReaderFrameProps) {
 
   return (
     <section
+      ref={frameRef}
       className="rc-reader-frame"
       data-material-id={material.id}
       data-material-code={material.code}
@@ -269,17 +463,18 @@ export function ReaderFrame(props: ReaderFrameProps) {
       data-front={front || undefined}
       data-missing={content?.kind === 'missing' || undefined}
       data-lineage-active={readerHighlighted ? 'true' : undefined}
-      style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
+      style={{ left: box.x, top: box.y, width: box.width }}
       aria-label={material.name}
       onPointerDown={(event) => {
-        const clickingHighlight = Boolean((event.target as HTMLElement).closest('.rc-highlight-rect, .rc-anchor-chip, .rc-text-mark'))
+        const clickingHighlight = Boolean((event.target as HTMLElement).closest('.rc-highlight-rect, .rc-anchor-chip, .rc-text-mark, .rc-inplace-actions'))
         onInteract?.(!clickingHighlight)
       }}
     >
       <header
+        ref={headerRef}
         className="rc-reader-header"
         onPointerDown={(event) => {
-          if (event.button !== 0) return
+          if (event.button !== 0 || selecting || event.shiftKey) return
           if ((event.target as HTMLElement).closest('button, a, input, textarea')) return
           onStartMove(event)
         }}
@@ -294,7 +489,28 @@ export function ReaderFrame(props: ReaderFrameProps) {
           )}
         </div>
         <div className="rc-reader-actions" onPointerDown={(e) => e.stopPropagation()}>
-          {toolbarControls}
+          <div className="rc-segmented rc-reader-width-step">
+            <Tooltip label={t('narrowerReader')} portal>
+              <button
+                type="button"
+                aria-label={t('narrowerReader')}
+                disabled={box.width <= READER_MIN_SIZE.width}
+                onClick={() => onStepWidth(material.id, -100)}
+              >
+                −
+              </button>
+            </Tooltip>
+            <Tooltip label={t('widerReader')} portal>
+              <button
+                type="button"
+                aria-label={t('widerReader')}
+                disabled={box.width >= READER_MAX_SIZE.width}
+                onClick={() => onStepWidth(material.id, 100)}
+              >
+                +
+              </button>
+            </Tooltip>
+          </div>
           {content?.url && (
             <Tooltip label={t('downloadOriginal')} portal>
               <a className="rc-icon-btn" href={content.url} download={material.name} aria-label={t('downloadOriginal')}>
@@ -324,6 +540,7 @@ export function ReaderFrame(props: ReaderFrameProps) {
           <textarea
             className="rc-textarea"
             rows={2}
+            autoFocus
             value={excerpt}
             placeholder={t('excerptPlaceholder')}
             onChange={(e) => setExcerpt(e.currentTarget.value)}
@@ -348,7 +565,7 @@ export function ReaderFrame(props: ReaderFrameProps) {
         </div>
       )}
 
-      <div className="rc-reader-body" data-reader-scroll="true">
+      <div className="rc-reader-body" ref={bodyRef}>
         {content === null && <p className="rc-reader-status" role="status">{t('readerLoading')}</p>}
         {content?.kind === 'error' && (
           <div className="rc-reader-unsupported">
@@ -418,14 +635,29 @@ export function ReaderFrame(props: ReaderFrameProps) {
           <TextAndMarkdownViewer
             material={material}
             text={content.text}
+            readerOrigin={{ x: box.x, y: box.y }}
+            headerHeight={headerHeight}
+            bodyRef={bodyRef}
             annotations={ownAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
             focusRequest={focusRequest}
-            setToolbar={setToolbarControls}
+            selecting={selecting}
+            busy={busy}
+            running={running}
             onCreateAnchor={onCreateAnchor}
             onFocusAnnotation={onFocusAnnotation}
+            onSelectToggle={onSelectToggle}
+            onHoverAnnotation={onHoverAnnotation}
+            onStartReply={onStartReply}
+            onSummonOne={onSummonOne}
+            onKeepAnnotation={onKeepAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            onReportBodyGeometry={(geom) => reportGeometry(geom)}
+            onPanToWorldRect={onPanToWorldRect}
+            onToolbarState={(state) => onToolbarState(material.id, state)}
+            requestCollapse={() => requestCollapseRef.current()}
             t={t}
           />
         )}
@@ -433,16 +665,32 @@ export function ReaderFrame(props: ReaderFrameProps) {
           <PdfViewer
             material={material}
             bytes={content.bytes}
+            readerOrigin={{ x: box.x, y: box.y }}
+            readerWidth={box.width}
+            headerHeight={headerHeight}
+            camera={camera}
+            viewportSize={viewportSize}
             annotations={ownAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
             focusRequest={focusRequest}
-            canvasZoom={canvasZoom}
+            selecting={selecting}
+            busy={busy}
+            running={running}
             readPdfAsset={readPdfAsset}
-            setToolbar={setToolbarControls}
             onCreateAnchor={onCreateAnchor}
             onFocusAnnotation={onFocusAnnotation}
+            onSelectToggle={onSelectToggle}
+            onHoverAnnotation={onHoverAnnotation}
+            onStartReply={onStartReply}
+            onSummonOne={onSummonOne}
+            onKeepAnnotation={onKeepAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            onReportBodyGeometry={(geom) => reportGeometry(geom)}
+            onPanToWorldRect={onPanToWorldRect}
+            onToolbarState={(state) => onToolbarState(material.id, state)}
+            requestCollapse={() => requestCollapseRef.current()}
             t={t}
           />
         )}
@@ -450,14 +698,29 @@ export function ReaderFrame(props: ReaderFrameProps) {
           <ImageViewer
             material={material}
             url={content.url}
+            readerOrigin={{ x: box.x, y: box.y }}
+            headerHeight={headerHeight}
+            bodyRef={bodyRef}
             annotations={ownAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
             focusRequest={focusRequest}
-            setToolbar={setToolbarControls}
+            selecting={selecting}
+            busy={busy}
+            running={running}
             onCreateAnchor={onCreateAnchor}
             onFocusAnnotation={onFocusAnnotation}
+            onSelectToggle={onSelectToggle}
+            onHoverAnnotation={onHoverAnnotation}
+            onStartReply={onStartReply}
+            onSummonOne={onSummonOne}
+            onKeepAnnotation={onKeepAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            onReportBodyGeometry={(geom) => reportGeometry(geom)}
+            onPanToWorldRect={onPanToWorldRect}
+            onToolbarState={(state) => onToolbarState(material.id, state)}
+            requestCollapse={() => requestCollapseRef.current()}
             t={t}
           />
         )}
@@ -466,7 +729,7 @@ export function ReaderFrame(props: ReaderFrameProps) {
       <div
         className="rc-reader-resize"
         role="separator"
-        aria-orientation="horizontal"
+        aria-orientation="vertical"
         aria-label={t('resizeReader')}
         onPointerDown={(event) => {
           if (event.button !== 0) return
@@ -478,31 +741,150 @@ export function ReaderFrame(props: ReaderFrameProps) {
   )
 }
 
+interface RenderedMarkOverlay {
+  readonly annotation: Annotation
+  readonly rects: readonly { readonly x: number; readonly y: number; readonly width: number; readonly height: number }[]
+}
+
+function findRenderedTextRects(
+  root: HTMLElement,
+  surface: HTMLElement,
+  sourceText: string,
+  highlights: readonly (Annotation & { anchor: Extract<Anchor, { kind: 'text' }> })[],
+): { readonly matched: RenderedMarkOverlay[]; readonly unmatchedIds: ReadonlySet<string> } {
+  const unmatchedIds = new Set<string>()
+  const matched: RenderedMarkOverlay[] = []
+  if (highlights.length === 0) return { matched, unmatchedIds }
+
+  const surfaceRect = surface.getBoundingClientRect()
+  if (surfaceRect.width <= 0 || surfaceRect.height <= 0) {
+    for (const h of highlights) unmatchedIds.add(h.id)
+    return { matched, unmatchedIds }
+  }
+  const scaleX = surfaceRect.width / Math.max(1, surface.offsetWidth)
+  const scaleY = surfaceRect.height / Math.max(1, surface.offsetHeight)
+
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (node) => (node.nodeType === Node.TEXT_NODE || node.nodeName === 'BR'
+      ? NodeFilter.FILTER_ACCEPT
+      : NodeFilter.FILTER_SKIP),
+  })
+  const segments: { readonly node: Text; readonly start: number; readonly end: number }[] = []
+  let full = ''
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeName === 'BR') {
+      if (full && !/\s$/.test(full)) full += '\n'
+      continue
+    }
+    const textNode = node as Text
+    const data = textNode.data
+    if (!data) continue
+    const start = full.length
+    full += data
+    segments.push({ node: textNode, start, end: full.length })
+  }
+
+  const locate = (offset: number): { node: Text; offset: number } | null => {
+    for (const seg of segments) {
+      if (offset >= seg.start && offset <= seg.end) {
+        return { node: seg.node, offset: offset - seg.start }
+      }
+    }
+    return null
+  }
+
+  const range = root.ownerDocument.createRange()
+  const totalLen = Math.max(1, sourceText.length)
+  for (const annotation of highlights) {
+    const { start, end, quote } = annotation.anchor
+    const trimmed = quote.trim()
+    if (!trimmed) {
+      unmatchedIds.add(annotation.id)
+      continue
+    }
+    const idx = findTextAnchorMatch(full, trimmed, {
+      approxRatio: start / totalLen,
+      contextBefore: sourceText.slice(Math.max(0, start - 64), start),
+      contextAfter: sourceText.slice(end, end + 64),
+    })
+    if (idx === null || idx < 0) {
+      unmatchedIds.add(annotation.id)
+      continue
+    }
+    const startPos = locate(idx)
+    const endPos = locate(idx + trimmed.length)
+    if (!startPos || !endPos) {
+      unmatchedIds.add(annotation.id)
+      continue
+    }
+    try {
+      range.setStart(startPos.node, startPos.offset)
+      range.setEnd(endPos.node, endPos.offset)
+      const rects = Array.from(range.getClientRects(), (r) => ({
+        x: (r.left - surfaceRect.left) / scaleX,
+        y: (r.top - surfaceRect.top) / scaleY,
+        width: r.width / scaleX,
+        height: r.height / scaleY,
+      })).filter((r) => r.width > 0.5 && r.height > 0.5)
+      if (rects.length > 0) {
+        matched.push({ annotation, rects })
+      } else {
+        unmatchedIds.add(annotation.id)
+      }
+    } catch {
+      unmatchedIds.add(annotation.id)
+    }
+  }
+  return { matched, unmatchedIds }
+}
+
 function TextAndMarkdownViewer({
-  material, text, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-  focusRequest, setToolbar, onCreateAnchor, onFocusAnnotation, t,
+  material, text, readerOrigin, headerHeight, bodyRef, annotations,
+  focusedAnnotationId, selectedIds, lineageActiveIds, focusRequest,
+  selecting, busy, running,
+  onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
+  onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation,
+  onReportBodyGeometry, onPanToWorldRect, onToolbarState, requestCollapse, t,
 }: {
   material: MaterialSummary
   text: string
+  readerOrigin: Point
+  headerHeight: number
+  bodyRef: RefObject<HTMLDivElement | null>
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
   focusRequest: ReaderFocusRequest | null
-  setToolbar(node: ReactNode): void
-  onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
+  selecting: boolean
+  busy: boolean
+  running: boolean
+  onCreateAnchor(anchor: Anchor): void
   onFocusAnnotation(id: string): void
+  onSelectToggle(id: string): void
+  onHoverAnnotation(id: string | null): void
+  onStartReply(annotation: Annotation): void
+  onSummonOne(id: string): void
+  onKeepAnnotation(id: string, revision: number): Promise<void>
+  onDeleteAnnotation(id: string, revision: number): Promise<void>
+  onReportBodyGeometry(geom: ReaderBodyGeometry): void
+  onPanToWorldRect(worldBox: Box, alignTop?: boolean): void
+  onToolbarState(state: ReaderToolbarState | null): void
+  requestCollapse(): void
   t: Translate
 }) {
   const isMarkdown = material.format === 'markdown'
   const [mode, setMode] = useState<'rendered' | 'source'>(isMarkdown ? 'rendered' : 'source')
   const [showSourceNotice, setShowSourceNotice] = useState(false)
+  const [renderedOverlays, setRenderedOverlays] = useState<readonly RenderedMarkOverlay[]>([])
+  const [unmatchedIds, setUnmatchedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const hostRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const renderedContentRef = useRef<HTMLDivElement>(null)
   const sourceRef = useRef<HTMLPreElement>(null)
-  const targetRef = useRef<HTMLElement>(null)
+  const markRefs = useRef(new Map<string, HTMLElement>())
   const activeContainer = mode === 'source' ? sourceRef : containerRef
-  const selectionFab = useSelection(activeContainer, true)
-  const hasSelection = selectionFab !== null
+  const selectionFab = useSelection(activeContainer, hostRef, true)
   const mdLabels = useMemo(() => markdownLabels(t), [t])
 
   const textHighlights = useMemo(
@@ -535,19 +917,101 @@ function TextAndMarkdownViewer({
     })
   }, [textHighlights, text.length])
 
+  useLayoutEffect(() => {
+    if (mode !== 'rendered') {
+      setRenderedOverlays([])
+      setUnmatchedIds(new Set())
+      return
+    }
+    const mdRoot = renderedContentRef.current
+    const surface = containerRef.current
+    if (!mdRoot || !surface) return
+    const result = findRenderedTextRects(mdRoot, surface, text, textHighlights)
+    setRenderedOverlays(result.matched)
+    setUnmatchedIds(result.unmatchedIds)
+  }, [mode, text, textHighlights])
+
+  const reportGeometryRef = useRef(onReportBodyGeometry)
+  reportGeometryRef.current = onReportBodyGeometry
+
+  useLayoutEffect(() => {
+    const bodyEl = bodyRef.current
+    const surfaceEl = mode === 'source' ? sourceRef.current : containerRef.current
+    if (!bodyEl || !surfaceEl) return
+    const surfaceBox = elementRelativeBox(surfaceEl, bodyEl) ?? { x: 0, y: 0, width: surfaceEl.offsetWidth, height: surfaceEl.offsetHeight }
+    const markBoxes = new Map<string, { readonly x: number; readonly y: number; readonly width: number; readonly height: number }>()
+    if (mode === 'source') {
+      for (const [id, el] of markRefs.current.entries()) {
+        const box = elementRelativeBox(el, bodyEl)
+        if (box) markBoxes.set(id, box)
+      }
+    } else {
+      for (const item of renderedOverlays) {
+        const r = item.rects[0]
+        if (r) {
+          markBoxes.set(item.annotation.id, {
+            x: surfaceBox.x + r.x,
+            y: surfaceBox.y + r.y,
+            width: r.width,
+            height: r.height,
+          })
+        }
+      }
+    }
+    reportGeometryRef.current({
+      kind: 'text',
+      surface: surfaceBox,
+      textLength: Math.max(1, text.length),
+      markBoxes,
+    })
+  }, [mode, text, textHighlights, renderedOverlays, bodyRef])
+
   const handledFocusKeyRef = useRef<number | null>(null)
+  const panRef = useRef(onPanToWorldRect)
+  panRef.current = onPanToWorldRect
 
   useEffect(() => {
     if (!focusRequest || focusRequest.annotation?.anchor?.kind !== 'text') return
     if (handledFocusKeyRef.current === focusRequest.key) return
-    if (!textHighlights.some((h) => h.id === focusRequest.annotation?.id)) return
+    const targetId = focusRequest.annotation.id
+    if (!textHighlights.some((h) => h.id === targetId)) return
     handledFocusKeyRef.current = focusRequest.key
-    setMode('source')
-  }, [focusRequest, textHighlights])
+    if (mode === 'rendered' && unmatchedIds.has(targetId)) {
+      setMode('source')
+      return
+    }
+    const bodyEl = bodyRef.current
+    if (!bodyEl) return
+    if (mode === 'source') {
+      const el = markRefs.current.get(targetId)
+      const rel = el ? elementRelativeBox(el, bodyEl) : null
+      if (rel) {
+        panRef.current({ x: readerOrigin.x + rel.x, y: readerOrigin.y + headerHeight + rel.y, width: rel.width, height: rel.height })
+      }
+    } else {
+      const overlay = renderedOverlays.find((o) => o.annotation.id === targetId)
+      const surface = containerRef.current
+      const surfaceRel = surface ? elementRelativeBox(surface, bodyEl) : null
+      const r = overlay?.rects[0]
+      if (r && surfaceRel) {
+        panRef.current({
+          x: readerOrigin.x + surfaceRel.x + r.x,
+          y: readerOrigin.y + headerHeight + surfaceRel.y + r.y,
+          width: r.width,
+          height: r.height,
+        })
+      }
+    }
+  }, [focusRequest, textHighlights, mode, unmatchedIds, renderedOverlays, bodyRef, readerOrigin.x, readerOrigin.y, headerHeight])
 
   useLayoutEffect(() => {
-    if (mode === 'source' && focusRequest?.annotation?.anchor?.kind === 'text') {
-      scrollIntoReaderContainer(targetRef.current, 'center')
+    if (mode !== 'source' || !focusRequest?.annotation || focusRequest.annotation.anchor?.kind !== 'text') return
+    const bodyEl = bodyRef.current
+    const el = markRefs.current.get(focusRequest.annotation.id)
+    if (!bodyEl || !el) return
+    const rel = elementRelativeBox(el, bodyEl)
+    if (rel) {
+      panRef.current({ x: readerOrigin.x + rel.x, y: readerOrigin.y + headerHeight + rel.y, width: rel.width, height: rel.height })
     }
   }, [mode, focusRequest?.key])
 
@@ -557,7 +1021,6 @@ function TextAndMarkdownViewer({
       const root = sourceRef.current
       const range = selectedRange(root)
       if (!root || !range) return
-      const rect = range.getBoundingClientRect()
       const prefix = root.ownerDocument.createRange()
       prefix.selectNodeContents(root)
       prefix.setEnd(range.startContainer, range.startOffset)
@@ -566,14 +1029,13 @@ function TextAndMarkdownViewer({
       const quote = text.slice(start, end)
       if (!quote.trim()) return
       root.ownerDocument.getSelection()?.removeAllRanges()
-      onCreateAnchor({ kind: 'text', materialId: material.id, start, end, quote }, { x: rect.right, y: rect.bottom })
+      onCreateAnchor({ kind: 'text', materialId: material.id, start, end, quote })
       return
     }
 
-    const root = containerRef.current
+    const root = renderedContentRef.current ?? containerRef.current
     const range = selectedRange(root)
     if (!root || !range) return
-    const rect = range.getBoundingClientRect()
     const raw = range.toString()
     const trimmed = raw.trim()
     if (!trimmed) return
@@ -602,7 +1064,7 @@ function TextAndMarkdownViewer({
       const end = boundedEnd(text, first, first + trimmed.length, MAX_QUOTE)
       const quote = text.slice(first, end)
       root.ownerDocument.getSelection()?.removeAllRanges()
-      onCreateAnchor({ kind: 'text', materialId: material.id, start: first, end, quote }, { x: rect.right, y: rect.bottom })
+      onCreateAnchor({ kind: 'text', materialId: material.id, start: first, end, quote })
       return
     }
     root.ownerDocument.getSelection()?.removeAllRanges()
@@ -613,34 +1075,51 @@ function TextAndMarkdownViewer({
   const captureHighlightRef = useRef(captureHighlight)
   captureHighlightRef.current = captureHighlight
 
+  const requestCollapseRef = useRef(requestCollapse)
+  requestCollapseRef.current = requestCollapse
+
   useEffect(() => {
-    setToolbar(
-      <>
-        {isMarkdown && (
-          <div className="rc-segmented">
-            <button type="button" data-active={mode === 'rendered' || undefined} onClick={() => setMode('rendered')}>
-              {t('markdownRendered')}
-            </button>
-            <button type="button" data-active={mode === 'source' || undefined} onClick={() => setMode('source')}>
-              {t('markdownSource')}
-            </button>
-          </div>
-        )}
-        <button
-          type="button"
-          className="rc-toolbar-btn"
-          disabled={!hasSelection}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => captureHighlightRef.current()}
-        >
-          {t('highlightText')}
-        </button>
-      </>,
-    )
-  }, [isMarkdown, mode, hasSelection, t, setToolbar])
+    if (!isMarkdown) return
+    onToolbarState({
+      kind: 'markdown',
+      materialId: material.id,
+      code: material.code,
+      name: material.name,
+      mode,
+      setMode,
+      requestCollapse: () => requestCollapseRef.current(),
+    })
+  }, [isMarkdown, material.id, material.code, material.name, mode, onToolbarState])
+
+  const fallbackChips = useMemo(
+    () => textHighlights.filter((item) => unmatchedIds.has(item.id)),
+    [textHighlights, unmatchedIds],
+  )
+
+  const focusedTextAnn = useMemo(
+    () => textHighlights.find((h) => h.id === focusedAnnotationId && isInPlaceAnchorAnnotation(h)) ?? null,
+    [textHighlights, focusedAnnotationId],
+  )
+
+  const [sourceMicroPos, setSourceMicroPos] = useState<{ readonly left: number; readonly top: number } | null>(null)
+  useLayoutEffect(() => {
+    if (mode !== 'source' || !focusedTextAnn || !hostRef.current) {
+      setSourceMicroPos(null)
+      return
+    }
+    const el = markRefs.current.get(focusedTextAnn.id)
+    const rel = el ? elementRelativeBox(el, hostRef.current) : null
+    setSourceMicroPos(rel ? { left: Math.max(4, rel.x), top: Math.max(4, rel.y - 34) } : null)
+  }, [mode, focusedTextAnn, sections])
+
+  const handleMarkClick = (event: React.MouseEvent, id: string) => {
+    event.stopPropagation()
+    if (selecting || event.shiftKey) onSelectToggle(id)
+    else onFocusAnnotation(id)
+  }
 
   return (
-    <div className="rc-text-reader">
+    <div className="rc-text-reader" ref={hostRef}>
       {showSourceNotice && <p className="rc-inline-notice" role="status">{t('highlightNotFoundInSource')}</p>}
       {selectionFab && (
         <button
@@ -655,27 +1134,85 @@ function TextAndMarkdownViewer({
       )}
       {mode === 'rendered' ? (
         <div className="rc-markdown-surface" ref={containerRef}>
-          {textHighlights.length > 0 && (
+          {fallbackChips.length > 0 && (
             <div className="rc-inline-anchor-strip">
-              {textHighlights.map((item) => (
+              {fallbackChips.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   className="rc-anchor-chip"
                   data-active={item.id === focusedAnnotationId || selectedIds.has(item.id) || lineageActiveIds?.has(item.id) || undefined}
-                  onClick={() => onFocusAnnotation(item.id)}
+                  onMouseEnter={() => onHoverAnnotation(item.id)}
+                  onMouseLeave={() => onHoverAnnotation(null)}
+                  onClick={(e) => handleMarkClick(e, item.id)}
                 >
                   {item.code}
                 </button>
               ))}
             </div>
           )}
-          <MarkdownText
-            text={text}
-            labels={mdLabels}
-            variant="body"
-            omitHtml
-          />
+          <div className="rc-highlights-overlay">
+            {renderedOverlays.map(({ annotation, rects }) => {
+              const { id, code, pendingDeletion } = annotation
+              const isFocused = id === focusedAnnotationId
+              const isSelected = selectedIds.has(id)
+              const isLineage = lineageActiveIds !== null && lineageActiveIds.has(id)
+              const inPlace = isInPlaceAnchorAnnotation(annotation)
+              const first = rects[0]
+              return (
+                <div key={id} className="rc-rendered-mark-group">
+                  {rects.map((r, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className="rc-highlight-rect"
+                      style={{ left: r.x, top: r.y, width: r.width, height: r.height }}
+                      data-focused={isFocused || undefined}
+                      data-selected={isSelected || undefined}
+                      data-lineage={isLineage || undefined}
+                      data-pending-deletion={pendingDeletion || undefined}
+                      aria-label={`${code}${annotation.text ? `: ${annotation.text}` : ''}`}
+                      onMouseEnter={() => onHoverAnnotation(id)}
+                      onMouseLeave={() => onHoverAnnotation(null)}
+                      onClick={(e) => handleMarkClick(e, id)}
+                    />
+                  ))}
+                  {inPlace && first && (
+                    <span
+                      className="rc-inplace-badge"
+                      style={{ left: first.x, top: Math.max(2, first.y - 14) }}
+                      data-focused={isFocused || undefined}
+                      data-selected={isSelected || undefined}
+                      data-pending-deletion={pendingDeletion || undefined}
+                    >
+                      {code}
+                    </span>
+                  )}
+                  {inPlace && isFocused && first && (
+                    <InPlaceMicroBar
+                      annotation={annotation}
+                      style={{ left: Math.max(4, first.x), top: Math.max(4, first.y - 34) }}
+                      busy={busy}
+                      running={running}
+                      onSummonOne={onSummonOne}
+                      onStartReply={onStartReply}
+                      onKeep={onKeepAnnotation}
+                      onDelete={onDeleteAnnotation}
+                      t={t}
+                    />
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          <div className="rc-markdown-surface-content" ref={renderedContentRef}>
+            <MarkdownText
+              text={text}
+              labels={mdLabels}
+              variant="body"
+              omitHtml
+            />
+          </div>
         </div>
       ) : (
         <pre className="rc-source-text" tabIndex={0} ref={sourceRef}>
@@ -683,26 +1220,52 @@ function TextAndMarkdownViewer({
             const segment = text.slice(start, end)
             if (covering.length === 0) return segment
             const primary = covering.find((c) => c.id === focusedAnnotationId) ?? covering[0]
-            const isFocused = covering.some((c) => c.id === focusedAnnotationId || selectedIds.has(c.id))
+            const isStart = start === primary.anchor.start
+            const isFocused = covering.some((c) => c.id === focusedAnnotationId)
+            const isSelected = covering.some((c) => selectedIds.has(c.id))
             const isLineage = lineageActiveIds !== null && covering.some((c) => lineageActiveIds.has(c.id))
+            const pendingDel = covering.some((c) => c.pendingDeletion)
+            const inPlace = isStart && isInPlaceAnchorAnnotation(primary)
             return (
               <mark
                 key={start}
                 className="rc-text-mark"
                 data-focused={isFocused || undefined}
+                data-selected={isSelected || undefined}
                 data-lineage={isLineage || undefined}
-                ref={primary.id === focusedAnnotationId && start === primary.anchor.start ? targetRef : undefined}
-                title={covering.map((c) => `${c.code}${c.text ? `: ${c.text}` : ''}`).join(' · ')}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onFocusAnnotation(primary.id)
+                data-pending-deletion={pendingDel || undefined}
+                ref={(el) => {
+                  if (el && isStart) markRefs.current.set(primary.id, el)
+                  else if (isStart) markRefs.current.delete(primary.id)
                 }}
+                title={covering.map((c) => `${c.code}${c.text ? `: ${c.text}` : ''}`).join(' · ')}
+                onMouseEnter={() => onHoverAnnotation(primary.id)}
+                onMouseLeave={() => onHoverAnnotation(null)}
+                onClick={(event) => handleMarkClick(event, primary.id)}
               >
+                {inPlace && (
+                  <span className="rc-inplace-inline-badge" data-focused={isFocused || undefined} data-selected={isSelected || undefined}>
+                    {primary.code}
+                  </span>
+                )}
                 {segment}
               </mark>
             )
           })}
         </pre>
+      )}
+      {mode === 'source' && focusedTextAnn && sourceMicroPos && (
+        <InPlaceMicroBar
+          annotation={focusedTextAnn}
+          style={sourceMicroPos}
+          busy={busy}
+          running={running}
+          onSummonOne={onSummonOne}
+          onStartReply={onStartReply}
+          onKeep={onKeepAnnotation}
+          onDelete={onDeleteAnnotation}
+          t={t}
+        />
       )}
     </div>
   )
@@ -712,12 +1275,6 @@ type PdfDocState = {
   readonly document: PDFDocumentProxy
   readonly pdfjs: PdfJsModule
   readonly pageSizes: readonly { width: number; height: number }[]
-}
-
-interface FlatOutlineItem {
-  readonly title: string
-  readonly dest: string | unknown[] | null
-  readonly depth: number
 }
 
 function flattenOutline(
@@ -811,30 +1368,47 @@ function findTextLayerMatchRects(
 }
 
 function PdfViewer({
-  material, bytes, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-  focusRequest, canvasZoom = 1, readPdfAsset, setToolbar, onCreateAnchor, onFocusAnnotation, t,
+  material, bytes, readerOrigin, readerWidth, headerHeight, camera, viewportSize,
+  annotations, focusedAnnotationId, selectedIds, lineageActiveIds, focusRequest,
+  selecting, busy, running, readPdfAsset,
+  onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
+  onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation,
+  onReportBodyGeometry, onPanToWorldRect, onToolbarState, requestCollapse, t,
 }: {
   material: MaterialSummary
   bytes: Uint8Array<ArrayBuffer>
+  readerOrigin: Point
+  readerWidth: number
+  headerHeight: number
+  camera: Camera
+  viewportSize: { readonly width: number; readonly height: number }
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
   focusRequest: ReaderFocusRequest | null
-  canvasZoom?: number
+  selecting: boolean
+  busy: boolean
+  running: boolean
   readPdfAsset: WorkbenchApi['readPdfAsset']
-  setToolbar(node: ReactNode): void
-  onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
+  onCreateAnchor(anchor: Anchor): void
   onFocusAnnotation(id: string): void
+  onSelectToggle(id: string): void
+  onHoverAnnotation(id: string | null): void
+  onStartReply(annotation: Annotation): void
+  onSummonOne(id: string): void
+  onKeepAnnotation(id: string, revision: number): Promise<void>
+  onDeleteAnnotation(id: string, revision: number): Promise<void>
+  onReportBodyGeometry(geom: ReaderBodyGeometry): void
+  onPanToWorldRect(worldBox: Box, alignTop?: boolean): void
+  onToolbarState(state: ReaderToolbarState | null): void
+  requestCollapse(): void
   t: Translate
 }) {
   const [pdf, setPdf] = useState<PdfDocState | 'error' | null>(null)
-  const [readerZoom, setReaderZoom] = useState(1)
-  const [containerWidth, setContainerWidth] = useState(540)
+  const [renderZoom, setRenderZoom] = useState(() => Math.max(1, Math.min(2.5, Math.round(camera.zoom * 4) / 4)))
   const [regionMode, setRegionMode] = useState(false)
   const [currentPage, setCurrentPage] = useState(1)
-  const [pageInput, setPageInput] = useState('1')
-  const pageInputRef = useRef<HTMLInputElement>(null)
   const [outline, setOutline] = useState<readonly FlatOutlineItem[]>([])
   const [outlineOpen, setOutlineOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -850,23 +1424,14 @@ function PdfViewer({
     fab: { readonly left: number; readonly top: number } | null
   } | null>(null)
   const wellRef = useRef<HTMLDivElement>(null)
-  const pageRefs = useRef(new Map<number, HTMLDivElement>())
   const layerRefs = useRef(new Map<number, { layer: HTMLElement; surface: HTMLElement }>())
   const BinaryDataFactory = useMemo(() => createPdfDataFactory(readPdfAsset), [readPdfAsset])
 
-  const pdfReady = pdf !== null && pdf !== 'error'
-
-  useLayoutEffect(() => {
-    if (!pdfReady) return
-    const scrollHost = wellRef.current?.closest('[data-reader-scroll]') as HTMLElement | null
-    if (!scrollHost) return
-    const observer = new ResizeObserver(([entry]) => {
-      setContainerWidth(Math.max(240, Math.floor(entry.contentRect.width)))
-    })
-    observer.observe(scrollHost)
-    setContainerWidth(Math.max(240, scrollHost.clientWidth))
-    return () => observer.disconnect()
-  }, [pdfReady])
+  useEffect(() => {
+    const quantized = Math.max(1, Math.min(2.5, Math.round(camera.zoom * 4) / 4))
+    const timer = window.setTimeout(() => setRenderZoom(quantized), 140)
+    return () => window.clearTimeout(timer)
+  }, [camera.zoom])
 
   useEffect(() => {
     const lifetime = new AbortController()
@@ -881,7 +1446,6 @@ function PdfViewer({
     setSearchMatches([])
     setActiveMatchIdx(0)
     setCurrentPage(1)
-    setPageInput('1')
 
     function release() {
       worker?.destroy()
@@ -960,62 +1524,78 @@ function PdfViewer({
     return dispose
   }, [bytes, readPdfAsset, BinaryDataFactory])
 
+  const contentWidth = Math.max(240, readerWidth - 2)
+  const layout = useMemo(() => {
+    if (!pdf || pdf === 'error') return null
+    return computePdfPageLayout(pdf.pageSizes, contentWidth)
+  }, [pdf, contentWidth])
+
+  const reportGeometryRef = useRef(onReportBodyGeometry)
+  reportGeometryRef.current = onReportBodyGeometry
+
+  useLayoutEffect(() => {
+    if (!layout) return
+    const pages = new Map<number, { readonly x: number; readonly y: number; readonly width: number; readonly height: number }>()
+    for (const slot of layout.pages) {
+      pages.set(slot.page, { x: slot.x, y: slot.surfaceY, width: slot.width, height: slot.height })
+    }
+    reportGeometryRef.current({ kind: 'pdf', pages })
+  }, [layout])
+
+  const panRef = useRef(onPanToWorldRect)
+  panRef.current = onPanToWorldRect
+
+  useEffect(() => {
+    if (!layout || layout.pages.length === 0) return
+    const refWorldY = viewportSize.height > 0
+      ? screenToWorld(0, viewportSize.height * 0.28, { left: 0, top: 0 }, camera).y
+      : readerOrigin.y + headerHeight + 40
+    const relY = refWorldY - (readerOrigin.y + headerHeight)
+    let bestPage = 1
+    let bestDist = Infinity
+    for (const slot of layout.pages) {
+      const top = slot.surfaceY
+      const bottom = slot.surfaceY + slot.height
+      const dist = relY >= top && relY <= bottom ? 0 : Math.min(Math.abs(relY - top), Math.abs(relY - bottom))
+      if (dist < bestDist) {
+        bestDist = dist
+        bestPage = slot.page
+      }
+    }
+    setCurrentPage(bestPage)
+  }, [layout, camera, viewportSize.height, readerOrigin.y, headerHeight])
+
   const jumpToPage = useCallback((page: number) => {
-    if (!pdf || pdf === 'error') return
+    if (!pdf || pdf === 'error' || !layout) return
     const clamped = Math.max(1, Math.min(pdf.document.numPages, Math.round(page)))
     setCurrentPage(clamped)
-    setPageInput(String(clamped))
-    const pageEl = pageRefs.current.get(clamped)
-    scrollIntoReaderContainer(pageEl ?? null, 'start')
-  }, [pdf])
+    const slot = layout.pages[clamped - 1]
+    if (slot) {
+      panRef.current({
+        x: readerOrigin.x + slot.x,
+        y: readerOrigin.y + headerHeight + slot.y,
+        width: slot.width,
+        height: slot.height,
+      }, true)
+    }
+  }, [pdf, layout, readerOrigin.x, readerOrigin.y, headerHeight])
 
   const jumpToMatch = useCallback((matches: readonly PdfSearchMatch[], index: number) => {
-    if (matches.length === 0) return
+    if (matches.length === 0 || !layout) return
     const wrapped = ((index % matches.length) + matches.length) % matches.length
     setActiveMatchIdx(wrapped)
     const match = matches[wrapped]!
     setCurrentPage(match.page)
-    if (pageInputRef.current?.ownerDocument.activeElement !== pageInputRef.current) {
-      setPageInput(String(match.page))
+    const slot = layout.pages[match.page - 1]
+    if (slot) {
+      panRef.current({
+        x: readerOrigin.x + slot.x,
+        y: readerOrigin.y + headerHeight + slot.surfaceY,
+        width: slot.width,
+        height: slot.height,
+      }, true)
     }
-    scrollIntoReaderContainer(pageRefs.current.get(match.page) ?? null, 'center')
-  }, [])
-
-  useEffect(() => {
-    if (!pdf || pdf === 'error') return
-    const scrollHost = wellRef.current?.closest('[data-reader-scroll]') as HTMLElement | null
-    if (!scrollHost) return
-    let raf = 0
-    const syncCurrentPage = () => {
-      raf = 0
-      const hostRect = scrollHost.getBoundingClientRect()
-      const refY = hostRect.top + hostRect.height * 0.28
-      let bestPage = 1
-      let bestDist = Infinity
-      for (const [page, el] of pageRefs.current.entries()) {
-        const rect = el.getBoundingClientRect()
-        const dist = rect.top <= refY && rect.bottom >= refY
-          ? 0
-          : Math.min(Math.abs(rect.top - refY), Math.abs(rect.bottom - refY))
-        if (dist < bestDist) {
-          bestDist = dist
-          bestPage = page
-        }
-      }
-      setCurrentPage(bestPage)
-      if (pageInputRef.current?.ownerDocument.activeElement !== pageInputRef.current) {
-        setPageInput(String(bestPage))
-      }
-    }
-    const onScroll = () => {
-      if (!raf) raf = window.requestAnimationFrame(syncCurrentPage)
-    }
-    scrollHost.addEventListener('scroll', onScroll, { passive: true })
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf)
-      scrollHost.removeEventListener('scroll', onScroll)
-    }
-  }, [pdf])
+  }, [layout, readerOrigin.x, readerOrigin.y, headerHeight])
 
   useEffect(() => {
     if (!searchOpen || !pdf || pdf === 'error') {
@@ -1079,7 +1659,7 @@ function PdfViewer({
       for (const [page, refs] of layerRefs.current.entries()) {
         const range = selectedRange(refs.layer)
         if (range) {
-          setSelectedPageInfo({ page, ...refs, fab: selectionFabCoords(range, refs.layer) })
+          setSelectedPageInfo({ page, ...refs, fab: selectionFabCoords(range, wellRef.current ?? refs.layer) })
           return
         }
       }
@@ -1089,18 +1669,41 @@ function PdfViewer({
     return () => doc.removeEventListener('selectionchange', update)
   }, [regionMode, pdf])
 
+  const handledFocusKeyRef = useRef<number | null>(null)
   useLayoutEffect(() => {
-    if (!focusRequest || !pdf || pdf === 'error') return
+    if (!focusRequest || !pdf || pdf === 'error' || !layout) return
+    if (handledFocusKeyRef.current === focusRequest.key) return
     const anchor = focusRequest.annotation?.anchor
     const page = anchor && (anchor.kind === 'pdf-text' || anchor.kind === 'region') ? anchor.page : focusRequest.page
     if (page === undefined || page < 1 || page > pdf.document.numPages) return
+    handledFocusKeyRef.current = focusRequest.key
     setCurrentPage(page)
-    if (pageInputRef.current?.ownerDocument.activeElement !== pageInputRef.current) {
-      setPageInput(String(page))
+    const slot = layout.pages[page - 1]
+    if (!slot) return
+    if (anchor && (anchor.kind === 'pdf-text' || anchor.kind === 'region')) {
+      const rects = anchor.kind === 'region' ? [anchor.rect] : anchor.rects
+      let minX = 1, minY = 1, maxX = 0, maxY = 0
+      for (const r of rects) {
+        minX = Math.min(minX, r.x)
+        minY = Math.min(minY, r.y)
+        maxX = Math.max(maxX, r.x + r.width)
+        maxY = Math.max(maxY, r.y + r.height)
+      }
+      panRef.current({
+        x: readerOrigin.x + slot.x + minX * slot.width,
+        y: readerOrigin.y + headerHeight + slot.surfaceY + minY * slot.height,
+        width: Math.max(24, (maxX - minX) * slot.width),
+        height: Math.max(24, (maxY - minY) * slot.height),
+      }, false)
+    } else {
+      panRef.current({
+        x: readerOrigin.x + slot.x,
+        y: readerOrigin.y + headerHeight + slot.y,
+        width: slot.width,
+        height: slot.height,
+      }, true)
     }
-    const pageEl = pageRefs.current.get(page)
-    scrollIntoReaderContainer(pageEl ?? null, 'center')
-  }, [focusRequest?.key, pdf])
+  }, [focusRequest?.key, pdf, layout, readerOrigin.x, readerOrigin.y, headerHeight])
 
   function highlightCurrentSelection() {
     if (!selectedPageInfo) return
@@ -1108,24 +1711,13 @@ function PdfViewer({
     if (!range) return
     const sel = pdfSelection(selectedPageInfo.layer, range, selectedPageInfo.surface.getBoundingClientRect())
     if (!sel) return
-    const box = range.getBoundingClientRect()
     selectedPageInfo.layer.ownerDocument.getSelection()?.removeAllRanges()
     setSelectedPageInfo(null)
-    onCreateAnchor({ kind: 'pdf-text', materialId: material.id, page: selectedPageInfo.page, ...sel }, { x: box.right, y: box.bottom })
+    onCreateAnchor({ kind: 'pdf-text', materialId: material.id, page: selectedPageInfo.page, ...sel })
   }
 
   const highlightSelectionRef = useRef(highlightCurrentSelection)
   highlightSelectionRef.current = highlightCurrentSelection
-
-  const commitPageInput = useCallback(() => {
-    if (!pdf || pdf === 'error') return
-    const parsed = Number.parseInt(pageInput, 10)
-    if (Number.isFinite(parsed) && parsed >= 1) {
-      jumpToPage(parsed)
-    } else {
-      setPageInput(String(currentPage))
-    }
-  }, [pdf, pageInput, currentPage, jumpToPage])
 
   const openOutlineItem = useCallback(async (item: FlatOutlineItem) => {
     if (!pdf || pdf === 'error' || !item.dest) return
@@ -1147,175 +1739,62 @@ function PdfViewer({
     }
   }, [pdf, jumpToPage])
 
+  const jumpToPageRef = useRef(jumpToPage)
+  jumpToPageRef.current = jumpToPage
+  const openOutlineItemRef = useRef(openOutlineItem)
+  openOutlineItemRef.current = openOutlineItem
+  const jumpToMatchRef = useRef(jumpToMatch)
+  jumpToMatchRef.current = jumpToMatch
+  const requestCollapseRef = useRef(requestCollapse)
+  requestCollapseRef.current = requestCollapse
+
   useEffect(() => {
     const ready = pdf !== null && pdf !== 'error'
     const totalPages = ready ? pdf.document.numPages : 0
-    setToolbar(
-      <>
-        {ready && totalPages > 1 && (
-          <div className="rc-page-jump">
-            <input
-              ref={pageInputRef}
-              type="text"
-              inputMode="numeric"
-              className="rc-page-input"
-              aria-label={t('pdfPageJump')}
-              value={pageInput}
-              onChange={(e) => setPageInput(e.currentTarget.value)}
-              onBlur={commitPageInput}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  commitPageInput()
-                  e.currentTarget.blur()
-                } else if (e.key === 'Escape') {
-                  e.preventDefault()
-                  setPageInput(String(currentPage))
-                  e.currentTarget.blur()
-                }
-              }}
-            />
-            <span className="rc-muted">/ {totalPages}</span>
-          </div>
-        )}
-        {ready && outline.length > 0 && (
-          <button
-            type="button"
-            className="rc-toolbar-btn"
-            data-active={outlineOpen || undefined}
-            aria-expanded={outlineOpen}
-            onClick={() => setOutlineOpen((v) => !v)}
-          >
-            <IconFlatListOutlineRegular size={13} />
-            <span>{t('pdfOutline')}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          className="rc-toolbar-btn"
-          data-active={searchOpen || undefined}
-          aria-expanded={searchOpen}
-          disabled={!ready}
-          onClick={() => setSearchOpen((v) => !v)}
-        >
-          <IconSearchOutlineRegular size={13} />
-          <span>{t('pdfSearch')}</span>
-        </button>
-        <div className="rc-segmented">
-          <button type="button" disabled={!ready} onClick={() => setReaderZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))} aria-label={t('zoomOut')}>−</button>
-          <span className="rc-zoom-readout">{Math.round(readerZoom * 100)}%</span>
-          <button type="button" disabled={!ready} onClick={() => setReaderZoom((z) => Math.min(2, +(z + 0.15).toFixed(2)))} aria-label={t('zoomIn')}>+</button>
-        </div>
-        <button
-          type="button"
-          className="rc-toolbar-btn"
-          disabled={!ready || !selectedPageInfo}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => highlightSelectionRef.current()}
-        >
-          {t('highlightText')}
-        </button>
-        <button
-          type="button"
-          className="rc-toolbar-btn"
-          data-active={regionMode || undefined}
-          disabled={!ready}
-          onClick={() => {
-            wellRef.current?.ownerDocument.getSelection()?.removeAllRanges()
-            setRegionMode((v) => !v)
-          }}
-        >
-          {t(regionMode ? 'cancelRegion' : 'highlightRegion')}
-        </button>
-      </>,
-    )
-  }, [pdf, readerZoom, selectedPageInfo, regionMode, pageInput, currentPage, outline.length, outlineOpen, searchOpen, commitPageInput, t, setToolbar])
+    onToolbarState({
+      kind: 'pdf',
+      materialId: material.id,
+      code: material.code,
+      name: material.name,
+      ready,
+      currentPage,
+      totalPages,
+      outline,
+      outlineOpen,
+      searchOpen,
+      searchQuery,
+      searchMatchesCount: searchMatches.length,
+      activeMatchIdx,
+      searchIndexing,
+      regionMode,
+      jumpToPage: (p) => jumpToPageRef.current(p),
+      openOutlineItem: (item) => { void openOutlineItemRef.current(item) },
+      setOutlineOpen,
+      setSearchOpen,
+      setSearchQuery,
+      jumpToMatch: (delta) => jumpToMatchRef.current(searchMatches, activeMatchIdx + delta),
+      setRegionMode: (on) => {
+        wellRef.current?.ownerDocument.getSelection()?.removeAllRanges()
+        setRegionMode(on)
+      },
+      requestCollapse: () => requestCollapseRef.current(),
+    })
+  }, [
+    pdf, material.id, material.code, material.name, currentPage, outline, outlineOpen,
+    searchOpen, searchQuery, searchMatches, activeMatchIdx, searchIndexing, regionMode, onToolbarState,
+  ])
 
-  if (!pdf) return <p className="rc-reader-status" role="status">{t('readerLoading')}</p>
+  if (!pdf || !layout) return <p className="rc-reader-status" role="status">{t('readerLoading')}</p>
   if (pdf === 'error') return <p className="rc-reader-status rc-error-text" role="alert">{t('readerError')}</p>
 
   const activeMatch = searchOpen && searchMatches.length > 0 ? searchMatches[activeMatchIdx] : undefined
   const activeQuery = searchOpen ? searchQuery.trim() : ''
+  const paddedVisibleWorld = viewportSize.width > 0 && viewportSize.height > 0
+    ? visibleWorldRect(viewportSize.width, viewportSize.height, camera, 500)
+    : null
 
   return (
-    <div className="rc-pdf-continuous" ref={wellRef}>
-      {(searchOpen || outlineOpen || regionMode) && (
-        <div className="rc-pdf-sticky-bar" onPointerDown={(e) => e.stopPropagation()}>
-          {regionMode && <p className="rc-inline-notice" role="status">{t('regionInstructions')}</p>}
-          {searchOpen && (
-            <div className="rc-pdf-search-bar">
-              <input
-                type="search"
-                className="rc-pdf-search-input"
-                autoFocus
-                placeholder={t('pdfSearchPlaceholder')}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    if (searchMatches.length > 0) jumpToMatch(searchMatches, activeMatchIdx + (e.shiftKey ? -1 : 1))
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault()
-                    setSearchOpen(false)
-                  }
-                }}
-              />
-              <span className="rc-muted rc-search-status">
-                {searchIndexing
-                  ? '…'
-                  : searchMatches.length > 0
-                    ? `${activeMatchIdx + 1}/${searchMatches.length}`
-                    : activeQuery
-                      ? t('pdfSearchEmpty')
-                      : ''}
-              </span>
-              <button
-                type="button"
-                className="rc-icon-btn"
-                aria-label={t('pdfPrevMatch')}
-                disabled={searchMatches.length === 0}
-                onClick={() => jumpToMatch(searchMatches, activeMatchIdx - 1)}
-              >
-                <IconChevronUpOutlineRegular size={14} />
-              </button>
-              <button
-                type="button"
-                className="rc-icon-btn"
-                aria-label={t('pdfNextMatch')}
-                disabled={searchMatches.length === 0}
-                onClick={() => jumpToMatch(searchMatches, activeMatchIdx + 1)}
-              >
-                <IconChevronDownOutlineRegular size={14} />
-              </button>
-              <button
-                type="button"
-                className="rc-icon-btn"
-                aria-label={t('cancel')}
-                onClick={() => setSearchOpen(false)}
-              >
-                <IconCloseOutlineRegular size={14} />
-              </button>
-            </div>
-          )}
-          {outlineOpen && outline.length > 0 && (
-            <ul className="rc-pdf-outline-panel" aria-label={t('pdfOutline')}>
-              {outline.map((item, idx) => (
-                <li key={`${idx}:${item.title}`} style={{ paddingInlineStart: `${item.depth * 14}px` }}>
-                  <button
-                    type="button"
-                    className="rc-pdf-outline-item"
-                    disabled={!item.dest}
-                    onClick={() => void openOutlineItem(item)}
-                  >
-                    {item.title}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+    <div className="rc-pdf-continuous" ref={wellRef} style={{ height: layout.totalHeight }}>
       {selectedPageInfo?.fab && (
         <button
           type="button"
@@ -1327,10 +1806,18 @@ function PdfViewer({
           {t('highlightText')}
         </button>
       )}
-      {pdf.pageSizes.map((base, index) => {
-        const pageNumber = index + 1
-        const fitScale = Math.max(0.3, (containerWidth - 28) / Math.max(1, base.width))
-        const scale = Math.min(2.5, fitScale * readerZoom, MAX_CANVAS_AXIS / Math.max(1, base.height))
+      {layout.pages.map((slot) => {
+        const pageNumber = slot.page
+        const base = pdf.pageSizes[pageNumber - 1]!
+        const pageWorldBox: Box = {
+          x: readerOrigin.x + slot.x,
+          y: readerOrigin.y + headerHeight + slot.surfaceY,
+          width: slot.width,
+          height: slot.height,
+        }
+        const visible = paddedVisibleWorld
+          ? boxIntersectsRect(pageWorldBox, paddedVisibleWorld)
+          : pageNumber <= 2
         const pageAnnotations = annotations.filter(
           (a) => (a.anchor?.kind === 'pdf-text' || a.anchor?.kind === 'region') && a.anchor.page === pageNumber,
         )
@@ -1342,15 +1829,18 @@ function PdfViewer({
             key={pageNumber}
             pdf={pdf}
             pageNumber={pageNumber}
+            slot={slot}
             baseSize={base}
-            scale={scale}
-            canvasZoom={canvasZoom}
+            visible={visible}
+            renderZoom={renderZoom}
             totalPages={pdf.document.numPages}
             annotations={pageAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
-            focusRequestKey={focusRequest?.key}
+            selecting={selecting}
+            busy={busy}
+            running={running}
             searchQuery={activeQuery}
             activeMatchOccurrence={activeOccOnPage}
             regionMode={regionMode}
@@ -1364,20 +1854,30 @@ function PdfViewer({
                 return { ...prev, pageSizes: nextSizes }
               })
             }}
-            registerPage={(el) => {
-              if (el) pageRefs.current.set(pageNumber, el)
-              else pageRefs.current.delete(pageNumber)
-            }}
             registerLayer={(refs) => {
               if (refs) layerRefs.current.set(pageNumber, refs)
               else layerRefs.current.delete(pageNumber)
             }}
-            onAddRegion={(rect, screenAnchor) => {
+            onAddRegion={(rect) => {
               setRegionMode(false)
-              onCreateAnchor({ kind: 'region', materialId: material.id, page: pageNumber, rect }, screenAnchor)
+              onCreateAnchor({ kind: 'region', materialId: material.id, page: pageNumber, rect })
             }}
             onCancelRegion={() => setRegionMode(false)}
             onFocusAnnotation={onFocusAnnotation}
+            onSelectToggle={onSelectToggle}
+            onHoverAnnotation={onHoverAnnotation}
+            onStartReply={onStartReply}
+            onSummonOne={onSummonOne}
+            onKeepAnnotation={onKeepAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            onPanToMatchHit={(rect) => {
+              panRef.current({
+                x: pageWorldBox.x + rect.x * slot.width,
+                y: pageWorldBox.y + rect.y * slot.height,
+                width: Math.max(20, rect.width * slot.width),
+                height: Math.max(18, rect.height * slot.height),
+              }, false)
+            }}
             t={t}
           />
         )
@@ -1387,61 +1887,58 @@ function PdfViewer({
 }
 
 function PdfPageItem({
-  pdf, pageNumber, baseSize, scale, canvasZoom = 1, totalPages, annotations,
-  focusedAnnotationId, selectedIds, lineageActiveIds, focusRequestKey,
+  pdf, pageNumber, slot, visible, renderZoom, totalPages, annotations,
+  focusedAnnotationId, selectedIds, lineageActiveIds, selecting, busy, running,
   searchQuery, activeMatchOccurrence, regionMode,
-  onPageSize, registerPage, registerLayer, onAddRegion, onCancelRegion, onFocusAnnotation, t,
+  onPageSize, registerLayer, onAddRegion, onCancelRegion,
+  onFocusAnnotation, onSelectToggle, onHoverAnnotation,
+  onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation, onPanToMatchHit, t,
 }: {
   pdf: PdfDocState
   pageNumber: number
+  slot: { readonly page: number; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly surfaceY: number; readonly scale: number }
   baseSize: { width: number; height: number }
-  scale: number
-  canvasZoom?: number
+  visible: boolean
+  renderZoom: number
   totalPages: number
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
-  focusRequestKey?: number
+  selecting: boolean
+  busy: boolean
+  running: boolean
   searchQuery: string
   activeMatchOccurrence: number
   regionMode: boolean
   onPageSize(page: number, size: { width: number; height: number }): void
-  registerPage(el: HTMLDivElement | null): void
   registerLayer(refs: { layer: HTMLElement; surface: HTMLElement } | null): void
-  onAddRegion(rect: Rect, screenAnchor: { readonly x: number; readonly y: number }): void
+  onAddRegion(rect: Rect): void
   onCancelRegion(): void
   onFocusAnnotation(id: string): void
+  onSelectToggle(id: string): void
+  onHoverAnnotation(id: string | null): void
+  onStartReply(annotation: Annotation): void
+  onSummonOne(id: string): void
+  onKeepAnnotation(id: string, revision: number): Promise<void>
+  onDeleteAnnotation(id: string, revision: number): Promise<void>
+  onPanToMatchHit(rect: Rect): void
   t: Translate
 }) {
-  const [visible, setVisible] = useState(pageNumber <= 2)
   const [proxy, setProxy] = useState<PDFPageProxy | null>(null)
   const [viewport, setViewport] = useState<PageViewport | null>(null)
   const [rendered, setRendered] = useState(false)
   const [searchHits, setSearchHits] = useState<readonly (readonly Rect[])[]>([])
-  const hostRef = useRef<HTMLDivElement | null>(null)
+  const [altPreview, setAltPreview] = useState<Rect | null>(null)
+  const altDragRef = useRef<{ readonly id: number; readonly start: Point } | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
-  const activeHitRef = useRef<HTMLSpanElement | null>(null)
   const registerLayerRef = useRef(registerLayer)
   registerLayerRef.current = registerLayer
   const instructionsId = useId()
 
-  const width = Math.max(1, Math.round(baseSize.width * scale))
-  const height = Math.max(1, Math.round(baseSize.height * scale))
-
-  useEffect(() => {
-    const el = hostRef.current
-    if (!el) return
-    const scrollRoot = el.closest('[data-reader-scroll]') as HTMLElement | null
-    const observer = new IntersectionObserver(
-      ([entry]) => setVisible(entry.isIntersecting),
-      { root: scrollRoot, rootMargin: '420px 0px' },
-    )
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
+  const { width, height, scale } = slot
 
   useEffect(() => {
     if (!visible) return
@@ -1479,9 +1976,8 @@ function PdfPageItem({
 
     void (async () => {
       try {
-        const zoomFactor = Math.max(1, Math.min(2.5, Math.round(canvasZoom * 4) / 4))
         const dpr = Math.min(
-          (window.devicePixelRatio || 1) * zoomFactor,
+          (window.devicePixelRatio || 1) * renderZoom,
           MAX_CANVAS_AXIS / viewport.width,
           MAX_CANVAS_AXIS / viewport.height,
           Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height)),
@@ -1525,7 +2021,7 @@ function PdfPageItem({
       bitmap.width = bitmap.height = 0
       registerLayerRef.current(null)
     }
-  }, [visible, proxy, viewport, pdf, canvasZoom])
+  }, [visible, proxy, viewport, pdf, renderZoom])
 
   useLayoutEffect(() => {
     const layer = textLayerRef.current
@@ -1535,12 +2031,14 @@ function PdfPageItem({
       return
     }
     setSearchHits(findTextLayerMatchRects(layer, surface.getBoundingClientRect(), searchQuery))
-  }, [visible, rendered, searchQuery, scale, canvasZoom])
+  }, [visible, rendered, searchQuery, scale, renderZoom])
 
+  const panMatchRef = useRef(onPanToMatchHit)
+  panMatchRef.current = onPanToMatchHit
   useLayoutEffect(() => {
-    if (activeMatchOccurrence >= 0 && activeHitRef.current) {
-      scrollIntoReaderContainer(activeHitRef.current, 'center')
-    }
+    if (activeMatchOccurrence < 0) return
+    const firstRect = searchHits[activeMatchOccurrence]?.[0]
+    if (firstRect) panMatchRef.current(firstRect)
   }, [activeMatchOccurrence, searchHits])
 
   useEffect(() => () => { proxy?.cleanup() }, [proxy])
@@ -1548,13 +2046,43 @@ function PdfPageItem({
   return (
     <div
       className="rc-pdf-page-wrap"
-      ref={(el) => {
-        hostRef.current = el
-        registerPage(el)
-      }}
+      style={{ top: slot.y, left: slot.x, width }}
     >
       <div className="rc-pdf-page-label">{t('pageOf', { page: pageNumber, total: totalPages })}</div>
-      <div className="rc-pdf-surface" ref={surfaceRef} style={{ width, height }}>
+      <div
+        className="rc-pdf-surface"
+        ref={surfaceRef}
+        style={{ width, height }}
+        onPointerDown={(event) => {
+          if (regionMode || !event.altKey || event.button !== 0 || !event.isPrimary) return
+          event.preventDefault()
+          event.stopPropagation()
+          event.currentTarget.setPointerCapture(event.pointerId)
+          const start = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+          altDragRef.current = { id: event.pointerId, start }
+          setAltPreview({ x: start.x, y: start.y, width: 0, height: 0 })
+        }}
+        onPointerMove={(event) => {
+          if (altDragRef.current?.id !== event.pointerId) return
+          const pt = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+          setAltPreview(rectBetween(altDragRef.current.start, pt))
+        }}
+        onPointerUp={(event) => {
+          const drag = altDragRef.current
+          if (drag?.id !== event.pointerId) return
+          altDragRef.current = null
+          setAltPreview(null)
+          const bounds = event.currentTarget.getBoundingClientRect()
+          const rect = rectBetween(drag.start, normalizedPoint(event.clientX, event.clientY, bounds))
+          if (rect.width * bounds.width >= 3 && rect.height * bounds.height >= 3) onAddRegion(rect)
+        }}
+        onPointerCancel={(event) => {
+          if (altDragRef.current?.id === event.pointerId) {
+            altDragRef.current = null
+            setAltPreview(null)
+          }
+        }}
+      >
         {visible && (
           <>
             <canvas className="rc-pdf-bitmap" ref={canvasRef} aria-hidden="true" />
@@ -1569,8 +2097,17 @@ function PdfPageItem({
                 focusedAnnotationId={focusedAnnotationId}
                 selectedIds={selectedIds}
                 lineageActiveIds={lineageActiveIds}
-                focusRequestKey={focusRequestKey}
+                selecting={selecting}
+                busy={busy}
+                running={running}
                 onFocusAnnotation={onFocusAnnotation}
+                onSelectToggle={onSelectToggle}
+                onHoverAnnotation={onHoverAnnotation}
+                onStartReply={onStartReply}
+                onSummonOne={onSummonOne}
+                onKeepAnnotation={onKeepAnnotation}
+                onDeleteAnnotation={onDeleteAnnotation}
+                t={t}
               />
             )}
             {rendered && searchHits.length > 0 && (
@@ -1582,25 +2119,19 @@ function PdfPageItem({
                       key={`${occIndex}:${rectIndex}`}
                       className="rc-search-hit"
                       data-active={isActive || undefined}
-                      ref={isActive && rectIndex === 0 ? activeHitRef : undefined}
                       style={rectangleStyle(rect)}
                     />
                   ))
                 })}
               </div>
             )}
+            {altPreview && <span aria-hidden="true" className="rc-region-preview" style={rectangleStyle(altPreview)} />}
             {regionMode && rendered && (
               <RegionCapture
                 t={t}
                 instructions={instructionsId}
                 cancel={onCancelRegion}
-                onAdd={(rect) => {
-                  const bounds = surfaceRef.current?.getBoundingClientRect()
-                  const screenAnchor = bounds
-                    ? { x: bounds.left + (rect.x + rect.width) * bounds.width, y: bounds.top + (rect.y + rect.height) * bounds.height }
-                    : { x: 240, y: 240 }
-                  onAddRegion(rect, screenAnchor)
-                }}
+                onAdd={onAddRegion}
               />
             )}
           </>
@@ -1611,62 +2142,152 @@ function PdfPageItem({
 }
 
 function ImageViewer({
-  material, url, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-  focusRequest, setToolbar, onCreateAnchor, onFocusAnnotation, t,
+  material, url, readerOrigin, headerHeight, bodyRef, annotations,
+  focusedAnnotationId, selectedIds, lineageActiveIds, focusRequest,
+  selecting, busy, running,
+  onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
+  onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation,
+  onReportBodyGeometry, onPanToWorldRect, onToolbarState, requestCollapse, t,
 }: {
   material: MaterialSummary
   url: string
+  readerOrigin: Point
+  headerHeight: number
+  bodyRef: RefObject<HTMLDivElement | null>
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
   focusRequest: ReaderFocusRequest | null
-  setToolbar(node: ReactNode): void
-  onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
+  selecting: boolean
+  busy: boolean
+  running: boolean
+  onCreateAnchor(anchor: Anchor): void
   onFocusAnnotation(id: string): void
+  onSelectToggle(id: string): void
+  onHoverAnnotation(id: string | null): void
+  onStartReply(annotation: Annotation): void
+  onSummonOne(id: string): void
+  onKeepAnnotation(id: string, revision: number): Promise<void>
+  onDeleteAnnotation(id: string, revision: number): Promise<void>
+  onReportBodyGeometry(geom: ReaderBodyGeometry): void
+  onPanToWorldRect(worldBox: Box, alignTop?: boolean): void
+  onToolbarState(state: ReaderToolbarState | null): void
+  requestCollapse(): void
   t: Translate
 }) {
   const [loaded, setLoaded] = useState(false)
   const [regionMode, setRegionMode] = useState(false)
   const [lightbox, setLightbox] = useState(false)
+  const [altPreview, setAltPreview] = useState<Rect | null>(null)
+  const altDragRef = useRef<{ readonly id: number; readonly start: Point } | null>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
   const instructionsId = useId()
   const lightboxLabels = useMemo(() => ({ dialog: material.name, close: t('closeLightbox') }), [material.name, t])
 
+  const reportGeometryRef = useRef(onReportBodyGeometry)
+  reportGeometryRef.current = onReportBodyGeometry
+
+  const syncGeometry = useCallback(() => {
+    const surface = surfaceRef.current
+    const bodyEl = bodyRef.current
+    if (!surface || !bodyEl) return
+    const box = elementRelativeBox(surface, bodyEl)
+    if (box) reportGeometryRef.current({ kind: 'image', surface: box })
+  }, [bodyRef])
+
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current
+    if (!surface || !loaded) return
+    const observer = new ResizeObserver(syncGeometry)
+    observer.observe(surface)
+    syncGeometry()
+    return () => observer.disconnect()
+  }, [loaded, syncGeometry])
+
+  const panRef = useRef(onPanToWorldRect)
+  panRef.current = onPanToWorldRect
+  const handledFocusKeyRef = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    if (!focusRequest || !loaded || handledFocusKeyRef.current === focusRequest.key) return
+    const anchor = focusRequest.annotation?.anchor
+    if (anchor?.kind !== 'region') return
+    const surface = surfaceRef.current
+    const bodyEl = bodyRef.current
+    if (!surface || !bodyEl) return
+    const rel = elementRelativeBox(surface, bodyEl)
+    if (!rel) return
+    handledFocusKeyRef.current = focusRequest.key
+    panRef.current({
+      x: readerOrigin.x + rel.x + anchor.rect.x * rel.width,
+      y: readerOrigin.y + headerHeight + rel.y + anchor.rect.y * rel.height,
+      width: Math.max(24, anchor.rect.width * rel.width),
+      height: Math.max(24, anchor.rect.height * rel.height),
+    }, false)
+  }, [focusRequest?.key, loaded, bodyRef, readerOrigin.x, readerOrigin.y, headerHeight])
+
+  const requestCollapseRef = useRef(requestCollapse)
+  requestCollapseRef.current = requestCollapse
+
   useEffect(() => {
-    setToolbar(
-      <>
-        <button
-          type="button"
-          className="rc-toolbar-btn"
-          data-active={regionMode || undefined}
-          disabled={!loaded}
-          onClick={() => setRegionMode((v) => !v)}
-        >
-          {t(regionMode ? 'cancelRegion' : 'highlightRegion')}
-        </button>
-        <button
-          type="button"
-          className="rc-toolbar-btn"
-          disabled={!loaded}
-          onClick={() => setLightbox(true)}
-        >
-          <IconFullscreenOutlineRegular size={14} />
-          <span>{t('viewFullImage')}</span>
-        </button>
-      </>,
-    )
-  }, [regionMode, loaded, t, setToolbar])
+    onToolbarState({
+      kind: 'image',
+      materialId: material.id,
+      code: material.code,
+      name: material.name,
+      loaded,
+      regionMode,
+      setRegionMode,
+      openLightbox: () => setLightbox(true),
+      requestCollapse: () => requestCollapseRef.current(),
+    })
+  }, [material.id, material.code, material.name, loaded, regionMode, onToolbarState])
 
   return (
     <div className="rc-image-reader">
-      {regionMode && loaded && <p className="rc-inline-notice" role="status">{t('regionInstructions')}</p>}
-      <div className="rc-image-surface" ref={surfaceRef}>
+      <div
+        className="rc-image-surface"
+        ref={surfaceRef}
+        onPointerDown={(event) => {
+          if (regionMode || !loaded || !event.altKey || event.button !== 0 || !event.isPrimary) return
+          event.preventDefault()
+          event.stopPropagation()
+          event.currentTarget.setPointerCapture(event.pointerId)
+          const start = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+          altDragRef.current = { id: event.pointerId, start }
+          setAltPreview({ x: start.x, y: start.y, width: 0, height: 0 })
+        }}
+        onPointerMove={(event) => {
+          if (altDragRef.current?.id !== event.pointerId) return
+          const pt = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+          setAltPreview(rectBetween(altDragRef.current.start, pt))
+        }}
+        onPointerUp={(event) => {
+          const drag = altDragRef.current
+          if (drag?.id !== event.pointerId) return
+          altDragRef.current = null
+          setAltPreview(null)
+          const bounds = event.currentTarget.getBoundingClientRect()
+          const rect = rectBetween(drag.start, normalizedPoint(event.clientX, event.clientY, bounds))
+          if (rect.width * bounds.width >= 3 && rect.height * bounds.height >= 3) {
+            onCreateAnchor({ kind: 'region', materialId: material.id, page: 1, rect })
+          }
+        }}
+        onPointerCancel={(event) => {
+          if (altDragRef.current?.id === event.pointerId) {
+            altDragRef.current = null
+            setAltPreview(null)
+          }
+        }}
+      >
         <img
           src={url}
           alt={material.name}
           draggable={false}
-          onLoad={() => setLoaded(true)}
+          onLoad={() => {
+            setLoaded(true)
+            syncGeometry()
+          }}
         />
         {loaded && (
           <PageHighlights
@@ -1674,10 +2295,20 @@ function ImageViewer({
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
-            focusRequestKey={focusRequest?.key}
+            selecting={selecting}
+            busy={busy}
+            running={running}
             onFocusAnnotation={onFocusAnnotation}
+            onSelectToggle={onSelectToggle}
+            onHoverAnnotation={onHoverAnnotation}
+            onStartReply={onStartReply}
+            onSummonOne={onSummonOne}
+            onKeepAnnotation={onKeepAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            t={t}
           />
         )}
+        {altPreview && <span aria-hidden="true" className="rc-region-preview" style={rectangleStyle(altPreview)} />}
         {regionMode && loaded && (
           <RegionCapture
             t={t}
@@ -1685,11 +2316,7 @@ function ImageViewer({
             cancel={() => setRegionMode(false)}
             onAdd={(rect) => {
               setRegionMode(false)
-              const bounds = surfaceRef.current?.getBoundingClientRect()
-              const screenAnchor = bounds
-                ? { x: bounds.left + (rect.x + rect.width) * bounds.width, y: bounds.top + (rect.y + rect.height) * bounds.height }
-                : { x: 240, y: 240 }
-              onCreateAnchor({ kind: 'region', materialId: material.id, page: 1, rect }, screenAnchor)
+              onCreateAnchor({ kind: 'region', materialId: material.id, page: 1, rect })
             }}
           />
         )}
@@ -1742,46 +2369,88 @@ function pdfSelection(layer: HTMLElement, selection: Range, bounds: DOMRectReadO
 }
 
 function PageHighlights({
-  annotations, focusedAnnotationId, selectedIds, lineageActiveIds, focusRequestKey, onFocusAnnotation,
+  annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
+  selecting, busy, running,
+  onFocusAnnotation, onSelectToggle, onHoverAnnotation,
+  onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation, t,
 }: {
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
-  focusRequestKey?: number
+  selecting: boolean
+  busy: boolean
+  running: boolean
   onFocusAnnotation(id: string): void
+  onSelectToggle(id: string): void
+  onHoverAnnotation(id: string | null): void
+  onStartReply(annotation: Annotation): void
+  onSummonOne(id: string): void
+  onKeepAnnotation(id: string, revision: number): Promise<void>
+  onDeleteAnnotation(id: string, revision: number): Promise<void>
+  t: Translate
 }) {
-  const targetRef = useRef<HTMLButtonElement>(null)
-  useLayoutEffect(() => {
-    scrollIntoReaderContainer(targetRef.current, 'center')
-  }, [focusedAnnotationId, focusRequestKey])
-
   return (
     <div className="rc-highlights-overlay">
       {annotations.map((annotation) => {
-        const { anchor, id, code, text } = annotation
+        const { anchor, id, code, text, pendingDeletion } = annotation
         if (anchor?.kind !== 'pdf-text' && anchor?.kind !== 'region') return null
         const rects = anchor.kind === 'region' ? [anchor.rect] : anchor.rects
-        const isFocused = id === focusedAnnotationId || selectedIds.has(id)
+        const first = rects[0]
+        const isFocused = id === focusedAnnotationId
+        const isSelected = selectedIds.has(id)
         const isLineage = lineageActiveIds !== null && lineageActiveIds.has(id)
-        return rects.map((rect, index) => (
-          <button
-            key={`${id}:${index}`}
-            type="button"
-            className="rc-highlight-rect"
-            style={rectangleStyle(rect)}
-            data-region={anchor.kind === 'region' || undefined}
-            data-focused={isFocused || undefined}
-            data-lineage={isLineage || undefined}
-            ref={id === focusedAnnotationId && index === 0 ? targetRef : undefined}
-            title={`${code}${text ? `: ${text}` : ''}`}
-            aria-label={`${code}${text ? `: ${text}` : ''}`}
-            onClick={(e) => {
-              e.stopPropagation()
-              onFocusAnnotation(id)
-            }}
-          />
-        ))
+        const inPlace = isInPlaceAnchorAnnotation(annotation)
+        return (
+          <div key={id} className="rc-highlight-group">
+            {rects.map((rect, index) => (
+              <button
+                key={`${id}:${index}`}
+                type="button"
+                className="rc-highlight-rect"
+                style={rectangleStyle(rect)}
+                data-region={anchor.kind === 'region' || undefined}
+                data-focused={isFocused || undefined}
+                data-selected={isSelected || undefined}
+                data-lineage={isLineage || undefined}
+                data-pending-deletion={pendingDeletion || undefined}
+                title={`${code}${text ? `: ${text}` : ''}`}
+                aria-label={`${code}${text ? `: ${text}` : ''}`}
+                onMouseEnter={() => onHoverAnnotation(id)}
+                onMouseLeave={() => onHoverAnnotation(null)}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (selecting || e.shiftKey) onSelectToggle(id)
+                  else onFocusAnnotation(id)
+                }}
+              />
+            ))}
+            {inPlace && first && (
+              <span
+                className="rc-inplace-badge"
+                style={{ left: `${first.x * 100}%`, top: `${first.y * 100}%` }}
+                data-focused={isFocused || undefined}
+                data-selected={isSelected || undefined}
+                data-pending-deletion={pendingDeletion || undefined}
+              >
+                {code}
+              </span>
+            )}
+            {inPlace && isFocused && first && (
+              <InPlaceMicroBar
+                annotation={annotation}
+                style={{ left: `${first.x * 100}%`, top: `${first.y * 100}%` }}
+                busy={busy}
+                running={running}
+                onSummonOne={onSummonOne}
+                onStartReply={onStartReply}
+                onKeep={onKeepAnnotation}
+                onDelete={onDeleteAnnotation}
+                t={t}
+              />
+            )}
+          </div>
+        )
       })}
     </div>
   )

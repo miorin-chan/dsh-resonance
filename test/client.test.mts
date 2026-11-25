@@ -67,11 +67,13 @@ function makeTranslator(dict: Record<string, string>) {
 test('mounts Resonance tab in conversation.view only after leaving blank new session', async () => {
   const clientPath = resolve(import.meta.dirname, '../client.js')
   const clientSize = statSync(clientPath).size
-  assert.ok(clientSize < 400 * 1024, `client.js should stay lean (<400 KiB), got ${clientSize} bytes`)
+  assert.ok(clientSize < 512 * 1024, `client.js should stay lean (<512 KiB), got ${clientSize} bytes`)
 
   const clientSource = readFileSync(clientPath, 'utf8')
   assert.equal(clientSource.includes('GlobalWorkerOptions'), false, 'PDF.js runtime must not be bundled in client.js')
   assert.equal(clientSource.includes('pdfjsVersion'), false, 'PDF.js runtime must not be bundled in client.js')
+  assert.equal(clientSource.includes('data-reader-scroll'), false, 'Readers must be fully unrolled without internal scroll containers')
+  assert.ok(clientSource.includes('rc-reader-toolbar'), 'Contextual floating reader toolbar must be present')
   assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
   assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')

@@ -27,6 +27,7 @@ export interface AnnotationNodeProps {
   readonly selecting: boolean
   readonly lineageState: 'active' | 'dimmed' | 'normal'
   readonly turnBadge: 'new' | 'updated' | null
+  readonly inPlaceCount?: number
   readonly busy: boolean
   readonly running?: boolean
   onSelectToggle(id: string): void
@@ -71,7 +72,7 @@ function annotationPreview(annotation: Annotation, materials: ReadonlyMap<string
 export function AnnotationNode(props: AnnotationNodeProps) {
   const {
     annotation, position, allAnnotations, annotationsById, materialsById,
-    selected, focused, front, selecting, lineageState, turnBadge, busy, running = false,
+    selected, focused, front, selecting, lineageState, turnBadge, inPlaceCount = 0, busy, running = false,
     onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply, onSummonOne,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
   } = props
@@ -254,6 +255,9 @@ export function AnnotationNode(props: AnnotationNodeProps) {
         <div className="rc-article-head">
           <FileTypeIcon path={material.name} size={15} />
           <span className="rc-article-name" title={material.name}>{material.name}</span>
+          {material.presentation === 'collapsed' && inPlaceCount > 0 && (
+            <span className="rc-kind-label">{t('inPlaceMarksCount', { count: inPlaceCount })}</span>
+          )}
           {material.presentation === 'collapsed' ? (
             <Button
               variant="outline"

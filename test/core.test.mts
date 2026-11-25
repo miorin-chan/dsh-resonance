@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { ANNOTATION_CARD_WIDTH, READER_MAX_SIZE, READER_MIN_SIZE } from '../lib/core/contract.js'
+import { ANNOTATION_CARD_WIDTH, isInPlaceAnchorAnnotation, READER_MAX_SIZE, READER_MIN_SIZE } from '../lib/core/contract.js'
 import { buildSummonPrompt } from '../lib/core/context.js'
 import {
   addAnnotation, addMaterial, deleteAnnotation, editAnnotation, emptyRecord,
   moveAnnotation, moveMaterial, presentMaterial, replaceMaterial, resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../lib/core/graph.js'
 import {
-  boxIntersectsRect, boxVisibleInViewport, clampZoom, cubicEdgePath, descendantIdsOf,
-  filterAnnotations, findPageSearchMatches, findTextAnchorMatch, fitBoundsCamera, focusWorldPoint,
-  lineageOf, screenToWorld, zoomAtPoint,
+  anchorWorldRect, boxIntersectsRect, boxVisibleInViewport, clampZoom, computePdfPageLayout,
+  cubicEdgePath, descendantIdsOf, filterAnnotations, findPageSearchMatches, findTextAnchorMatch,
+  fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, lineageOf, screenToWorld, zoomAtPoint,
 } from '../lib/core/geometry.js'
 import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
@@ -104,7 +104,7 @@ test('spatial layout avoids overlaps, cascades replies, respects pinned coordina
   assert.ok(r1.layout.x > h1.layout.x)
 
   // Pin R1 and verify subsequent auto-placed boxes do not overlap any existing boxes
-  moveAnnotation(record, r1.id, 690, 420)
+  moveAnnotation(record, r1.id, m1.layout.x + m1.layout.width + 50, 420)
   assert.equal(r1.layout.pinned, true)
   const r3 = addAnnotation(record, insight('Model reply 3', [h1.id]), 'model')
 
@@ -183,7 +183,7 @@ test('buildSummonPrompt includes selected annotations, direct upstream/downstrea
 })
 
 test('geometry helpers convert coordinates, zoom around cursor, fit bounds, build edges, and trace lineage', () => {
-  assert.equal(clampZoom(0.01), 0.25)
+  assert.equal(clampZoom(0.01), 0.1)
   assert.equal(clampZoom(10), 2.5)
   assert.equal(clampZoom(Number.NaN), 1)
 
@@ -421,4 +421,101 @@ test('replaceMaterial swaps payload in place and preserves container identity, l
     height: 600,
   }))
   assert.deepEqual(m1.image, { mediaType: 'image/webp', width: 800, height: 600 })
+})
+
+test('in-place anchor annotations, unrolled PDF geometry, readable top focus, and region summon coordinates', () => {
+  const record = emptyRecord()
+  const pdf = addMaterial(record, describeFile({ name: 'paper.pdf', bytes: 4096, attachmentId: 'att-pdf' }))
+  const img = addMaterial(record, describeFile({ name: 'chart.png', bytes: 512, attachmentId: 'att-img' }))
+  const md = addMaterial(record, describeFile({ name: 'notes.md', bytes: 128, attachmentId: 'att-md' }))
+
+  const pdfHighlight = addAnnotation(record, {
+    text: '',
+    replyTo: [],
+    anchor: {
+      kind: 'pdf-text',
+      materialId: pdf.id,
+      page: 2,
+      quote: 'Key theorem',
+      rects: [{ x: 0.1, y: 0.2, width: 0.5, height: 0.05 }, { x: 0.1, y: 0.26, width: 0.3, height: 0.05 }],
+    },
+  }, 'user')
+  const regionMark = addAnnotation(record, {
+    text: '   ',
+    replyTo: [],
+    anchor: { kind: 'region', materialId: pdf.id, page: 1, rect: { x: 0.25, y: 0.3, width: 0.5, height: 0.4 } },
+  }, 'user')
+  const textMark = addAnnotation(record, {
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'text', materialId: md.id, start: 10, end: 20, quote: '0123456789' },
+  }, 'user')
+  const commentedHighlight = addAnnotation(record, {
+    text: 'Needs proof check',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: pdf.id, page: 1, quote: 'Lemma 1', rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }] },
+  }, 'user')
+  const standalone = addAnnotation(record, insight('Overall note'), 'user')
+
+  assert.equal(isInPlaceAnchorAnnotation(pdfHighlight), true)
+  assert.equal(isInPlaceAnchorAnnotation(regionMark), true)
+  assert.equal(isInPlaceAnchorAnnotation(textMark), true)
+  assert.equal(isInPlaceAnchorAnnotation(commentedHighlight), false)
+  assert.equal(isInPlaceAnchorAnnotation(standalone), false)
+
+  presentMaterial(record, img.id, 'collapsed', 'Chart')
+  const articleAnn = resolveAnnotation(record, img.articleAnnotationId!)
+  assert.equal(isInPlaceAnchorAnnotation(articleAnn), false)
+
+  // occupiedBoxes and computeTidyLayout skip in-place marks and honor unrolled materialHeights
+  const heights = new Map([[pdf.id, 4200]])
+  const occupied = occupiedBoxes(record, undefined, { materialHeights: heights })
+  assert.equal(occupied.some((b) => b.height === 4200), true)
+  const tidy = computeTidyLayout(record, undefined, heights)
+  assert.equal(tidy.annotations.some((a) => a.id === pdfHighlight.id), false)
+  assert.equal(tidy.annotations.some((a) => a.id === regionMark.id), false)
+  assert.equal(tidy.annotations.some((a) => a.id === commentedHighlight.id), true)
+  assert.equal(tidy.annotations.some((a) => a.id === standalone.id), true)
+
+  // Unrolled PDF page layout & exact world rect mapping
+  const pdfLayout = computePdfPageLayout([{ width: 600, height: 800 }, { width: 600, height: 800 }], 628)
+  assert.equal(pdfLayout.pages.length, 2)
+  assert.equal(pdfLayout.pages[0]!.width, 600)
+  assert.equal(pdfLayout.pages[0]!.height, 800)
+  assert.ok(pdfLayout.pages[1]!.surfaceY > pdfLayout.pages[0]!.surfaceY + 800)
+
+  const pageMap = new Map(pdfLayout.pages.map((p) => [p.page, { x: p.x, y: p.surfaceY, width: p.width, height: p.height }]))
+  const matBox = { x: 100, y: 200, width: 630, height: pdfLayout.totalHeight + 40 }
+  const pdfGeom = { kind: 'pdf' as const, headerHeight: 40, pages: pageMap }
+
+  const hlBox = anchorWorldRect(pdfHighlight.anchor as any, matBox, pdfGeom)
+  const p2 = pageMap.get(2)!
+  assert.equal(Math.round(hlBox.x), Math.round(matBox.x + p2.x + 0.1 * p2.width))
+  assert.equal(Math.round(hlBox.y), Math.round(matBox.y + 40 + p2.y + 0.2 * p2.height))
+  assert.equal(Math.round(hlBox.width), Math.round(0.5 * p2.width))
+  assert.equal(Math.round(hlBox.height), Math.round(0.11 * p2.height))
+
+  const imgGeom = { kind: 'image' as const, headerHeight: 40, surface: { x: 12, y: 12, width: 400, height: 300 } }
+  const imgRegionBox = anchorWorldRect({ kind: 'region', materialId: img.id, page: 1, rect: { x: 0.25, y: 0.5, width: 0.5, height: 0.25 } }, matBox, imgGeom)
+  assert.deepEqual(imgRegionBox, { x: 100 + 12 + 100, y: 200 + 40 + 12 + 150, width: 200, height: 75 })
+
+  const textGeom = {
+    kind: 'text' as const,
+    headerHeight: 40,
+    surface: { x: 0, y: 0, width: 600, height: 500 },
+    textLength: 100,
+    markBoxes: new Map([[textMark.id, { x: 16, y: 88, width: 120, height: 18 }]]),
+  }
+  assert.deepEqual(anchorWorldRect(textMark.anchor as any, matBox, textGeom, textMark.id), { x: 116, y: 328, width: 120, height: 18 })
+  const textFallbackBox = anchorWorldRect(textMark.anchor as any, matBox, { ...textGeom, markBoxes: undefined })
+  assert.equal(textFallbackBox.y, 200 + 40 + 0.1 * 500)
+
+  // focusTopReadableCamera aligns top of tall unrolled papers rather than zooming out to a sliver
+  const tallCam = focusTopReadableCamera({ x: 60, y: 60, width: 680, height: 9000 }, 1280, 800, { top: 108, right: 48, bottom: 160, left: 48 }, 0.95)
+  assert.equal(tallCam.zoom, 0.95)
+  assert.equal(tallCam.y, Math.round(108 + 20 - 60 * 0.95))
+
+  // buildSummonPrompt includes normalized rect coordinates for region highlights
+  const summonPrompt = buildSummonPrompt(record, [regionMark.id])
+  assert.match(summonPrompt, /region highlight on M1 \(paper\.pdf\), p\.1 \[x=25%-75%, y=30%-70%\]/)
 })

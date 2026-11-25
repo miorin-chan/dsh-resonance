@@ -8,9 +8,9 @@ export const MAX_FILES = 12
 export const MAX_TEXT = 20_000
 export const MAX_QUOTE = 2000
 
-export const READER_DEFAULT_SIZE = { width: 580, height: 680 } as const
+export const READER_DEFAULT_SIZE = { width: 680, height: 880 } as const
 export const READER_MIN_SIZE = { width: 340, height: 320 } as const
-export const READER_MAX_SIZE = { width: 1200, height: 1400 } as const
+export const READER_MAX_SIZE = { width: 1600, height: 1400 } as const
 export const ANNOTATION_CARD_WIDTH = 320
 export const ANNOTATION_CARD_MIN_HEIGHT = 148
 
@@ -57,6 +57,38 @@ export interface Annotation extends AnnotationInput {
   readonly updatedAt: number
   readonly turn?: number
   readonly layout: CanvasPoint
+}
+
+/** Highlights and region boxes with no separate note live in-place on the paper instead of floating as cards. */
+export function isInPlaceAnchorAnnotation(annotation: Pick<Annotation, 'anchor' | 'text'>): boolean {
+  return annotation.anchor !== null && annotation.anchor.kind !== 'article' && annotation.text.trim().length === 0
+}
+
+export function sameAnchor(a: Anchor | null, b: Anchor | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.kind !== b.kind || a.materialId !== b.materialId) return false
+  switch (a.kind) {
+    case 'article':
+      return true
+    case 'text':
+      return b.kind === 'text' && a.start === b.start && a.end === b.end && a.quote === b.quote
+    case 'pdf-text':
+      return b.kind === 'pdf-text'
+        && a.page === b.page
+        && a.quote === b.quote
+        && a.rects.length === b.rects.length
+        && a.rects.every((rect, index) => {
+          const other = b.rects[index]!
+          return rect.x === other.x && rect.y === other.y && rect.width === other.width && rect.height === other.height
+        })
+    case 'region':
+      return b.kind === 'region'
+        && a.page === b.page
+        && a.rect.x === b.rect.x
+        && a.rect.y === b.rect.y
+        && a.rect.width === b.rect.width
+        && a.rect.height === b.rect.height
+  }
 }
 
 export type MaterialFormat = 'pdf' | 'markdown' | 'text' | 'image' | 'file'

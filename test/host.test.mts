@@ -486,7 +486,7 @@ test('layout mutations persist pinned coordinates and clamp reader dimensions', 
   const updatedRecord = await fixture.readRecord()
   const updatedMat = updatedRecord.materials[0]
   const updatedAnn = updatedRecord.annotations[0]
-  assert.deepEqual(updatedMat.layout, { x: 420, y: 180, width: 1200, height: 320, pinned: true })
+  assert.deepEqual(updatedMat.layout, { x: 420, y: 180, width: 1600, height: 320, pinned: true })
   assert.deepEqual(updatedAnn.layout, { x: 1100, y: 240, pinned: true })
 
   // Also check invalid mutations & selection boundaries

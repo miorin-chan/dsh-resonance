@@ -5,17 +5,18 @@ import {
   MarkdownText, StateDot, TextShimmer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { LiveActivity, MaterialSummary } from '../../lib/core/contract.js'
-import { cubicEdgePath } from '../../lib/core/geometry.js'
+import { cubicEdgePath, type MaterialAnchorGeometry } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import { formatFocus, formatRunFailure, formatStep, markdownLabels, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 
 export function ModelFocusNode({
-  activity, materialsById, materialBoxes, annotationBoxes, fallbackAnnotationIds = [], t,
+  activity, materialsById, materialBoxes, materialGeometries, annotationBoxes, fallbackAnnotationIds = [], t,
 }: {
   readonly activity: LiveActivity
   readonly materialsById: ReadonlyMap<string, MaterialSummary>
   readonly materialBoxes: ReadonlyMap<string, Box>
+  readonly materialGeometries: ReadonlyMap<string, MaterialAnchorGeometry>
   readonly annotationBoxes: ReadonlyMap<string, Box>
   readonly fallbackAnnotationIds?: readonly string[]
   t: Translate
@@ -27,11 +28,25 @@ export function ModelFocusNode({
   const targets: Box[] = []
   if ('materialId' in focus) {
     const material = materialsById.get(focus.materialId)
-    const box = material?.presentation === 'expanded'
+    let box = material?.presentation === 'expanded'
       ? materialBoxes.get(focus.materialId)
       : material?.articleAnnotationId
         ? annotationBoxes.get(material.articleAnnotationId)
         : undefined
+    if (box && material?.presentation === 'expanded' && 'page' in focus && focus.page !== undefined) {
+      const geom = materialGeometries.get(material.id)
+      if (geom?.kind === 'pdf') {
+        const pageSlot = geom.pages.get(focus.page)
+        if (pageSlot) {
+          box = {
+            x: box.x + pageSlot.x,
+            y: box.y + geom.headerHeight + pageSlot.y,
+            width: pageSlot.width,
+            height: pageSlot.height,
+          }
+        }
+      }
+    }
     if (box) targets.push(box)
   }
   for (const id of focus.annotationIds) {

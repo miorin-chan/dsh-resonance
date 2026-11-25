@@ -1,4 +1,4 @@
-import type { Annotation } from './contract.js'
+import type { Anchor, Annotation } from './contract.js'
 import type { Box } from './layout.js'
 
 export interface Camera {
@@ -31,8 +31,191 @@ function resolveInsets(padding: number | ViewportInsets): Required<ViewportInset
   }
 }
 
-export const ZOOM_MIN = 0.25
+export const ZOOM_MIN = 0.1
 export const ZOOM_MAX = 2.5
+
+export interface PdfPageSlot {
+  readonly page: number
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly surfaceY: number
+  readonly scale: number
+}
+
+export type MaterialAnchorGeometry =
+  | {
+      readonly kind: 'pdf'
+      readonly headerHeight: number
+      readonly pages: ReadonlyMap<number, { readonly x: number; readonly y: number; readonly width: number; readonly height: number }>
+    }
+  | {
+      readonly kind: 'image'
+      readonly headerHeight: number
+      readonly surface: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    }
+  | {
+      readonly kind: 'text'
+      readonly headerHeight: number
+      readonly surface: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+      readonly textLength: number
+      readonly markBoxes?: ReadonlyMap<string, { readonly x: number; readonly y: number; readonly width: number; readonly height: number }>
+    }
+
+const MAX_PDF_AXIS = 8192
+
+export function computePdfPageLayout(
+  pageSizes: readonly { readonly width: number; readonly height: number }[],
+  contentWidth: number,
+  options?: {
+    readonly padX?: number
+    readonly padTop?: number
+    readonly padBottom?: number
+    readonly gap?: number
+    readonly labelHeight?: number
+    readonly labelGap?: number
+  },
+): { readonly pages: readonly PdfPageSlot[]; readonly totalHeight: number } {
+  const padX = options?.padX ?? 14
+  const padTop = options?.padTop ?? 12
+  const padBottom = options?.padBottom ?? 20
+  const gap = options?.gap ?? 14
+  const labelHeight = options?.labelHeight ?? 18
+  const labelGap = options?.labelGap ?? 4
+  const pages: PdfPageSlot[] = []
+  let cursorY = padTop
+
+  for (let i = 0; i < pageSizes.length; i++) {
+    const base = pageSizes[i]!
+    const fitScale = Math.max(0.3, (contentWidth - padX * 2) / Math.max(1, base.width))
+    const scale = Math.min(2.5, fitScale, MAX_PDF_AXIS / Math.max(1, base.height))
+    const width = Math.max(1, Math.round(base.width * scale))
+    const height = Math.max(1, Math.round(base.height * scale))
+    const x = Math.max(padX, Math.round((contentWidth - width) / 2))
+    const surfaceY = cursorY + labelHeight + labelGap
+    pages.push({ page: i + 1, x, y: cursorY, width, height, surfaceY, scale })
+    cursorY = surfaceY + height + gap
+  }
+
+  const totalHeight = pages.length > 0 ? cursorY - gap + padBottom : padTop + padBottom
+  return { pages, totalHeight }
+}
+
+export function anchorWorldRect(
+  anchor: Exclude<Anchor, { kind: 'article' }>,
+  materialBox: Box,
+  geometry?: MaterialAnchorGeometry,
+  annotationId?: string,
+): Box {
+  const fallback: Box = {
+    x: materialBox.x + 24,
+    y: materialBox.y + 80,
+    width: Math.max(40, materialBox.width - 48),
+    height: 24,
+  }
+  if (!geometry) return fallback
+
+  const bodyTop = materialBox.y + geometry.headerHeight
+  if (anchor.kind === 'pdf-text') {
+    if (geometry.kind !== 'pdf') return fallback
+    const pageBox = geometry.pages.get(anchor.page)
+    if (!pageBox || anchor.rects.length === 0) return fallback
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const r of anchor.rects) {
+      minX = Math.min(minX, r.x)
+      minY = Math.min(minY, r.y)
+      maxX = Math.max(maxX, r.x + r.width)
+      maxY = Math.max(maxY, r.y + r.height)
+    }
+    return {
+      x: materialBox.x + pageBox.x + minX * pageBox.width,
+      y: bodyTop + pageBox.y + minY * pageBox.height,
+      width: Math.max(8, (maxX - minX) * pageBox.width),
+      height: Math.max(8, (maxY - minY) * pageBox.height),
+    }
+  }
+
+  if (anchor.kind === 'region') {
+    const surface = geometry.kind === 'pdf'
+      ? geometry.pages.get(anchor.page)
+      : geometry.kind === 'image'
+        ? geometry.surface
+        : undefined
+    if (!surface) return fallback
+    return {
+      x: materialBox.x + surface.x + anchor.rect.x * surface.width,
+      y: bodyTop + surface.y + anchor.rect.y * surface.height,
+      width: Math.max(8, anchor.rect.width * surface.width),
+      height: Math.max(8, anchor.rect.height * surface.height),
+    }
+  }
+
+  if (geometry.kind !== 'text') return fallback
+  const exact = annotationId ? geometry.markBoxes?.get(annotationId) : undefined
+  if (exact) {
+    return {
+      x: materialBox.x + exact.x,
+      y: bodyTop + exact.y,
+      width: Math.max(8, exact.width),
+      height: Math.max(8, exact.height),
+    }
+  }
+  const len = Math.max(1, geometry.textLength)
+  const ratio = Math.min(1, Math.max(0, anchor.start / len))
+  const spanRatio = Math.min(0.25, Math.max(0.02, (anchor.end - anchor.start) / len))
+  return {
+    x: materialBox.x + geometry.surface.x,
+    y: bodyTop + geometry.surface.y + ratio * geometry.surface.height,
+    width: Math.max(40, geometry.surface.width),
+    height: Math.max(20, spanRatio * geometry.surface.height),
+  }
+}
+
+export function visibleWorldRect(
+  viewportWidth: number,
+  viewportHeight: number,
+  camera: Camera,
+  padScreen = 0,
+): Box {
+  const min = screenToWorld(-padScreen, -padScreen, { left: 0, top: 0 }, camera)
+  const max = screenToWorld(viewportWidth + padScreen, viewportHeight + padScreen, { left: 0, top: 0 }, camera)
+  return {
+    x: min.x,
+    y: min.y,
+    width: Math.max(1, max.x - min.x),
+    height: Math.max(1, max.y - min.y),
+  }
+}
+
+export function focusTopReadableCamera(
+  box: Box,
+  viewportWidth: number,
+  viewportHeight: number,
+  insets?: ViewportInsets,
+  preferredZoom = 1,
+): Camera {
+  if (viewportWidth <= 0 || viewportHeight <= 0) return { x: 0, y: 0, zoom: 1 }
+  const left = insets?.left ?? 0
+  const right = insets?.right ?? 0
+  const top = insets?.top ?? 0
+  const bottom = insets?.bottom ?? 0
+  const availW = Math.max(80, viewportWidth - left - right)
+  const availH = Math.max(80, viewportHeight - top - bottom)
+  const zoom = clampZoom(Math.min(preferredZoom, availW / Math.max(1, box.width + 64)))
+  if (box.height * zoom <= availH) {
+    return focusWorldPoint(box.x + box.width / 2, box.y + box.height / 2, viewportWidth, viewportHeight, zoom, insets)
+  }
+  const screenCenterX = left + availW / 2
+  return {
+    x: Math.round(screenCenterX - (box.x + box.width / 2) * zoom),
+    y: Math.round(top + 20 - box.y * zoom),
+    zoom,
+  }
+}
 
 export function clampZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return 1

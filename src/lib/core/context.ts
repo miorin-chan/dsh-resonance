@@ -16,6 +16,10 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 }
 
+function formatPercent(value: number): string {
+  return `${Math.round(value * 100)}%`
+}
+
 function anchorSummary(annotation: Annotation, materialsById: ReadonlyMap<string, StoredMaterial>): string {
   const { anchor } = annotation
   if (!anchor) return 'insight'
@@ -28,8 +32,10 @@ function anchorSummary(annotation: Annotation, materialsById: ReadonlyMap<string
       return `text highlight on ${matLabel}`
     case 'pdf-text':
       return `PDF highlight on ${matLabel}, p.${anchor.page}`
-    case 'region':
-      return `region highlight on ${matLabel}, p.${anchor.page}`
+    case 'region': {
+      const { rect } = anchor
+      return `region highlight on ${matLabel}, p.${anchor.page} [x=${formatPercent(rect.x)}-${formatPercent(rect.x + rect.width)}, y=${formatPercent(rect.y)}-${formatPercent(rect.y + rect.height)}]`
+    }
   }
 }
 

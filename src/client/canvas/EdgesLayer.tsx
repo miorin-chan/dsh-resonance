@@ -1,18 +1,21 @@
-import type { Annotation, MaterialSummary } from '../../lib/core/contract.js'
-import { cubicEdgePath } from '../../lib/core/geometry.js'
+import { isInPlaceAnchorAnnotation, type Annotation, type MaterialSummary } from '../../lib/core/contract.js'
+import { anchorWorldRect, cubicEdgePath, type MaterialAnchorGeometry } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 
 export interface EdgesLayerProps {
   readonly annotations: readonly Annotation[]
   readonly materialsById: ReadonlyMap<string, MaterialSummary>
   readonly materialBoxes: ReadonlyMap<string, Box>
+  readonly materialGeometries: ReadonlyMap<string, MaterialAnchorGeometry>
   readonly annotationBoxes: ReadonlyMap<string, Box>
+  readonly annotationAnchorBoxes: ReadonlyMap<string, Box>
   readonly lineageEdges: ReadonlySet<string> | null
   readonly dimUnrelated?: boolean
 }
 
 export function EdgesLayer({
-  annotations, materialsById, materialBoxes, annotationBoxes, lineageEdges, dimUnrelated = true,
+  annotations, materialsById, materialBoxes, materialGeometries,
+  annotationBoxes, annotationAnchorBoxes, lineageEdges, dimUnrelated = true,
 }: EdgesLayerProps) {
   const paths: {
     readonly key: string
@@ -28,17 +31,24 @@ export function EdgesLayer({
   }
 
   for (const annotation of annotations) {
-    const targetBox = annotationBoxes.get(annotation.id)
+    const inPlace = isInPlaceAnchorAnnotation(annotation)
+    const targetBox = inPlace ? annotationAnchorBoxes.get(annotation.id) : annotationBoxes.get(annotation.id)
     if (!targetBox) continue
 
-    if (annotation.anchor) {
+    if (annotation.anchor && !inPlace) {
       const material = materialsById.get(annotation.anchor.materialId)
       if (material) {
-        const sourceBox = material.presentation === 'expanded'
-          ? materialBoxes.get(material.id)
-          : material.articleAnnotationId && material.articleAnnotationId !== annotation.id
-            ? annotationBoxes.get(material.articleAnnotationId)
-            : undefined
+        let sourceBox: Box | undefined
+        if (material.presentation === 'expanded') {
+          const matBox = materialBoxes.get(material.id)
+          if (matBox) {
+            sourceBox = annotation.anchor.kind === 'article'
+              ? matBox
+              : anchorWorldRect(annotation.anchor, matBox, materialGeometries.get(material.id), annotation.id)
+          }
+        } else if (material.articleAnnotationId && material.articleAnnotationId !== annotation.id) {
+          sourceBox = annotationBoxes.get(material.articleAnnotationId)
+        }
         if (sourceBox) {
           const key = `anchor:${material.id}->${annotation.id}`
           const { d } = cubicEdgePath(sourceBox, targetBox)
@@ -48,8 +58,9 @@ export function EdgesLayer({
     }
 
     for (const parentId of annotation.replyTo) {
-      const parentBox = annotationBoxes.get(parentId)
+      const parentBox = annotationAnchorBoxes.get(parentId)
       if (!parentBox) continue
+      if (parentBox === targetBox) continue
       const key = `reply:${parentId}->${annotation.id}`
       const { d } = cubicEdgePath(parentBox, targetBox)
       paths.push({ key, kind: 'reply', d, state: edgeState(key) })

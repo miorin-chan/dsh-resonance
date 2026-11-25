@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
-  READER_MAX_SIZE, READER_MIN_SIZE,
+  READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor,
   type Anchor, type Annotation, type AnnotationInput, type MaterialPresentation,
 } from './contract.js'
+export { sameAnchor } from './contract.js'
 import { WorkbenchError } from './errors.js'
 import { placeNewAnnotation, placeNewMaterial } from './layout.js'
 import type { SessionRecord, StoredMaterial } from './schema.js'
@@ -26,33 +27,6 @@ function cloneAnchor(anchor: Anchor | null): StoredAnnotation['anchor'] {
       }
     case 'region':
       return { kind: 'region', materialId: anchor.materialId, page: anchor.page, rect: { ...anchor.rect } }
-  }
-}
-
-export function sameAnchor(a: Anchor | null, b: Anchor | null): boolean {
-  if (a === b) return true
-  if (!a || !b || a.kind !== b.kind || a.materialId !== b.materialId) return false
-  switch (a.kind) {
-    case 'article':
-      return true
-    case 'text':
-      return b.kind === 'text' && a.start === b.start && a.end === b.end && a.quote === b.quote
-    case 'pdf-text':
-      return b.kind === 'pdf-text'
-        && a.page === b.page
-        && a.quote === b.quote
-        && a.rects.length === b.rects.length
-        && a.rects.every((rect, index) => {
-          const other = b.rects[index]!
-          return rect.x === other.x && rect.y === other.y && rect.width === other.width && rect.height === other.height
-        })
-    case 'region':
-      return b.kind === 'region'
-        && a.page === b.page
-        && a.rect.x === b.rect.x
-        && a.rect.y === b.rect.y
-        && a.rect.width === b.rect.width
-        && a.rect.height === b.rect.height
   }
 }
 
