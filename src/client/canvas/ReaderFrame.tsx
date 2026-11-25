@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode, RefObject } from 'react'
 import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask, TextLayer } from 'pdfjs-dist'
 import { MAX_QUOTE, type Anchor, type Annotation, type MaterialSummary, type Rect, type WorkbenchApi } from '../../lib/core/contract.js'
+import { findTextAnchorMatch } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import {
   Button, FileTypeIcon, fileSizeText, IconChevronUpOutlineRegular,
@@ -21,6 +22,7 @@ export interface ReaderFrameProps {
   readonly focusRequest: { readonly key: number; readonly annotation: Annotation } | null
   readonly dim: boolean
   readonly front?: boolean
+  readonly canvasZoom?: number
   readonly readMaterial: WorkbenchApi['readMaterial']
   readonly readPdfAsset: WorkbenchApi['readPdfAsset']
   onInteract?(clearFocus: boolean): void
@@ -63,17 +65,56 @@ function selectedRange(root: HTMLElement | null): Range | null {
   return root.contains(range.startContainer) && root.contains(range.endContainer) ? range : null
 }
 
-function useSelection(root: RefObject<HTMLElement | null>, enabled: boolean): boolean {
-  const [selected, setSelected] = useState(false)
+function scrollIntoReaderContainer(target: HTMLElement | null, block: 'center' | 'nearest' = 'center'): void {
+  if (!target) return
+  const host = target.closest('[data-reader-scroll]') as HTMLElement | null
+  if (!host) return
+  const hostRect = host.getBoundingClientRect()
+  const targetRect = target.getBoundingClientRect()
+  if (hostRect.height <= 0) return
+  const scale = hostRect.height / Math.max(1, host.clientHeight)
+  const relTop = (targetRect.top - hostRect.top) / scale
+  const relHeight = targetRect.height / scale
+  if (block === 'nearest' && relTop >= 8 && relTop + relHeight <= host.clientHeight - 8) return
+  const desiredTop = host.scrollTop + relTop - (host.clientHeight - relHeight) / 2
+  host.scrollTop = Math.max(0, Math.min(host.scrollHeight - host.clientHeight, desiredTop))
+}
+
+function selectionFabCoords(range: Range | null, root: HTMLElement | null): { readonly left: number; readonly top: number } | null {
+  if (!range || !root) return null
+  const host = root.closest('[data-reader-scroll]') as HTMLElement | null
+  if (!host) return null
+  const hostRect = host.getBoundingClientRect()
+  const rangeRect = range.getBoundingClientRect()
+  if (hostRect.width <= 0 || hostRect.height <= 0 || (rangeRect.width === 0 && rangeRect.height === 0)) return null
+  const scaleX = hostRect.width / Math.max(1, host.clientWidth)
+  const scaleY = hostRect.height / Math.max(1, host.clientHeight)
+  const relLeft = (rangeRect.left - hostRect.left) / scaleX
+  const relTop = (rangeRect.top - hostRect.top) / scaleY
+  const relBottom = (rangeRect.bottom - hostRect.top) / scaleY
+  const localTop = relTop >= 38 ? host.scrollTop + relTop - 32 : host.scrollTop + relBottom + 6
+  const localLeft = host.scrollLeft + Math.max(8, Math.min(host.clientWidth - 116, relLeft))
+  return { left: Math.round(localLeft), top: Math.round(localTop) }
+}
+
+function useSelection(root: RefObject<HTMLElement | null>, enabled: boolean): { readonly left: number; readonly top: number } | null {
+  const [fab, setFab] = useState<{ readonly left: number; readonly top: number } | null>(null)
   useEffect(() => {
     const doc = root.current?.ownerDocument
-    const update = () => setSelected(enabled && selectedRange(root.current) !== null)
+    const update = () => {
+      if (!enabled) {
+        setFab(null)
+        return
+      }
+      const range = selectedRange(root.current)
+      setFab(range ? (selectionFabCoords(range, root.current) ?? { left: 12, top: 12 }) : null)
+    }
     update()
     if (!enabled || !doc) return
     doc.addEventListener('selectionchange', update)
     return () => doc.removeEventListener('selectionchange', update)
   }, [root, enabled])
-  return enabled && selected
+  return enabled ? fab : null
 }
 
 function boundedEnd(text: string, start: number, end: number, limit: number): number {
@@ -108,7 +149,7 @@ function rectangleStyle({ x, y, width, height }: Rect): CSSProperties {
 export function ReaderFrame(props: ReaderFrameProps) {
   const {
     material, box, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-    focusRequest, dim, front, readMaterial, readPdfAsset, onInteract, onStartMove, onStartResize,
+    focusRequest, dim, front, canvasZoom = 1, readMaterial, readPdfAsset, onInteract, onStartMove, onStartResize,
     onCreateAnchor, onFocusAnnotation, onCollapse, t,
   } = props
   const [content, setContent] = useState<Content | null>(null)
@@ -289,6 +330,7 @@ export function ReaderFrame(props: ReaderFrameProps) {
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
             focusRequest={focusRequest}
+            canvasZoom={canvasZoom}
             readPdfAsset={readPdfAsset}
             setToolbar={setToolbarControls}
             onCreateAnchor={onCreateAnchor}
@@ -304,6 +346,7 @@ export function ReaderFrame(props: ReaderFrameProps) {
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
+            focusRequest={focusRequest}
             setToolbar={setToolbarControls}
             onCreateAnchor={onCreateAnchor}
             onFocusAnnotation={onFocusAnnotation}
@@ -350,7 +393,8 @@ function TextAndMarkdownViewer({
   const sourceRef = useRef<HTMLPreElement>(null)
   const targetRef = useRef<HTMLElement>(null)
   const activeContainer = mode === 'source' ? sourceRef : containerRef
-  const hasSelection = useSelection(activeContainer, true)
+  const selectionFab = useSelection(activeContainer, true)
+  const hasSelection = selectionFab !== null
   const mdLabels = useMemo(() => markdownLabels(t), [t])
 
   const textHighlights = useMemo(
@@ -390,9 +434,9 @@ function TextAndMarkdownViewer({
 
   useLayoutEffect(() => {
     if (mode === 'source' && focusRequest?.annotation.anchor?.kind === 'text') {
-      targetRef.current?.scrollIntoView({ block: 'nearest' })
+      scrollIntoReaderContainer(targetRef.current, 'center')
     }
-  }, [mode, focusRequest])
+  }, [mode, focusRequest?.key])
 
   function captureHighlight() {
     setShowSourceNotice(false)
@@ -420,8 +464,28 @@ function TextAndMarkdownViewer({
     const raw = range.toString()
     const trimmed = raw.trim()
     if (!trimmed) return
-    const first = text.indexOf(trimmed)
-    if (first >= 0) {
+    const prefix = root.ownerDocument.createRange()
+    prefix.selectNodeContents(root)
+    prefix.setEnd(range.startContainer, range.startOffset)
+    const prefixText = prefix.toString()
+    const suffix = root.ownerDocument.createRange()
+    suffix.selectNodeContents(root)
+    suffix.setStart(range.endContainer, range.endOffset)
+    const suffixText = suffix.toString()
+    let occurrenceIndex = 0
+    let searchFrom = 0
+    while ((searchFrom = prefixText.indexOf(trimmed, searchFrom)) >= 0) {
+      occurrenceIndex++
+      searchFrom += trimmed.length
+    }
+    const totalRenderedLen = Math.max(1, prefixText.length + raw.length + suffixText.length)
+    const first = findTextAnchorMatch(text, trimmed, {
+      occurrenceIndex,
+      approxRatio: prefixText.length / totalRenderedLen,
+      contextBefore: prefixText.slice(-64),
+      contextAfter: suffixText.slice(0, 64),
+    })
+    if (first !== null && first >= 0) {
       const end = boundedEnd(text, first, first + trimmed.length, MAX_QUOTE)
       const quote = text.slice(first, end)
       root.ownerDocument.getSelection()?.removeAllRanges()
@@ -465,6 +529,17 @@ function TextAndMarkdownViewer({
   return (
     <div className="rc-text-reader">
       {showSourceNotice && <p className="rc-inline-notice" role="status">{t('highlightNotFoundInSource')}</p>}
+      {selectionFab && (
+        <button
+          type="button"
+          className="rc-selection-fab"
+          style={selectionFab}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => captureHighlightRef.current()}
+        >
+          {t('highlightText')}
+        </button>
+      )}
       {mode === 'rendered' ? (
         <div className="rc-markdown-surface" ref={containerRef}>
           {textHighlights.length > 0 && (
@@ -528,7 +603,7 @@ type PdfDocState = {
 
 function PdfViewer({
   material, bytes, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-  focusRequest, readPdfAsset, setToolbar, onCreateAnchor, onFocusAnnotation, t,
+  focusRequest, canvasZoom = 1, readPdfAsset, setToolbar, onCreateAnchor, onFocusAnnotation, t,
 }: {
   material: MaterialSummary
   bytes: Uint8Array<ArrayBuffer>
@@ -537,6 +612,7 @@ function PdfViewer({
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
   focusRequest: { readonly key: number; readonly annotation: Annotation } | null
+  canvasZoom?: number
   readPdfAsset: WorkbenchApi['readPdfAsset']
   setToolbar(node: ReactNode): void
   onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
@@ -547,7 +623,12 @@ function PdfViewer({
   const [readerZoom, setReaderZoom] = useState(1)
   const [containerWidth, setContainerWidth] = useState(540)
   const [regionMode, setRegionMode] = useState(false)
-  const [selectedPageInfo, setSelectedPageInfo] = useState<{ page: number; layer: HTMLElement; surface: HTMLElement } | null>(null)
+  const [selectedPageInfo, setSelectedPageInfo] = useState<{
+    page: number
+    layer: HTMLElement
+    surface: HTMLElement
+    fab: { readonly left: number; readonly top: number } | null
+  } | null>(null)
   const wellRef = useRef<HTMLDivElement>(null)
   const pageRefs = useRef(new Map<number, HTMLDivElement>())
   const layerRefs = useRef(new Map<number, { layer: HTMLElement; surface: HTMLElement }>())
@@ -630,13 +711,11 @@ function PdfViewer({
         URL.revokeObjectURL(workerUrl)
         workerUrl = undefined
 
-        const pageSizes: { width: number; height: number }[] = []
-        for (let i = 1; i <= document.numPages; i++) {
-          const p = await document.getPage(i)
-          if (lifetime.signal.aborted) return
-          const vp = p.getViewport({ scale: 1 })
-          pageSizes.push({ width: vp.width, height: vp.height })
-        }
+        const firstPage = await document.getPage(1)
+        if (lifetime.signal.aborted) return
+        const firstVp = firstPage.getViewport({ scale: 1 })
+        const firstSize = { width: firstVp.width, height: firstVp.height }
+        const pageSizes = Array.from({ length: document.numPages }, () => ({ ...firstSize }))
         if (!lifetime.signal.aborted) setPdf({ document, pdfjs, pageSizes })
       } catch {
         if (!lifetime.signal.aborted) setPdf('error')
@@ -656,8 +735,9 @@ function PdfViewer({
         return
       }
       for (const [page, refs] of layerRefs.current.entries()) {
-        if (selectedRange(refs.layer)) {
-          setSelectedPageInfo({ page, ...refs })
+        const range = selectedRange(refs.layer)
+        if (range) {
+          setSelectedPageInfo({ page, ...refs, fab: selectionFabCoords(range, refs.layer) })
           return
         }
       }
@@ -672,8 +752,8 @@ function PdfViewer({
     const anchor = focusRequest.annotation.anchor
     if (anchor?.kind !== 'pdf-text' && anchor?.kind !== 'region') return
     const pageEl = pageRefs.current.get(anchor.page)
-    pageEl?.scrollIntoView({ block: 'center' })
-  }, [focusRequest, pdf])
+    scrollIntoReaderContainer(pageEl ?? null, 'center')
+  }, [focusRequest?.key, pdf])
 
   function highlightCurrentSelection() {
     if (!selectedPageInfo) return
@@ -730,6 +810,17 @@ function PdfViewer({
   return (
     <div className="rc-pdf-continuous" ref={wellRef}>
       {regionMode && <p className="rc-inline-notice" role="status">{t('regionInstructions')}</p>}
+      {selectedPageInfo?.fab && (
+        <button
+          type="button"
+          className="rc-selection-fab"
+          style={selectedPageInfo.fab}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => highlightSelectionRef.current()}
+        >
+          {t('highlightText')}
+        </button>
+      )}
       {pdf.pageSizes.map((base, index) => {
         const pageNumber = index + 1
         const fitScale = Math.max(0.3, (containerWidth - 32) / Math.max(1, base.width))
@@ -744,12 +835,24 @@ function PdfViewer({
             pageNumber={pageNumber}
             baseSize={base}
             scale={scale}
+            canvasZoom={canvasZoom}
             totalPages={pdf.document.numPages}
             annotations={pageAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
+            focusRequestKey={focusRequest?.key}
             regionMode={regionMode}
+            onPageSize={(page, size) => {
+              setPdf((prev) => {
+                if (!prev || prev === 'error') return prev
+                const current = prev.pageSizes[page - 1]
+                if (current && current.width === size.width && current.height === size.height) return prev
+                const nextSizes = [...prev.pageSizes]
+                nextSizes[page - 1] = size
+                return { ...prev, pageSizes: nextSizes }
+              })
+            }}
             registerPage={(el) => {
               if (el) pageRefs.current.set(pageNumber, el)
               else pageRefs.current.delete(pageNumber)
@@ -773,20 +876,23 @@ function PdfViewer({
 }
 
 function PdfPageItem({
-  pdf, pageNumber, baseSize, scale, totalPages, annotations,
-  focusedAnnotationId, selectedIds, lineageActiveIds, regionMode,
-  registerPage, registerLayer, onAddRegion, onCancelRegion, onFocusAnnotation, t,
+  pdf, pageNumber, baseSize, scale, canvasZoom = 1, totalPages, annotations,
+  focusedAnnotationId, selectedIds, lineageActiveIds, focusRequestKey, regionMode,
+  onPageSize, registerPage, registerLayer, onAddRegion, onCancelRegion, onFocusAnnotation, t,
 }: {
   pdf: PdfDocState
   pageNumber: number
   baseSize: { width: number; height: number }
   scale: number
+  canvasZoom?: number
   totalPages: number
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
+  focusRequestKey?: number
   regionMode: boolean
+  onPageSize(page: number, size: { width: number; height: number }): void
   registerPage(el: HTMLDivElement | null): void
   registerLayer(refs: { layer: HTMLElement; surface: HTMLElement } | null): void
   onAddRegion(rect: Rect, screenAnchor: { readonly x: number; readonly y: number }): void
@@ -825,10 +931,13 @@ function PdfPageItem({
     if (!visible) return
     let cancelled = false
     void pdf.document.getPage(pageNumber).then((p) => {
-      if (!cancelled) setProxy(p)
+      if (cancelled) return
+      const vp = p.getViewport({ scale: 1 })
+      onPageSize(pageNumber, { width: vp.width, height: vp.height })
+      setProxy(p)
     })
     return () => { cancelled = true }
-  }, [visible, pdf, pageNumber])
+  }, [visible, pdf, pageNumber, onPageSize])
 
   useEffect(() => {
     if (!proxy) {
@@ -854,8 +963,9 @@ function PdfPageItem({
 
     void (async () => {
       try {
+        const zoomFactor = Math.max(1, Math.min(2.5, Math.round(canvasZoom * 4) / 4))
         const dpr = Math.min(
-          window.devicePixelRatio || 1,
+          (window.devicePixelRatio || 1) * zoomFactor,
           MAX_CANVAS_AXIS / viewport.width,
           MAX_CANVAS_AXIS / viewport.height,
           Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height)),
@@ -899,7 +1009,7 @@ function PdfPageItem({
       bitmap.width = bitmap.height = 0
       registerLayerRef.current(null)
     }
-  }, [visible, proxy, viewport, pdf])
+  }, [visible, proxy, viewport, pdf, canvasZoom])
 
   useEffect(() => () => { proxy?.cleanup() }, [proxy])
 
@@ -927,6 +1037,7 @@ function PdfPageItem({
                 focusedAnnotationId={focusedAnnotationId}
                 selectedIds={selectedIds}
                 lineageActiveIds={lineageActiveIds}
+                focusRequestKey={focusRequestKey}
                 onFocusAnnotation={onFocusAnnotation}
               />
             )}
@@ -953,7 +1064,7 @@ function PdfPageItem({
 
 function ImageViewer({
   material, url, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-  setToolbar, onCreateAnchor, onFocusAnnotation, t,
+  focusRequest, setToolbar, onCreateAnchor, onFocusAnnotation, t,
 }: {
   material: MaterialSummary
   url: string
@@ -961,6 +1072,7 @@ function ImageViewer({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
+  focusRequest: { readonly key: number; readonly annotation: Annotation } | null
   setToolbar(node: ReactNode): void
   onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
   onFocusAnnotation(id: string): void
@@ -1014,6 +1126,7 @@ function ImageViewer({
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
+            focusRequestKey={focusRequest?.key}
             onFocusAnnotation={onFocusAnnotation}
           />
         )}
@@ -1081,18 +1194,19 @@ function pdfSelection(layer: HTMLElement, selection: Range, bounds: DOMRectReadO
 }
 
 function PageHighlights({
-  annotations, focusedAnnotationId, selectedIds, lineageActiveIds, onFocusAnnotation,
+  annotations, focusedAnnotationId, selectedIds, lineageActiveIds, focusRequestKey, onFocusAnnotation,
 }: {
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
+  focusRequestKey?: number
   onFocusAnnotation(id: string): void
 }) {
   const targetRef = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
-    targetRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [focusedAnnotationId])
+    scrollIntoReaderContainer(targetRef.current, 'center')
+  }, [focusedAnnotationId, focusRequestKey])
 
   return (
     <div className="rc-highlights-overlay">
@@ -1138,8 +1252,6 @@ function RegionCapture({
   const [firstCorner, setFirstCorner] = useState<Point | null>(null)
   const [cursor, setCursor] = useState<Point>({ x: 0.5, y: 0.5 })
   const [dragPreview, setDragPreview] = useState<Rect | null>(null)
-
-  useLayoutEffect(() => { boardRef.current?.focus({ preventScroll: true }) }, [])
 
   function choose(point: Point) {
     if (!firstCorner) {
@@ -1229,9 +1341,6 @@ function RegionCapture({
         className="rc-region-cursor"
         style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
       />
-      <button type="button" className="rc-region-cancel" onClick={(e) => { e.stopPropagation(); cancel() }} aria-label={t('cancelRegion')}>
-        <IconCloseOutlineRegular size={14} />
-      </button>
     </div>
   )
 }

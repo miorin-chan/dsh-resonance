@@ -8,8 +8,8 @@ import {
   moveAnnotation, moveMaterial, presentMaterial, resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../lib/core/graph.js'
 import {
-  boxIntersectsRect, boxVisibleInViewport, clampZoom, cubicEdgePath, fitBoundsCamera, focusWorldPoint,
-  lineageOf, screenToWorld, zoomAtPoint,
+  boxIntersectsRect, boxVisibleInViewport, clampZoom, cubicEdgePath, descendantIdsOf,
+  findTextAnchorMatch, fitBoundsCamera, focusWorldPoint, lineageOf, screenToWorld, zoomAtPoint,
 } from '../lib/core/geometry.js'
 import { estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
@@ -219,6 +219,29 @@ test('geometry helpers convert coordinates, zoom around cursor, fit bounds, buil
   assert.equal(trace.edges.has(`reply:${a1.id}->${a2.id}`), true)
   assert.equal(trace.edges.has(`reply:${a2.id}->${a3.id}`), true)
   assert.equal(trace.edges.has(`anchor:${m1.id}->${a1.id}`), true)
+
+  const descendants = descendantIdsOf(a1.id, record.annotations)
+  assert.deepEqual([...descendants].sort(), [a2.id, a3.id].sort())
+  assert.equal(descendantIdsOf(a3.id, record.annotations).size, 0)
+
+  // Context-aware matching picks the intended duplicate occurrence in Markdown source
+  const mdSource = [
+    '# Intro',
+    'We study **spatial canvas** for reading.',
+    '## Section 2',
+    'Later, we evaluate **spatial canvas** under zoom.',
+  ].join('\n')
+  const secondIdx = mdSource.lastIndexOf('spatial canvas')
+  assert.equal(
+    findTextAnchorMatch(mdSource, 'spatial canvas', {
+      occurrenceIndex: 1,
+      approxRatio: 0.78,
+      contextBefore: 'Later, we evaluate ',
+      contextAfter: ' under zoom.',
+    }),
+    secondIdx,
+  )
+  assert.equal(findTextAnchorMatch(mdSource, 'missing phrase'), null)
 })
 
 test('scanFileMentions and applyResolvedMentions handle standalone, inline, quoted, and ignored mentions', () => {

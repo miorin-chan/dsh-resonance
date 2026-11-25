@@ -148,9 +148,10 @@ export const canvasStyles = `
 
 .dsh-resonance-canvas .rc-reader-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 8px 10px;
   border-block-end: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-document-preview, var(--dsw-alias-bg-base));
@@ -162,8 +163,8 @@ export const canvasStyles = `
   display: flex;
   align-items: center;
   gap: 6px;
-  min-inline-size: 0;
-  flex: 1 1 auto;
+  min-inline-size: 120px;
+  flex: 1 1 160px;
 }
 
 .dsh-resonance-canvas .rc-reader-title {
@@ -181,6 +182,7 @@ export const canvasStyles = `
 
 .dsh-resonance-canvas .rc-reader-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
@@ -231,7 +233,31 @@ export const canvasStyles = `
 }
 
 .dsh-resonance-canvas .rc-text-reader {
+  position: relative;
   min-block-size: 100%;
+}
+
+.dsh-resonance-canvas .rc-selection-fab {
+  position: absolute;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--dsw-alias-state-business-primary);
+  border-radius: 999px;
+  background: var(--dsw-alias-card-fill);
+  color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  font: inherit;
+  font-size: 0.82em;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dsh-resonance-canvas .rc-selection-fab:hover {
+  background: var(--dsw-alias-state-business-tertiary);
 }
 
 .dsh-resonance-canvas .rc-markdown-surface {
@@ -283,6 +309,7 @@ export const canvasStyles = `
 }
 
 .dsh-resonance-canvas .rc-pdf-continuous {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -412,6 +439,7 @@ export const canvasStyles = `
 }
 
 .dsh-resonance-canvas .rc-region-cursor {
+  display: none;
   position: absolute;
   width: 9px;
   height: 9px;
@@ -419,6 +447,10 @@ export const canvasStyles = `
   border: 2px solid var(--dsw-alias-state-business-primary);
   background: var(--dsw-alias-bg-document-selection);
   pointer-events: none;
+}
+
+.dsh-resonance-canvas .rc-region-capture:focus-visible .rc-region-cursor {
+  display: block;
 }
 
 .dsh-resonance-canvas .rc-region-cancel {

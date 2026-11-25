@@ -6,6 +6,7 @@ import {
   IconTrashOutlineRegular, MarkdownText, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Anchor, Annotation, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
+import { descendantIdsOf } from '../../lib/core/geometry.js'
 import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 
@@ -159,7 +160,8 @@ export function AnnotationNode(props: AnnotationNodeProps) {
     }
   }
 
-  const replyOptions = allAnnotations.filter((item) => item.id !== id)
+  const excludedReplyIds = useMemo(() => descendantIdsOf(id, allAnnotations), [id, allAnnotations])
+  const replyOptions = allAnnotations.filter((item) => item.id !== id && !excludedReplyIds.has(item.id))
   const editErrorText = editError
     ? (editError.kind === 'key' ? t(editError.key) : formatWorkbenchError(editError.error, 'annotationError', t))
     : null
@@ -390,8 +392,8 @@ export function AnnotationNode(props: AnnotationNodeProps) {
       )}
 
       {confirmDelete && !pendingDeletion && (
-        <div className="rc-delete-confirm" role="group" aria-label={t('confirmDelete')} onPointerDown={(e) => e.stopPropagation()}>
-          <span>{t('confirmDelete')}</span>
+        <div className="rc-delete-confirm" role="group" aria-label={t(isArticle ? 'confirmDeleteArticle' : 'confirmDelete')} onPointerDown={(e) => e.stopPropagation()}>
+          <span>{t(isArticle ? 'confirmDeleteArticle' : 'confirmDelete')}</span>
           <div className="rc-popover-actions">
             <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)} disabled={actionBusy}>
               {t('cancel')}

@@ -868,6 +868,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 focusRequest={focusRequest?.annotation.anchor?.materialId === material.id ? focusRequest : null}
                 dim={dimUnrelated}
                 front={frontMaterialId === material.id}
+                canvasZoom={camera.zoom}
                 readMaterial={api.readMaterial}
                 readPdfAsset={api.readPdfAsset}
                 onInteract={(clearFocus) => {

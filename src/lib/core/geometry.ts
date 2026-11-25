@@ -275,3 +275,93 @@ export function lineageOf(
 
   return { nodes, materialIds, edges }
 }
+
+export function descendantIdsOf(rootId: string, annotations: readonly Annotation[]): ReadonlySet<string> {
+  const children = new Map<string, string[]>()
+  for (const item of annotations) {
+    for (const parentId of item.replyTo) {
+      let list = children.get(parentId)
+      if (!list) children.set(parentId, list = [])
+      list.push(item.id)
+    }
+  }
+  const result = new Set<string>()
+  const queue = [...(children.get(rootId) ?? [])]
+  while (queue.length > 0) {
+    const id = queue.shift()!
+    if (id === rootId || result.has(id)) continue
+    result.add(id)
+    for (const child of children.get(id) ?? []) queue.push(child)
+  }
+  return result
+}
+
+function normalizeMatchContext(value: string): string {
+  return value.replace(/[*`_#>\[\]()~]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function sharedAffixScore(a: string, b: string, fromEnd: boolean): number {
+  if (!a || !b) return 0
+  const len = Math.min(a.length, b.length, 48)
+  let matched = 0
+  for (let i = 0; i < len; i++) {
+    const ca = fromEnd ? a[a.length - 1 - i] : a[i]
+    const cb = fromEnd ? b[b.length - 1 - i] : b[i]
+    if (ca !== cb) break
+    matched++
+  }
+  return matched
+}
+
+export function findTextAnchorMatch(
+  source: string,
+  query: string,
+  options?: {
+    readonly occurrenceIndex?: number
+    readonly approxRatio?: number
+    readonly contextBefore?: string
+    readonly contextAfter?: string
+  },
+): number | null {
+  if (!query) return null
+  const matches: number[] = []
+  let cursor = 0
+  while (cursor <= source.length - query.length) {
+    const idx = source.indexOf(query, cursor)
+    if (idx < 0) break
+    matches.push(idx)
+    cursor = idx + 1
+  }
+  if (matches.length === 0) return null
+  if (matches.length === 1) return matches[0]!
+
+  const normBefore = options?.contextBefore ? normalizeMatchContext(options.contextBefore) : ''
+  const normAfter = options?.contextAfter ? normalizeMatchContext(options.contextAfter) : ''
+  const approxPos = options?.approxRatio !== undefined ? options.approxRatio * source.length : undefined
+
+  let bestIdx = matches[0]!
+  let bestScore = -Infinity
+  for (let i = 0; i < matches.length; i++) {
+    const idx = matches[i]!
+    let score = 0
+    if (options?.occurrenceIndex !== undefined && i === options.occurrenceIndex) {
+      score += 12
+    }
+    if (normBefore) {
+      const srcBefore = normalizeMatchContext(source.slice(Math.max(0, idx - 80), idx))
+      score += sharedAffixScore(srcBefore, normBefore, true) * 2
+    }
+    if (normAfter) {
+      const srcAfter = normalizeMatchContext(source.slice(idx + query.length, idx + query.length + 80))
+      score += sharedAffixScore(srcAfter, normAfter, false) * 2
+    }
+    if (approxPos !== undefined) {
+      score -= (Math.abs(idx - approxPos) / Math.max(1, source.length)) * 10
+    }
+    if (score > bestScore) {
+      bestScore = score
+      bestIdx = idx
+    }
+  }
+  return bestIdx
+}
