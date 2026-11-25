@@ -9,8 +9,8 @@ import {
 } from '../lib/core/graph.js'
 import {
   boxIntersectsRect, boxVisibleInViewport, clampZoom, cubicEdgePath, descendantIdsOf,
-  findPageSearchMatches, findTextAnchorMatch, fitBoundsCamera, focusWorldPoint, lineageOf,
-  screenToWorld, zoomAtPoint,
+  filterAnnotations, findPageSearchMatches, findTextAnchorMatch, fitBoundsCamera, focusWorldPoint,
+  lineageOf, screenToWorld, zoomAtPoint,
 } from '../lib/core/geometry.js'
 import { estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
@@ -256,6 +256,22 @@ test('geometry helpers convert coordinates, zoom around cursor, fit bounds, buil
   assert.match(hits[0]!.snippet, /Resonance Canvas/)
   assert.equal(findPageSearchMatches(pages, '   ').length, 0)
   assert.equal(findPageSearchMatches(pages, 'resonance', 2).length, 2)
+
+  // Global annotation filtering by author, pending deletion, turn set, and text/quote/material query
+  const matMap = new Map([[m1.id, m1]])
+  const flagged = addAnnotation(record, {
+    text: 'Check equation derivation',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: m1.id, page: 4, quote: 'softmax(QK^T)', rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }] },
+  }, 'model')
+  flagged.pendingDeletion = true
+  const all = record.annotations
+  assert.equal(filterAnnotations(all, { filter: 'user' }).every((a) => a.author === 'user'), true)
+  assert.equal(filterAnnotations(all, { filter: 'model' }).every((a) => a.author === 'model'), true)
+  assert.deepEqual(filterAnnotations(all, { filter: 'pending-deletion' }).map((a) => a.id), [flagged.id])
+  assert.deepEqual(filterAnnotations(all, { filter: 'turn', turnIds: new Set([a3.id]) }).map((a) => a.id), [a3.id])
+  assert.deepEqual(filterAnnotations(all, { query: 'softmax', materialsById: matMap }).map((a) => a.id), [flagged.id])
+  assert.equal(filterAnnotations(all, { query: 'paper.pdf', materialsById: matMap }).some((a) => a.id === a1.id), true)
 })
 
 test('scanFileMentions and applyResolvedMentions handle standalone, inline, quoted, and ignored mentions', () => {

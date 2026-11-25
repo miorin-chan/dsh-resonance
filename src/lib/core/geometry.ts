@@ -398,3 +398,39 @@ export function findPageSearchMatches(
   }
   return matches
 }
+
+export type AnnotationFilter = 'all' | 'user' | 'model' | 'pending-deletion' | 'turn'
+
+export function filterAnnotations(
+  annotations: readonly Annotation[],
+  options: {
+    readonly query?: string
+    readonly filter?: AnnotationFilter
+    readonly turnIds?: ReadonlySet<string>
+    readonly materialsById?: ReadonlyMap<string, { readonly code: string; readonly name: string }>
+  } = {},
+): readonly Annotation[] {
+  const filter = options.filter ?? 'all'
+  const needle = (options.query ?? '').trim().toLowerCase()
+  return annotations.filter((item) => {
+    if (filter === 'user' && item.author !== 'user') return false
+    if (filter === 'model' && item.author !== 'model') return false
+    if (filter === 'pending-deletion' && !item.pendingDeletion) return false
+    if (filter === 'turn' && !options.turnIds?.has(item.id)) return false
+    if (!needle) return true
+
+    if (item.code.toLowerCase().includes(needle)) return true
+    if (item.text.toLowerCase().includes(needle)) return true
+    const anchor = item.anchor
+    if (anchor) {
+      if ((anchor.kind === 'text' || anchor.kind === 'pdf-text') && anchor.quote.toLowerCase().includes(needle)) {
+        return true
+      }
+      const mat = options.materialsById?.get(anchor.materialId)
+      if (mat && (mat.code.toLowerCase().includes(needle) || mat.name.toLowerCase().includes(needle))) {
+        return true
+      }
+    }
+    return false
+  })
+}

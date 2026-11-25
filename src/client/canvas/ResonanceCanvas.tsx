@@ -13,6 +13,7 @@ import type { Box } from '../../lib/core/layout.js'
 import { formatInputError, formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 import { Button, IconCloseOutlineRegular, IconLayersOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { AnnotationIndex } from './AnnotationIndex.js'
 import { AnnotationNode } from './AnnotationNode.js'
 import { canvasStyles } from './canvas-style.js'
 import { EdgesLayer } from './EdgesLayer.js'
@@ -30,6 +31,26 @@ interface SessionViewState {
   camera: Camera
   didAutoFit: boolean
   dismissedRunId: string | null
+}
+
+const COMPOSER_HINT_KEY = 'dsh-resonance:composer-hint-dismissed'
+let composerHintFallback = false
+
+function readComposerHintDismissed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(COMPOSER_HINT_KEY) === '1'
+  } catch {
+    return composerHintFallback
+  }
+}
+
+function writeComposerHintDismissed(): void {
+  composerHintFallback = true
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(COMPOSER_HINT_KEY, '1')
+  } catch {
+    // Ignore storage quota / privacy mode restrictions
+  }
 }
 
 const sessionViewCache = new Map<string, SessionViewState>()
@@ -172,6 +193,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const focusSeqRef = useRef(1)
   const [dismissedRunId, setDismissedRunId] = useState<string | null>(() => cachedView?.dismissedRunId ?? null)
   const [lastSummonIds, setLastSummonIds] = useState<readonly string[]>([])
+  const [indexOpen, setIndexOpen] = useState(false)
+  const [composerHintDismissed, setComposerHintDismissed] = useState(readComposerHintDismissed)
   const [mutationError, setMutationError] = useState<{ readonly error: unknown; readonly fallback: WorkbenchKey } | null>(null)
   const [summonError, setSummonError] = useState<{ readonly error: unknown } | null>(null)
 
@@ -365,7 +388,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         return
       }
       if (!spaceHeldRef.current) {
-        if (target?.closest('[data-reader-scroll], .rc-activity-body, .rc-reply-picker ul, textarea')) {
+        if (target?.closest('[data-reader-scroll], .rc-activity-body, .rc-reply-picker ul, .rc-index-list, textarea')) {
           return
         }
         const scrollableBody = target?.closest('.rc-node-body') as HTMLElement | null
@@ -393,6 +416,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         setSpaceHeld(true)
       } else if (event.key === 'Escape' && !isEditableTarget(event.target)) {
         setInlineComposer(null)
+        setIndexOpen(false)
         setSelectMode(false)
         setSelectedIds(new Set())
         setFocusedId(null)
@@ -652,7 +676,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
     if (event.button !== 0) return
     const target = event.target as HTMLElement
-    if (target.closest('.rc-reader-frame, .rc-annotation-node, .rc-hud, .rc-selection-dock, .rc-activity-drawer, .rc-inline-composer, .rc-banner')) {
+    if (target.closest('.rc-reader-frame, .rc-annotation-node, .rc-hud, .rc-index-panel, .rc-selection-dock, .rc-activity-drawer, .rc-composer-hint, .rc-inline-composer, .rc-banner')) {
       return
     }
     if (selecting) {
@@ -810,7 +834,13 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
 
   const createdTurnSet = useMemo(() => new Set(activity.turnCreatedIds), [activity.turnCreatedIds])
   const updatedTurnSet = useMemo(() => new Set(activity.turnUpdatedIds), [activity.turnUpdatedIds])
+  const turnAnnotationSet = useMemo(
+    () => new Set([...activity.turnCreatedIds, ...activity.turnUpdatedIds]),
+    [activity.turnCreatedIds, activity.turnUpdatedIds],
+  )
   const isEmpty = ready && materials.length === 0 && annotations.length === 0
+  const activityVisible = activity.run.kind !== 'idle' && (activity.run.kind === 'running' || dismissedRunId !== activity.run.id)
+  const showComposerHint = !isEmpty && ready && !composerHintDismissed && activeSelected.length === 0 && !selecting && !activityVisible
 
   // @deepseek-ai/dsh-client-ui-conversation 0.2.2-rc.5, ConversationRoot.module.css:
   // opts this view into full-bleed viewport sizing with the native composer overlaid at bottom.
@@ -1066,6 +1096,17 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         </div>
 
         <div className="rc-hud rc-hud-top-left" onPointerDown={(e) => e.stopPropagation()}>
+          {annotations.length > 0 && (
+            <button
+              type="button"
+              className="rc-hud-btn"
+              data-active={indexOpen || undefined}
+              aria-expanded={indexOpen}
+              onClick={() => setIndexOpen((v) => !v)}
+            >
+              {t('annotationsIndex', { count: annotations.length })}
+            </button>
+          )}
           {materials.length > 0 && (
             <div className="rc-material-pills">
               {materials.map((m: MaterialSummary) => {
@@ -1152,6 +1193,44 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           </div>
         </div>
 
+        {indexOpen && annotations.length > 0 && (
+          <AnnotationIndex
+            annotations={annotations}
+            materialsById={materialsById}
+            selectedIds={activeSelectedSet}
+            focusedId={focusedId}
+            turnIds={turnAnnotationSet}
+            onToggleSelect={(id) => {
+              setSelectedIds((prev) => {
+                const next = new Set(prev)
+                if (next.has(id)) next.delete(id)
+                else next.add(id)
+                return next
+              })
+            }}
+            onSelectMany={(ids) => {
+              setSelectedIds((prev) => {
+                const next = new Set(prev)
+                for (const id of ids) next.add(id)
+                return next
+              })
+            }}
+            onDeselectMany={(ids) => {
+              setSelectedIds((prev) => {
+                const next = new Set(prev)
+                for (const id of ids) next.delete(id)
+                return next
+              })
+            }}
+            onJump={(id) => {
+              setFrontAnnotationId(id)
+              handleFocusAnnotation(id)
+            }}
+            onClose={() => setIndexOpen(false)}
+            t={t}
+          />
+        )}
+
         {(connection.kind !== 'live' || snapshot?.inputError || mutationError) && (
           <div className="rc-banner-stack">
             {connection.kind !== 'live' && (
@@ -1200,6 +1279,22 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         )}
 
         <div className="rc-bottom-dock">
+          {showComposerHint && (
+            <div className="rc-composer-hint" role="note" onPointerDown={(e) => e.stopPropagation()}>
+              <span>{t('composerHint')}</span>
+              <button
+                type="button"
+                className="rc-icon-btn"
+                aria-label={t('dismiss')}
+                onClick={() => {
+                  writeComposerHintDismissed()
+                  setComposerHintDismissed(true)
+                }}
+              >
+                <IconCloseOutlineRegular size={14} />
+              </button>
+            </div>
+          )}
           <SelectionBar
             selected={activeSelected}
             selecting={selecting}

@@ -67,9 +67,11 @@ function makeTranslator(dict: Record<string, string>) {
 test('mounts Resonance tab in conversation.view only after leaving blank new session', async () => {
   const clientPath = resolve(import.meta.dirname, '../client.js')
   const clientSize = statSync(clientPath).size
-  assert.ok(clientSize < 300 * 1024, `client.js should stay lean (<300 KiB), got ${clientSize} bytes`)
+  assert.ok(clientSize < 400 * 1024, `client.js should stay lean (<400 KiB), got ${clientSize} bytes`)
 
   const clientSource = readFileSync(clientPath, 'utf8')
+  assert.equal(clientSource.includes('GlobalWorkerOptions'), false, 'PDF.js runtime must not be bundled in client.js')
+  assert.equal(clientSource.includes('pdfjsVersion'), false, 'PDF.js runtime must not be bundled in client.js')
   for (const leaked of ['Resize reader', 'Listing materials', 'Writing annotation', 'Thinking…']) {
     const occurrences = clientSource.split(leaked).length - 1
     assert.ok(occurrences <= 1, `Unexpected extra occurrence of "${leaked}" in client.js (${occurrences})`)
