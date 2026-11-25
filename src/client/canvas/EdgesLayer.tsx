@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { isInPlaceAnchorAnnotation, type Annotation, type MaterialSummary } from '../../lib/core/contract.js'
 import { anchorWorldRect, cubicEdgePath, type MaterialAnchorGeometry } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
@@ -13,7 +14,7 @@ export interface EdgesLayerProps {
   readonly dimUnrelated?: boolean
 }
 
-export function EdgesLayer({
+export const EdgesLayer = memo(function EdgesLayer({
   annotations, materialsById, materialBoxes, materialGeometries,
   annotationBoxes, annotationAnchorBoxes, lineageEdges, dimUnrelated = true,
 }: EdgesLayerProps) {
@@ -86,4 +87,4 @@ export function EdgesLayer({
       ))}
     </svg>
   )
-}
+})

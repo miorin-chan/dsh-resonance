@@ -23,6 +23,7 @@ const plugin = moduleEntry.factory((id: string) => {
   if (id === 'zod') return zod
   if (id === 'react') {
     return {
+      memo: <T,>(fn: T): T => fn,
       useLayoutEffect(fn: () => void | (() => void)) {
         const cleanup = fn()
         if (typeof cleanup === 'function' && activeEffectSink) activeEffectSink.push(cleanup)

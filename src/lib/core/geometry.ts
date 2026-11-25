@@ -34,6 +34,19 @@ function resolveInsets(padding: number | ViewportInsets): Required<ViewportInset
 export const ZOOM_MIN = 0.1
 export const ZOOM_MAX = 2.5
 
+export function effectivePdfRenderZoom(cameraZoom: number): number {
+  if (!Number.isFinite(cameraZoom)) return 1
+  if (cameraZoom <= 0.2) return 0.25
+  if (cameraZoom <= 0.35) return 0.35
+  if (cameraZoom <= 0.55) return 0.5
+  if (cameraZoom <= 0.85) return 0.75
+  return Math.min(ZOOM_MAX, Math.max(1, Math.round(cameraZoom * 4) / 4))
+}
+
+export function shouldRenderPdfTextLayer(renderZoom: number, hasSearchQuery: boolean): boolean {
+  return renderZoom >= 0.5 || hasSearchQuery
+}
+
 export interface PdfPageSlot {
   readonly page: number
   readonly x: number

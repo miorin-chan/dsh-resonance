@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
 import {
   Button, FileTypeIcon, IconBranchOutlineRegular, IconCheckOutlineRegular,
@@ -17,7 +17,8 @@ type EditErrorState =
 
 export interface AnnotationNodeProps {
   readonly annotation: Annotation
-  readonly position: { readonly x: number; readonly y: number }
+  readonly x: number
+  readonly y: number
   readonly allAnnotations: readonly Annotation[]
   readonly annotationsById: ReadonlyMap<string, Annotation>
   readonly materialsById: ReadonlyMap<string, MaterialSummary>
@@ -69,9 +70,9 @@ function annotationPreview(annotation: Annotation, materials: ReadonlyMap<string
   return summary.length > 72 ? `${summary.slice(0, 71)}…` : summary
 }
 
-export function AnnotationNode(props: AnnotationNodeProps) {
+export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNodeProps) {
   const {
-    annotation, position, allAnnotations, annotationsById, materialsById,
+    annotation, x, y, allAnnotations, annotationsById, materialsById,
     selected, focused, front, selecting, lineageState, turnBadge, inPlaceCount = 0, busy, running = false,
     onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply, onSummonOne,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
@@ -173,7 +174,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
     <article
       ref={cardRef}
       className="rc-annotation-node"
-      style={{ left: position.x, top: position.y }}
+      style={{ left: x, top: y }}
       tabIndex={0}
       aria-label={`${code} ${annotationPreview(annotation, materialsById, t)}`}
       data-annotation-id={id}
@@ -441,4 +442,4 @@ export function AnnotationNode(props: AnnotationNodeProps) {
       )}
     </article>
   )
-}
+})

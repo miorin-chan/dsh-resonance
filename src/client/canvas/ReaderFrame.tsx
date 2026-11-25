@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent, RefObject } from 'react'
 import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask, TextLayer } from 'pdfjs-dist'
 import {
@@ -7,8 +7,9 @@ import {
 } from '../../lib/core/contract.js'
 import { classifyWorkbenchError } from '../../lib/core/errors.js'
 import {
-  boxIntersectsRect, computePdfPageLayout, findPageSearchMatches, findTextAnchorMatch,
-  screenToWorld, visibleWorldRect, type Camera, type MaterialAnchorGeometry, type PdfSearchMatch,
+  boxIntersectsRect, computePdfPageLayout, effectivePdfRenderZoom, findPageSearchMatches,
+  findTextAnchorMatch, screenToWorld, shouldRenderPdfTextLayer, visibleWorldRect,
+  type Camera, type MaterialAnchorGeometry, type PdfSearchMatch,
 } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import {
@@ -84,6 +85,30 @@ type Content =
 const PDF_RECT_LIMIT = 200
 const MAX_CANVAS_AXIS = 8192
 const MAX_CANVAS_PIXELS = 16 * 1024 * 1024
+const EMPTY_ANNOTATIONS: readonly Annotation[] = []
+
+function createRenderQueue(concurrency = 2) {
+  let active = 0
+  const waiters: (() => void)[] = []
+  return {
+    async acquire(): Promise<() => void> {
+      if (active >= concurrency) {
+        await new Promise<void>((resolve) => waiters.push(resolve))
+      }
+      active++
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        active--
+        const next = waiters.shift()
+        if (next) next()
+      }
+    },
+  }
+}
+
+type PdfRenderQueue = ReturnType<typeof createRenderQueue>
 
 function rasterMime(bytes: Uint8Array): string | null {
   const has = (signature: number[], offset = 0) => signature.every((value, index) => bytes[offset + index] === value)
@@ -1406,7 +1431,7 @@ function PdfViewer({
   t: Translate
 }) {
   const [pdf, setPdf] = useState<PdfDocState | 'error' | null>(null)
-  const [renderZoom, setRenderZoom] = useState(() => Math.max(1, Math.min(2.5, Math.round(camera.zoom * 4) / 4)))
+  const [renderZoom, setRenderZoom] = useState(() => effectivePdfRenderZoom(camera.zoom))
   const [regionMode, setRegionMode] = useState(false)
   const [currentPage, setCurrentPage] = useState(1)
   const [outline, setOutline] = useState<readonly FlatOutlineItem[]>([])
@@ -1428,7 +1453,7 @@ function PdfViewer({
   const BinaryDataFactory = useMemo(() => createPdfDataFactory(readPdfAsset), [readPdfAsset])
 
   useEffect(() => {
-    const quantized = Math.max(1, Math.min(2.5, Math.round(camera.zoom * 4) / 4))
+    const quantized = effectivePdfRenderZoom(camera.zoom)
     const timer = window.setTimeout(() => setRenderZoom(quantized), 140)
     return () => window.clearTimeout(timer)
   }, [camera.zoom])
@@ -1789,9 +1814,61 @@ function PdfViewer({
 
   const activeMatch = searchOpen && searchMatches.length > 0 ? searchMatches[activeMatchIdx] : undefined
   const activeQuery = searchOpen ? searchQuery.trim() : ''
+  const enableTextLayer = shouldRenderPdfTextLayer(renderZoom, activeQuery.length > 0)
+  const padScreen = camera.zoom < 0.5 ? 120 : 420
   const paddedVisibleWorld = viewportSize.width > 0 && viewportSize.height > 0
-    ? visibleWorldRect(viewportSize.width, viewportSize.height, camera, 500)
+    ? visibleWorldRect(viewportSize.width, viewportSize.height, camera, padScreen)
     : null
+
+  const renderQueue = useMemo(() => createRenderQueue(2), [pdf])
+
+  const annotationsByPage = useMemo(() => {
+    const map = new Map<number, Annotation[]>()
+    for (const a of annotations) {
+      if (a.anchor?.kind !== 'pdf-text' && a.anchor?.kind !== 'region') continue
+      let list = map.get(a.anchor.page)
+      if (!list) map.set(a.anchor.page, list = [])
+      list.push(a)
+    }
+    return map
+  }, [annotations])
+
+  const onCreateAnchorRef = useRef(onCreateAnchor)
+  onCreateAnchorRef.current = onCreateAnchor
+
+  const handlePageSize = useCallback((page: number, size: { width: number; height: number }) => {
+    setPdf((prev) => {
+      if (!prev || prev === 'error') return prev
+      const current = prev.pageSizes[page - 1]
+      if (current && current.width === size.width && current.height === size.height) return prev
+      const nextSizes = [...prev.pageSizes]
+      nextSizes[page - 1] = size
+      return { ...prev, pageSizes: nextSizes }
+    })
+  }, [])
+
+  const handleRegisterLayer = useCallback((page: number, refs: { layer: HTMLElement; surface: HTMLElement } | null) => {
+    if (refs) layerRefs.current.set(page, refs)
+    else layerRefs.current.delete(page)
+  }, [])
+
+  const handleAddRegion = useCallback((page: number, rect: Rect) => {
+    setRegionMode(false)
+    onCreateAnchorRef.current({ kind: 'region', materialId: material.id, page, rect })
+  }, [material.id])
+
+  const handleCancelRegion = useCallback(() => setRegionMode(false), [])
+
+  const handlePanToMatchHit = useCallback((page: number, rect: Rect) => {
+    const slot = layout.pages[page - 1]
+    if (!slot) return
+    panRef.current({
+      x: readerOrigin.x + slot.x + rect.x * slot.width,
+      y: readerOrigin.y + headerHeight + slot.surfaceY + rect.y * slot.height,
+      width: Math.max(20, rect.width * slot.width),
+      height: Math.max(18, rect.height * slot.height),
+    }, false)
+  }, [layout, readerOrigin.x, readerOrigin.y, headerHeight])
 
   return (
     <div className="rc-pdf-continuous" ref={wellRef} style={{ height: layout.totalHeight }}>
@@ -1808,7 +1885,6 @@ function PdfViewer({
       )}
       {layout.pages.map((slot) => {
         const pageNumber = slot.page
-        const base = pdf.pageSizes[pageNumber - 1]!
         const pageWorldBox: Box = {
           x: readerOrigin.x + slot.x,
           y: readerOrigin.y + headerHeight + slot.surfaceY,
@@ -1818,9 +1894,7 @@ function PdfViewer({
         const visible = paddedVisibleWorld
           ? boxIntersectsRect(pageWorldBox, paddedVisibleWorld)
           : pageNumber <= 2
-        const pageAnnotations = annotations.filter(
-          (a) => (a.anchor?.kind === 'pdf-text' || a.anchor?.kind === 'region') && a.anchor.page === pageNumber,
-        )
+        const pageAnnotations = annotationsByPage.get(pageNumber) ?? EMPTY_ANNOTATIONS
         const activeOccOnPage = activeMatch?.page === pageNumber
           ? searchMatches.filter((m) => m.page === pageNumber).indexOf(activeMatch)
           : -1
@@ -1828,11 +1902,12 @@ function PdfViewer({
           <PdfPageItem
             key={pageNumber}
             pdf={pdf}
+            renderQueue={renderQueue}
             pageNumber={pageNumber}
             slot={slot}
-            baseSize={base}
             visible={visible}
             renderZoom={renderZoom}
+            enableTextLayer={enableTextLayer}
             totalPages={pdf.document.numPages}
             annotations={pageAnnotations}
             focusedAnnotationId={focusedAnnotationId}
@@ -1844,25 +1919,10 @@ function PdfViewer({
             searchQuery={activeQuery}
             activeMatchOccurrence={activeOccOnPage}
             regionMode={regionMode}
-            onPageSize={(page, size) => {
-              setPdf((prev) => {
-                if (!prev || prev === 'error') return prev
-                const current = prev.pageSizes[page - 1]
-                if (current && current.width === size.width && current.height === size.height) return prev
-                const nextSizes = [...prev.pageSizes]
-                nextSizes[page - 1] = size
-                return { ...prev, pageSizes: nextSizes }
-              })
-            }}
-            registerLayer={(refs) => {
-              if (refs) layerRefs.current.set(pageNumber, refs)
-              else layerRefs.current.delete(pageNumber)
-            }}
-            onAddRegion={(rect) => {
-              setRegionMode(false)
-              onCreateAnchor({ kind: 'region', materialId: material.id, page: pageNumber, rect })
-            }}
-            onCancelRegion={() => setRegionMode(false)}
+            onPageSize={handlePageSize}
+            registerLayer={handleRegisterLayer}
+            onAddRegion={handleAddRegion}
+            onCancelRegion={handleCancelRegion}
             onFocusAnnotation={onFocusAnnotation}
             onSelectToggle={onSelectToggle}
             onHoverAnnotation={onHoverAnnotation}
@@ -1870,14 +1930,7 @@ function PdfViewer({
             onSummonOne={onSummonOne}
             onKeepAnnotation={onKeepAnnotation}
             onDeleteAnnotation={onDeleteAnnotation}
-            onPanToMatchHit={(rect) => {
-              panRef.current({
-                x: pageWorldBox.x + rect.x * slot.width,
-                y: pageWorldBox.y + rect.y * slot.height,
-                width: Math.max(20, rect.width * slot.width),
-                height: Math.max(18, rect.height * slot.height),
-              }, false)
-            }}
+            onPanToMatchHit={handlePanToMatchHit}
             t={t}
           />
         )
@@ -1886,8 +1939,8 @@ function PdfViewer({
   )
 }
 
-function PdfPageItem({
-  pdf, pageNumber, slot, visible, renderZoom, totalPages, annotations,
+const PdfPageItem = memo(function PdfPageItem({
+  pdf, renderQueue, pageNumber, slot, visible, renderZoom, enableTextLayer, totalPages, annotations,
   focusedAnnotationId, selectedIds, lineageActiveIds, selecting, busy, running,
   searchQuery, activeMatchOccurrence, regionMode,
   onPageSize, registerLayer, onAddRegion, onCancelRegion,
@@ -1895,11 +1948,12 @@ function PdfPageItem({
   onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation, onPanToMatchHit, t,
 }: {
   pdf: PdfDocState
+  renderQueue: PdfRenderQueue
   pageNumber: number
   slot: { readonly page: number; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly surfaceY: number; readonly scale: number }
-  baseSize: { width: number; height: number }
   visible: boolean
   renderZoom: number
+  enableTextLayer: boolean
   totalPages: number
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
@@ -1912,8 +1966,8 @@ function PdfPageItem({
   activeMatchOccurrence: number
   regionMode: boolean
   onPageSize(page: number, size: { width: number; height: number }): void
-  registerLayer(refs: { layer: HTMLElement; surface: HTMLElement } | null): void
-  onAddRegion(rect: Rect): void
+  registerLayer(page: number, refs: { layer: HTMLElement; surface: HTMLElement } | null): void
+  onAddRegion(page: number, rect: Rect): void
   onCancelRegion(): void
   onFocusAnnotation(id: string): void
   onSelectToggle(id: string): void
@@ -1922,7 +1976,7 @@ function PdfPageItem({
   onSummonOne(id: string): void
   onKeepAnnotation(id: string, revision: number): Promise<void>
   onDeleteAnnotation(id: string, revision: number): Promise<void>
-  onPanToMatchHit(rect: Rect): void
+  onPanToMatchHit(page: number, rect: Rect): void
   t: Translate
 }) {
   const [proxy, setProxy] = useState<PDFPageProxy | null>(null)
@@ -1934,6 +1988,8 @@ function PdfPageItem({
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
+  const onPageSizeRef = useRef(onPageSize)
+  onPageSizeRef.current = onPageSize
   const registerLayerRef = useRef(registerLayer)
   registerLayerRef.current = registerLayer
   const instructionsId = useId()
@@ -1946,11 +2002,11 @@ function PdfPageItem({
     void pdf.document.getPage(pageNumber).then((p) => {
       if (cancelled) return
       const vp = p.getViewport({ scale: 1 })
-      onPageSize(pageNumber, { width: vp.width, height: vp.height })
+      onPageSizeRef.current(pageNumber, { width: vp.width, height: vp.height })
       setProxy(p)
     })
     return () => { cancelled = true }
-  }, [visible, pdf, pageNumber, onPageSize])
+  }, [visible, pdf, pageNumber])
 
   useEffect(() => {
     if (!proxy) {
@@ -1965,17 +2021,22 @@ function PdfPageItem({
     const layer = textLayerRef.current
     const surface = surfaceRef.current
     if (!visible || !proxy || !viewport || !bitmap || !layer || !surface) {
-      registerLayerRef.current(null)
+      registerLayerRef.current(pageNumber, null)
       return
     }
-    registerLayerRef.current({ layer, surface })
+    if (enableTextLayer) registerLayerRef.current(pageNumber, { layer, surface })
+    else registerLayerRef.current(pageNumber, null)
+
     let disposed = false
     let task: RenderTask | undefined
     let textLayer: TextLayer | undefined
     setRendered(false)
 
     void (async () => {
+      let releaseSlot: (() => void) | undefined
       try {
+        releaseSlot = await renderQueue.acquire()
+        if (disposed) return
         const dpr = Math.min(
           (window.devicePixelRatio || 1) * renderZoom,
           MAX_CANVAS_AXIS / viewport.width,
@@ -1994,21 +2055,27 @@ function PdfPageItem({
         task = undefined
       } catch {
         return
+      } finally {
+        releaseSlot?.()
       }
       if (disposed) return
 
-      try {
-        textLayer = new pdf.pdfjs.TextLayer({
-          textContentSource: proxy.streamTextContent(),
-          container: layer,
-          viewport,
-        })
-        const sideways = viewport.rotation % 180 !== 0
-        layer.style.width = `${sideways ? viewport.height : viewport.width}px`
-        layer.style.height = `${sideways ? viewport.width : viewport.height}px`
-        await textLayer.render()
-      } catch {
-        if (!disposed) layer.replaceChildren()
+      if (enableTextLayer) {
+        try {
+          textLayer = new pdf.pdfjs.TextLayer({
+            textContentSource: proxy.streamTextContent(),
+            container: layer,
+            viewport,
+          })
+          const sideways = viewport.rotation % 180 !== 0
+          layer.style.width = `${sideways ? viewport.height : viewport.width}px`
+          layer.style.height = `${sideways ? viewport.width : viewport.height}px`
+          await textLayer.render()
+        } catch {
+          if (!disposed) layer.replaceChildren()
+        }
+      } else {
+        layer.replaceChildren()
       }
       if (!disposed) setRendered(true)
     })()
@@ -2019,27 +2086,27 @@ function PdfPageItem({
       textLayer?.cancel()
       layer.replaceChildren()
       bitmap.width = bitmap.height = 0
-      registerLayerRef.current(null)
+      registerLayerRef.current(pageNumber, null)
     }
-  }, [visible, proxy, viewport, pdf, renderZoom])
+  }, [visible, proxy, viewport, pdf, renderQueue, pageNumber, renderZoom, enableTextLayer])
 
   useLayoutEffect(() => {
     const layer = textLayerRef.current
     const surface = surfaceRef.current
-    if (!visible || !rendered || !searchQuery || !layer || !surface) {
+    if (!visible || !rendered || !enableTextLayer || !searchQuery || !layer || !surface) {
       setSearchHits([])
       return
     }
     setSearchHits(findTextLayerMatchRects(layer, surface.getBoundingClientRect(), searchQuery))
-  }, [visible, rendered, searchQuery, scale, renderZoom])
+  }, [visible, rendered, enableTextLayer, searchQuery, scale, renderZoom])
 
   const panMatchRef = useRef(onPanToMatchHit)
   panMatchRef.current = onPanToMatchHit
   useLayoutEffect(() => {
     if (activeMatchOccurrence < 0) return
     const firstRect = searchHits[activeMatchOccurrence]?.[0]
-    if (firstRect) panMatchRef.current(firstRect)
-  }, [activeMatchOccurrence, searchHits])
+    if (firstRect) panMatchRef.current(pageNumber, firstRect)
+  }, [activeMatchOccurrence, searchHits, pageNumber])
 
   useEffect(() => () => { proxy?.cleanup() }, [proxy])
 
@@ -2074,7 +2141,7 @@ function PdfPageItem({
           setAltPreview(null)
           const bounds = event.currentTarget.getBoundingClientRect()
           const rect = rectBetween(drag.start, normalizedPoint(event.clientX, event.clientY, bounds))
-          if (rect.width * bounds.width >= 3 && rect.height * bounds.height >= 3) onAddRegion(rect)
+          if (rect.width * bounds.width >= 3 && rect.height * bounds.height >= 3) onAddRegion(pageNumber, rect)
         }}
         onPointerCancel={(event) => {
           if (altDragRef.current?.id === event.pointerId) {
@@ -2131,7 +2198,7 @@ function PdfPageItem({
                 t={t}
                 instructions={instructionsId}
                 cancel={onCancelRegion}
-                onAdd={onAddRegion}
+                onAdd={(rect) => onAddRegion(pageNumber, rect)}
               />
             )}
           </>
@@ -2139,7 +2206,7 @@ function PdfPageItem({
       </div>
     </div>
   )
-}
+})
 
 function ImageViewer({
   material, url, readerOrigin, headerHeight, bodyRef, annotations,

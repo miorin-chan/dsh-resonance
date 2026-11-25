@@ -543,6 +543,7 @@ export const canvasStyles = `
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  contain: layout style;
 }
 
 .dsh-resonance-canvas .rc-pdf-page-label {
@@ -787,6 +788,7 @@ export const canvasStyles = `
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
   z-index: 4;
   cursor: default;
+  contain: layout style;
   transition: opacity 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -1820,5 +1822,15 @@ export const canvasStyles = `
   color: var(--dsw-alias-label-secondary);
   font-size: 0.84em;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+.dsh-resonance-canvas[data-moving='true'] .rc-hud-btn,
+.dsh-resonance-canvas[data-moving='true'] .rc-material-pill,
+.dsh-resonance-canvas[data-moving='true'] .rc-hud-group,
+.dsh-resonance-canvas[data-moving='true'] .rc-reader-toolbar,
+.dsh-resonance-canvas[data-moving='true'] .rc-toolbar-popover,
+.dsh-resonance-canvas[data-moving='true'] .rc-selection-bar,
+.dsh-resonance-canvas[data-moving='true'] .rc-activity-drawer {
+  backdrop-filter: none;
 }
 `

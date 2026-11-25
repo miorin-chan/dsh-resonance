@@ -9,8 +9,9 @@ import {
 } from '../lib/core/graph.js'
 import {
   anchorWorldRect, boxIntersectsRect, boxVisibleInViewport, clampZoom, computePdfPageLayout,
-  cubicEdgePath, descendantIdsOf, filterAnnotations, findPageSearchMatches, findTextAnchorMatch,
-  fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, lineageOf, screenToWorld, zoomAtPoint,
+  cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
+  findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, lineageOf,
+  screenToWorld, shouldRenderPdfTextLayer, zoomAtPoint,
 } from '../lib/core/geometry.js'
 import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
@@ -518,4 +519,18 @@ test('in-place anchor annotations, unrolled PDF geometry, readable top focus, an
   // buildSummonPrompt includes normalized rect coordinates for region highlights
   const summonPrompt = buildSummonPrompt(record, [regionMark.id])
   assert.match(summonPrompt, /region highlight on M1 \(paper\.pdf\), p\.1 \[x=25%-75%, y=30%-70%\]/)
+
+  // Adaptive PDF render zoom and TextLayer skipping at bird's-eye zoom
+  assert.equal(effectivePdfRenderZoom(0.15), 0.25)
+  assert.equal(effectivePdfRenderZoom(0.3), 0.35)
+  assert.equal(effectivePdfRenderZoom(0.5), 0.5)
+  assert.equal(effectivePdfRenderZoom(0.75), 0.75)
+  assert.equal(effectivePdfRenderZoom(1.0), 1)
+  assert.equal(effectivePdfRenderZoom(1.5), 1.5)
+  assert.equal(effectivePdfRenderZoom(3.0), 2.5)
+  assert.equal(effectivePdfRenderZoom(Number.NaN), 1)
+  assert.equal(shouldRenderPdfTextLayer(0.25, false), false)
+  assert.equal(shouldRenderPdfTextLayer(0.35, false), false)
+  assert.equal(shouldRenderPdfTextLayer(0.35, true), true)
+  assert.equal(shouldRenderPdfTextLayer(0.5, false), true)
 })
