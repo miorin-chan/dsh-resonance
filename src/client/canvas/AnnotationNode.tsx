@@ -22,6 +22,7 @@ export interface AnnotationNodeProps {
   readonly materialsById: ReadonlyMap<string, MaterialSummary>
   readonly selected: boolean
   readonly focused: boolean
+  readonly front?: boolean
   readonly selecting: boolean
   readonly lineageState: 'active' | 'dimmed' | 'normal'
   readonly turnBadge: 'new' | 'updated' | null
@@ -67,7 +68,7 @@ function annotationPreview(annotation: Annotation, materials: ReadonlyMap<string
 export function AnnotationNode(props: AnnotationNodeProps) {
   const {
     annotation, position, allAnnotations, annotationsById, materialsById,
-    selected, focused, selecting, lineageState, turnBadge, busy,
+    selected, focused, front, selecting, lineageState, turnBadge, busy,
     onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
   } = props
@@ -175,6 +176,8 @@ export function AnnotationNode(props: AnnotationNodeProps) {
       data-author={author}
       data-selected={selected || undefined}
       data-focused={focused || undefined}
+      data-front={front || undefined}
+      data-editing={editing || undefined}
       data-lineage={lineageState}
       data-turn-badge={turnBadge ?? undefined}
       data-pending-deletion={pendingDeletion || undefined}

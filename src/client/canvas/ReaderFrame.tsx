@@ -20,8 +20,10 @@ export interface ReaderFrameProps {
   readonly lineageActiveIds: ReadonlySet<string> | null
   readonly focusRequest: { readonly key: number; readonly annotation: Annotation } | null
   readonly dim: boolean
+  readonly front?: boolean
   readonly readMaterial: WorkbenchApi['readMaterial']
   readonly readPdfAsset: WorkbenchApi['readPdfAsset']
+  onInteract?(clearFocus: boolean): void
   onStartMove(event: PointerEvent<HTMLElement>): void
   onStartResize(event: PointerEvent<HTMLElement>): void
   onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
@@ -106,7 +108,7 @@ function rectangleStyle({ x, y, width, height }: Rect): CSSProperties {
 export function ReaderFrame(props: ReaderFrameProps) {
   const {
     material, box, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-    focusRequest, dim, readMaterial, readPdfAsset, onStartMove, onStartResize,
+    focusRequest, dim, front, readMaterial, readPdfAsset, onInteract, onStartMove, onStartResize,
     onCreateAnchor, onFocusAnnotation, onCollapse, t,
   } = props
   const [content, setContent] = useState<Content | null>(null)
@@ -176,9 +178,14 @@ export function ReaderFrame(props: ReaderFrameProps) {
       data-material-id={material.id}
       data-material-code={material.code}
       data-dim={dim && !readerHighlighted ? 'true' : undefined}
+      data-front={front || undefined}
       data-lineage-active={readerHighlighted ? 'true' : undefined}
       style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
       aria-label={material.name}
+      onPointerDown={(event) => {
+        const clickingHighlight = Boolean((event.target as HTMLElement).closest('.rc-highlight-rect, .rc-anchor-chip, .rc-text-mark'))
+        onInteract?.(!clickingHighlight)
+      }}
     >
       <header
         className="rc-reader-header"

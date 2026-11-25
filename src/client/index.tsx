@@ -117,7 +117,7 @@ export function apply(ctx: Context): void {
     const allowed = useRemoteAccess(watchAction)
     const api = useMemo(() => apiFor(ctx, sessionId, lifetime.signal), [sessionId])
     if (!available || !allowed || preset !== PRESET) return null
-    return <ResonanceCanvas key={sessionId} api={api} t={t} />
+    return <ResonanceCanvas key={sessionId} sessionId={sessionId} api={api} t={t} />
   }
 
   function ResonanceViewGate({ useSession, useProjection, useRemoteAccess }:

@@ -8,7 +8,7 @@ import {
   moveAnnotation, moveMaterial, presentMaterial, resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../lib/core/graph.js'
 import {
-  boxIntersectsRect, clampZoom, cubicEdgePath, fitBoundsCamera, focusWorldPoint,
+  boxIntersectsRect, boxVisibleInViewport, clampZoom, cubicEdgePath, fitBoundsCamera, focusWorldPoint,
   lineageOf, screenToWorld, zoomAtPoint,
 } from '../lib/core/geometry.js'
 import { estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
@@ -176,6 +176,16 @@ test('geometry helpers convert coordinates, zoom around cursor, fit bounds, buil
   assert.deepEqual(fitBoundsCamera([], 1200, 800), { x: 0, y: 0, zoom: 1 })
   const focused = focusWorldPoint(300, 200, 1000, 600, 1)
   assert.deepEqual(focused, { x: 200, y: 100, zoom: 1 })
+
+  // Asymmetric insets shift the fitted and focused camera center upward above the bottom composer
+  const insets = { top: 60, right: 40, bottom: 260, left: 40 }
+  const fitWithInsets = fitBoundsCamera([{ x: 0, y: 0, width: 400, height: 200 }], 1000, 800, insets)
+  assert.ok(fitWithInsets.y < fit.y + 100)
+  const focusedWithInsets = focusWorldPoint(200, 100, 1000, 800, 1, insets)
+  // Unobstructed center: x = 40 + 920/2 = 500, y = 60 + 480/2 = 300
+  assert.deepEqual(focusedWithInsets, { x: 300, y: 200, zoom: 1 })
+  assert.equal(boxVisibleInViewport({ x: 150, y: 50, width: 100, height: 100 }, 1000, 800, focusedWithInsets, insets), true)
+  assert.equal(boxVisibleInViewport({ x: 150, y: 460, width: 100, height: 100 }, 1000, 800, focusedWithInsets, insets), false)
 
   const hEdge = cubicEdgePath({ x: 0, y: 0, width: 100, height: 80 }, { x: 240, y: 0, width: 100, height: 80 })
   assert.deepEqual(hEdge.from, { x: 100, y: 40 })

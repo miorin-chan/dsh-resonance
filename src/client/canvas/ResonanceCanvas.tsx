@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent } from 'react'
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
   ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, READER_MAX_SIZE, READER_MIN_SIZE,
   type Anchor, type Annotation, type AnnotationInput, type LiveActivity,
   type MaterialSummary, type Mutation, type WorkbenchApi, type WorkbenchSnapshot,
 } from '../../lib/core/contract.js'
 import {
-  boxIntersectsRect, clampZoom, fitBoundsCamera, focusWorldPoint,
-  lineageOf, screenToWorld, zoomAtPoint, type Camera,
+  boxIntersectsRect, boxVisibleInViewport, clampZoom, fitBoundsCamera, focusWorldPoint,
+  lineageOf, screenToWorld, zoomAtPoint, type Camera, type ViewportInsets,
 } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import { formatInputError, formatWorkbenchError, type Translate } from '../format.js'
@@ -21,8 +21,27 @@ import { ActivityDrawer, ModelFocusNode } from './ResonanceOverlay.js'
 import { SelectionBar } from './SelectionBar.js'
 
 export interface ResonanceCanvasProps {
+  readonly sessionId?: string
   readonly api: WorkbenchApi
   t: Translate
+}
+
+interface SessionViewState {
+  camera: Camera
+  didAutoFit: boolean
+  dismissedRunId: string | null
+}
+
+const sessionViewCache = new Map<string, SessionViewState>()
+
+function saveSessionView(sessionId: string | undefined, state: SessionViewState): void {
+  if (!sessionId) return
+  sessionViewCache.delete(sessionId)
+  sessionViewCache.set(sessionId, state)
+  if (sessionViewCache.size > 32) {
+    const oldest = sessionViewCache.keys().next().value
+    if (oldest !== undefined) sessionViewCache.delete(oldest)
+  }
 }
 
 type Connection =
@@ -98,7 +117,8 @@ function useWorkbenchWatch(api: WorkbenchApi) {
   return { connection, retry: () => setAttempt((n) => n + 1) }
 }
 
-export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
+export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
+  const cachedView = sessionId ? sessionViewCache.get(sessionId) : undefined
   const { connection, retry } = useWorkbenchWatch(api)
   const snapshot = connection.snapshot
   const ready = connection.kind === 'live'
@@ -109,7 +129,8 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   const materialsById = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials])
   const annotationsById = useMemo(() => new Map(annotations.map((a) => [a.id, a])), [annotations])
 
-  const [camera, setCamera] = useState<Camera>({ x: 0, y: 0, zoom: 1 })
+  const sectionRef = useRef<HTMLElement>(null)
+  const [camera, setCamera] = useState<Camera>(() => cachedView?.camera ?? { x: 0, y: 0, zoom: 1 })
   const cameraRef = useRef(camera)
   cameraRef.current = camera
 
@@ -117,7 +138,9 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 })
   const viewportSizeRef = useRef(viewportSize)
   viewportSizeRef.current = viewportSize
-  const didAutoFitRef = useRef(false)
+  const didAutoFitRef = useRef(cachedView?.didAutoFit ?? false)
+  const seenMaterialIdsRef = useRef<Set<string> | null>(null)
+  const seenAnnotationIdsRef = useRef<Set<string> | null>(null)
 
   const [spaceHeld, setSpaceHeld] = useState(false)
   const spaceHeldRef = useRef(false)
@@ -129,6 +152,8 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const [frontMaterialId, setFrontMaterialId] = useState<string | null>(null)
+  const [frontAnnotationId, setFrontAnnotationId] = useState<string | null>(null)
   const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string, number>>(() => new Map())
 
   const [dragOverrides, setDragOverrides] = useState<ReadonlyMap<string, { readonly x: number; readonly y: number; readonly settled?: boolean }>>(() => new Map())
@@ -145,7 +170,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
 
   const [focusRequest, setFocusRequest] = useState<{ readonly key: number; readonly annotation: Annotation } | null>(null)
   const focusSeqRef = useRef(1)
-  const [dismissedRunId, setDismissedRunId] = useState<string | null>(null)
+  const [dismissedRunId, setDismissedRunId] = useState<string | null>(() => cachedView?.dismissedRunId ?? null)
   const [mutationError, setMutationError] = useState<{ readonly error: unknown; readonly fallback: WorkbenchKey } | null>(null)
   const [summonError, setSummonError] = useState<{ readonly error: unknown } | null>(null)
 
@@ -197,11 +222,20 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   const resizeOverridesRef = useRef(resizeOverrides)
   resizeOverridesRef.current = resizeOverrides
 
-  const lineageTargetId = hoveredId ?? (focusedId && annotationsById.has(focusedId) ? focusedId : null)
-  const lineage = useMemo(
-    () => (lineageTargetId ? lineageOf(lineageTargetId, annotations) : null),
-    [lineageTargetId, annotations],
+  const focusLineage = useMemo(
+    () => (focusedId && annotationsById.has(focusedId) ? lineageOf(focusedId, annotations) : null),
+    [focusedId, annotationsById, annotations],
   )
+  const hoverLineage = useMemo(
+    () => (!focusLineage && hoveredId && annotationsById.has(hoveredId) ? lineageOf(hoveredId, annotations) : null),
+    [focusLineage, hoveredId, annotationsById, annotations],
+  )
+  const lineage = focusLineage ?? hoverLineage
+  const dimUnrelated = focusLineage !== null
+
+  useEffect(() => {
+    saveSessionView(sessionId, { camera, didAutoFit: didAutoFitRef.current, dismissedRunId })
+  }, [sessionId, camera, dismissedRunId])
 
   const runMutation = useCallback(async (op: Mutation, fallbackKey: WorkbenchKey = 'annotationError') => {
     setMutationError(null)
@@ -224,23 +258,48 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
     })
   }, [])
 
+  const getViewportInsets = useCallback((): ViewportInsets => {
+    const el = sectionRef.current
+    const composerH = el ? parseFloat(getComputedStyle(el).getPropertyValue('--dsh-composer-height')) || 0 : 0
+    return { top: 68, right: 48, bottom: Math.round(composerH + 68), left: 48 }
+  }, [])
+
   const panToBox = useCallback((box: Box) => {
     const { width, height } = viewportSizeRef.current
     if (width <= 0 || height <= 0) return
+    const insets = getViewportInsets()
     setCamera((prev) => focusWorldPoint(
       box.x + box.width / 2,
       box.y + box.height / 2,
       width,
       height,
       Math.max(0.75, prev.zoom),
+      insets,
     ))
-  }, [])
+  }, [getViewportInsets])
+
+  const ensureBoxVisible = useCallback((box: Box, minZoom = 0.75) => {
+    const { width, height } = viewportSizeRef.current
+    if (width <= 0 || height <= 0) return
+    const insets = getViewportInsets()
+    const current = cameraRef.current
+    if (current.zoom < minZoom || !boxVisibleInViewport(box, width, height, current, insets)) {
+      setCamera(focusWorldPoint(
+        box.x + box.width / 2,
+        box.y + box.height / 2,
+        width,
+        height,
+        Math.max(minZoom, current.zoom),
+        insets,
+      ))
+    }
+  }, [getViewportInsets])
 
   const fitCanvas = useCallback(() => {
     const { width, height } = viewportSizeRef.current
     const boxes = [...materialBoxes.values(), ...annotationBoxes.values()]
-    setCamera(fitBoundsCamera(boxes, width, height))
-  }, [materialBoxes, annotationBoxes])
+    setCamera(fitBoundsCamera(boxes, width, height, getViewportInsets()))
+  }, [materialBoxes, annotationBoxes, getViewportInsets])
 
   useEffect(() => {
     const el = viewportRef.current
@@ -257,12 +316,38 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   }, [])
 
   useEffect(() => {
-    if (didAutoFitRef.current || !snapshot || viewportSize.width <= 0 || viewportSize.height <= 0) return
+    if (!snapshot) return
+    const prevMats = seenMaterialIdsRef.current
+    const prevAnns = seenAnnotationIdsRef.current
+    if (!prevMats || !prevAnns) {
+      seenMaterialIdsRef.current = new Set(materials.map((m) => m.id))
+      seenAnnotationIdsRef.current = new Set(annotations.map((a) => a.id))
+    } else {
+      const addedMaterial = materials.find((m) => !prevMats.has(m.id))
+      const addedUserAnnotation = [...annotations].reverse().find((a) => !prevAnns.has(a.id) && a.author === 'user')
+      for (const m of materials) prevMats.add(m.id)
+      for (const a of annotations) prevAnns.add(a.id)
+
+      if (didAutoFitRef.current && viewportSize.width > 0 && viewportSize.height > 0) {
+        const targetBox = addedMaterial
+          ? materialBoxes.get(addedMaterial.id)
+          : addedUserAnnotation
+            ? annotationBoxes.get(addedUserAnnotation.id)
+            : undefined
+        if (targetBox && !boxVisibleInViewport(targetBox, viewportSize.width, viewportSize.height, cameraRef.current, getViewportInsets())) {
+          panToBox(targetBox)
+        }
+      }
+    }
+
+    if (didAutoFitRef.current || viewportSize.width <= 0 || viewportSize.height <= 0) return
     if (materials.length === 0 && annotations.length === 0) return
     didAutoFitRef.current = true
     const boxes = [...materialBoxes.values(), ...annotationBoxes.values()]
-    setCamera(fitBoundsCamera(boxes, viewportSize.width, viewportSize.height))
-  }, [snapshot, materials.length, annotations.length, viewportSize.width, viewportSize.height, materialBoxes, annotationBoxes])
+    const nextCam = fitBoundsCamera(boxes, viewportSize.width, viewportSize.height, getViewportInsets())
+    setCamera(nextCam)
+    saveSessionView(sessionId, { camera: nextCam, didAutoFit: true, dismissedRunId })
+  }, [snapshot, materials, annotations, viewportSize.width, viewportSize.height, materialBoxes, annotationBoxes, getViewportInsets, panToBox, sessionId, dismissedRunId])
 
   useEffect(() => {
     const el = viewportRef.current
@@ -278,8 +363,14 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
         setCamera((prev) => zoomAtPoint(prev, factor, event.clientX, event.clientY, rect))
         return
       }
-      if (!spaceHeldRef.current && target?.closest('[data-reader-scroll], .rc-activity-body, .rc-reply-picker ul, textarea')) {
-        return
+      if (!spaceHeldRef.current) {
+        if (target?.closest('[data-reader-scroll], .rc-activity-body, .rc-reply-picker ul, textarea')) {
+          return
+        }
+        const scrollableBody = target?.closest('.rc-node-body') as HTMLElement | null
+        if (scrollableBody && scrollableBody.scrollHeight > scrollableBody.clientHeight + 1) {
+          return
+        }
       }
       event.preventDefault()
       setCamera((prev) => ({
@@ -615,21 +706,23 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
     const matBox = materialBoxes.get(anchor.materialId)
     const rect = viewportRef.current?.getBoundingClientRect()
     const worldY = rect ? screenToWorld(screenAnchor.x, screenAnchor.y, rect, camera).y - 40 : (matBox?.y ?? 60)
-    const x = matBox ? matBox.x + matBox.width + 44 : 120
-    const y = matBox ? Math.max(matBox.y, Math.min(matBox.y + matBox.height - 180, worldY)) : Math.max(60, worldY)
+    const x = Math.round(matBox ? matBox.x + matBox.width + 44 : 120)
+    const y = Math.round(matBox ? Math.max(matBox.y, Math.min(matBox.y + matBox.height - 180, worldY)) : Math.max(60, worldY))
     const quote = anchor.kind === 'text' || anchor.kind === 'pdf-text' ? anchor.quote : null
     setInlineText('')
     setInlineError(null)
-    setInlineComposer({ kind: 'anchor', anchor, quote, x: Math.round(x), y: Math.round(y) })
+    setInlineComposer({ kind: 'anchor', anchor, quote, x, y })
+    ensureBoxVisible({ x, y, width: 310, height: 220 }, 0.75)
   }
 
   function openReplyComposer(parent: Annotation) {
     const box = annotationBoxes.get(parent.id)
-    const x = (box?.x ?? parent.layout.x) + ANNOTATION_CARD_WIDTH + 52
-    const y = box?.y ?? parent.layout.y
+    const x = Math.round((box?.x ?? parent.layout.x) + ANNOTATION_CARD_WIDTH + 52)
+    const y = Math.round(box?.y ?? parent.layout.y)
     setInlineText('')
     setInlineError(null)
-    setInlineComposer({ kind: 'reply', parent, x: Math.round(x), y: Math.round(y) })
+    setInlineComposer({ kind: 'reply', parent, x, y })
+    ensureBoxVisible({ x, y, width: 310, height: 220 }, 0.75)
   }
 
   async function submitInlineComposer() {
@@ -668,6 +761,48 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
     }
   }
 
+  const activeFocusBoxes = useMemo(() => {
+    const boxes: Box[] = []
+    if (activeSelected.length > 0) {
+      for (const item of activeSelected) {
+        const b = annotationBoxes.get(item.id)
+        if (b) boxes.push(b)
+      }
+      return boxes
+    }
+    if (focusedId) {
+      const b = annotationBoxes.get(focusedId)
+      if (b) return [b]
+    }
+    if (activity.run.kind === 'running' && activity.focus) {
+      if ('materialId' in activity.focus) {
+        const mat = materialsById.get(activity.focus.materialId)
+        const b = mat?.presentation === 'expanded'
+          ? materialBoxes.get(mat.id)
+          : mat?.articleAnnotationId
+            ? annotationBoxes.get(mat.articleAnnotationId)
+            : undefined
+        if (b) boxes.push(b)
+      }
+      for (const id of activity.focus.annotationIds) {
+        const b = annotationBoxes.get(id)
+        if (b) boxes.push(b)
+      }
+    }
+    return boxes
+  }, [activeSelected, focusedId, activity.run.kind, activity.focus, annotationBoxes, materialBoxes, materialsById])
+
+  const focusActive = useCallback(() => {
+    if (activeFocusBoxes.length === 0) return
+    if (activeFocusBoxes.length === 1) {
+      panToBox(activeFocusBoxes[0]!)
+      return
+    }
+    const { width, height } = viewportSizeRef.current
+    if (width <= 0 || height <= 0) return
+    setCamera(fitBoundsCamera(activeFocusBoxes, width, height, getViewportInsets()))
+  }, [activeFocusBoxes, panToBox, getViewportInsets])
+
   const createdTurnSet = useMemo(() => new Set(activity.turnCreatedIds), [activity.turnCreatedIds])
   const updatedTurnSet = useMemo(() => new Set(activity.turnUpdatedIds), [activity.turnUpdatedIds])
   const isEmpty = ready && materials.length === 0 && annotations.length === 0
@@ -676,6 +811,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   // opts this view into full-bleed viewport sizing with the native composer overlaid at bottom.
   return (
     <section
+      ref={sectionRef}
       className="dsh-resonance-canvas"
       aria-label={t('summary')}
       data-conversation-composer-overlay=""
@@ -695,7 +831,10 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
 
         <div
           className="rc-world"
-          style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})` }}
+          style={{
+            transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`,
+            '--rc-zoom': camera.zoom,
+          } as CSSProperties}
         >
           <EdgesLayer
             annotations={annotations}
@@ -703,6 +842,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
             materialBoxes={materialBoxes}
             annotationBoxes={annotationBoxes}
             lineageEdges={lineage?.edges ?? null}
+            dimUnrelated={dimUnrelated}
           />
 
           <ModelFocusNode
@@ -726,9 +866,14 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                 selectedIds={activeSelectedSet}
                 lineageActiveIds={lineage?.nodes ?? null}
                 focusRequest={focusRequest?.annotation.anchor?.materialId === material.id ? focusRequest : null}
-                dim={lineage !== null}
+                dim={dimUnrelated}
+                front={frontMaterialId === material.id}
                 readMaterial={api.readMaterial}
                 readPdfAsset={api.readPdfAsset}
+                onInteract={(clearFocus) => {
+                  setFrontMaterialId(material.id)
+                  if (clearFocus) setFocusedId(null)
+                }}
                 onStartMove={(event) => {
                   gestureRef.current = {
                     kind: 'moveMaterial',
@@ -767,7 +912,9 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
               ? 'normal'
               : lineage.nodes.has(annotation.id)
                 ? 'active'
-                : 'dimmed'
+                : dimUnrelated
+                  ? 'dimmed'
+                  : 'normal'
             const turnBadge = createdTurnSet.has(annotation.id)
               ? 'new'
               : updatedTurnSet.has(annotation.id)
@@ -783,11 +930,13 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                 materialsById={materialsById}
                 selected={activeSelectedSet.has(annotation.id)}
                 focused={focusedId === annotation.id}
+                front={frontAnnotationId === annotation.id}
                 selecting={selecting}
                 lineageState={lineageState}
                 turnBadge={turnBadge}
                 busy={!ready}
                 onSelectToggle={(id) => {
+                  setFrontAnnotationId(id)
                   setSelectedIds((prev) => {
                     const next = new Set(prev)
                     if (next.has(id)) next.delete(id)
@@ -796,15 +945,20 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                   })
                 }}
                 onFocus={(id) => {
+                  setFrontAnnotationId(id)
                   if (suppressClickIdRef.current === id) {
                     suppressClickIdRef.current = null
                     return
                   }
                   setFocusedId(id)
                 }}
-                onJumpToAnnotation={handleFocusAnnotation}
+                onJumpToAnnotation={(id) => {
+                  setFrontAnnotationId(id)
+                  handleFocusAnnotation(id)
+                }}
                 onHover={(id) => setHoveredId(id)}
                 onStartMove={(id, event) => {
+                  setFrontAnnotationId(id)
                   gestureRef.current = {
                     kind: 'moveAnnotation',
                     id,
@@ -980,41 +1134,50 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
             <button type="button" className="rc-hud-btn" onClick={fitCanvas}>
               {t('fitView')}
             </button>
+            {activeFocusBoxes.length > 0 && (
+              <button type="button" className="rc-hud-btn" onClick={focusActive}>
+                {t('focusActive')}
+              </button>
+            )}
           </div>
         </div>
 
-        {connection.kind !== 'live' && (
-          <div className="rc-banner rc-banner-top" role={connection.kind === 'error' ? 'alert' : 'status'}>
-            {connection.kind === 'loading' ? (
-              <span>{t('loading')}</span>
-            ) : (
-              <>
-                <span className="rc-error-text">
-                  {connection.error !== undefined ? formatWorkbenchError(connection.error, 'watchError', t) : t('watchError')}
-                </span>
-                <Button variant="outline" size="sm" onClick={retry}>{t('retry')}</Button>
-              </>
+        {(connection.kind !== 'live' || snapshot?.inputError || mutationError) && (
+          <div className="rc-banner-stack">
+            {connection.kind !== 'live' && (
+              <div className="rc-banner rc-banner-top" role={connection.kind === 'error' ? 'alert' : 'status'}>
+                {connection.kind === 'loading' ? (
+                  <span>{t('loading')}</span>
+                ) : (
+                  <>
+                    <span className="rc-error-text">
+                      {connection.error !== undefined ? formatWorkbenchError(connection.error, 'watchError', t) : t('watchError')}
+                    </span>
+                    <Button variant="outline" size="sm" onClick={retry}>{t('retry')}</Button>
+                  </>
+                )}
+              </div>
             )}
-          </div>
-        )}
 
-        {(snapshot?.inputError || mutationError) && (
-          <div className="rc-banner rc-banner-error" role="alert">
-            <span className="rc-error-text">
-              {snapshot?.inputError
-                ? formatInputError(snapshot.inputError, t)
-                : mutationError
-                  ? formatWorkbenchError(mutationError.error, mutationError.fallback, t)
-                  : ''}
-            </span>
-            {snapshot?.inputError ? (
-              <Button variant="outline" size="sm" onClick={() => void runMutation({ kind: 'retryInput' })}>
-                {t('retry')}
-              </Button>
-            ) : (
-              <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => setMutationError(null)}>
-                <IconCloseOutlineRegular size={14} />
-              </button>
+            {(snapshot?.inputError || mutationError) && (
+              <div className="rc-banner rc-banner-error" role="alert">
+                <span className="rc-error-text">
+                  {snapshot?.inputError
+                    ? formatInputError(snapshot.inputError, t)
+                    : mutationError
+                      ? formatWorkbenchError(mutationError.error, mutationError.fallback, t)
+                      : ''}
+                </span>
+                {snapshot?.inputError ? (
+                  <Button variant="outline" size="sm" onClick={() => void runMutation({ kind: 'retryInput' })}>
+                    {t('retry')}
+                  </Button>
+                ) : (
+                  <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => setMutationError(null)}>
+                    <IconCloseOutlineRegular size={14} />
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}

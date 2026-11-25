@@ -12,6 +12,25 @@ export interface Point {
   readonly y: number
 }
 
+export interface ViewportInsets {
+  readonly top?: number
+  readonly right?: number
+  readonly bottom?: number
+  readonly left?: number
+}
+
+function resolveInsets(padding: number | ViewportInsets): Required<ViewportInsets> {
+  if (typeof padding === 'number') {
+    return { top: padding, right: padding, bottom: padding, left: padding }
+  }
+  return {
+    top: padding.top ?? 64,
+    right: padding.right ?? 64,
+    bottom: padding.bottom ?? 64,
+    left: padding.left ?? 64,
+  }
+}
+
 export const ZOOM_MIN = 0.25
 export const ZOOM_MAX = 2.5
 
@@ -55,7 +74,7 @@ export function fitBoundsCamera(
   boxes: readonly Box[],
   viewportWidth: number,
   viewportHeight: number,
-  padding = 64,
+  padding: number | ViewportInsets = 64,
 ): Camera {
   if (boxes.length === 0 || viewportWidth <= 0 || viewportHeight <= 0) {
     return { x: 0, y: 0, zoom: 1 }
@@ -70,16 +89,19 @@ export function fitBoundsCamera(
     maxX = Math.max(maxX, box.x + box.width)
     maxY = Math.max(maxY, box.y + box.height)
   }
+  const insets = resolveInsets(padding)
   const contentW = Math.max(1, maxX - minX)
   const contentH = Math.max(1, maxY - minY)
-  const availW = Math.max(80, viewportWidth - padding * 2)
-  const availH = Math.max(80, viewportHeight - padding * 2)
+  const availW = Math.max(80, viewportWidth - insets.left - insets.right)
+  const availH = Math.max(80, viewportHeight - insets.top - insets.bottom)
   const zoom = Math.min(1.05, clampZoom(Math.min(availW / contentW, availH / contentH)))
   const centerX = minX + contentW / 2
   const centerY = minY + contentH / 2
+  const screenCenterX = insets.left + availW / 2
+  const screenCenterY = insets.top + availH / 2
   return {
-    x: Math.round(viewportWidth / 2 - centerX * zoom),
-    y: Math.round(viewportHeight / 2 - centerY * zoom),
+    x: Math.round(screenCenterX - centerX * zoom),
+    y: Math.round(screenCenterY - centerY * zoom),
     zoom,
   }
 }
@@ -90,13 +112,46 @@ export function focusWorldPoint(
   viewportWidth: number,
   viewportHeight: number,
   zoom: number,
+  insets?: ViewportInsets,
 ): Camera {
   const nextZoom = clampZoom(zoom)
+  const left = insets?.left ?? 0
+  const right = insets?.right ?? 0
+  const top = insets?.top ?? 0
+  const bottom = insets?.bottom ?? 0
+  const screenCenterX = insets ? left + Math.max(80, viewportWidth - left - right) / 2 : viewportWidth / 2
+  const screenCenterY = insets ? top + Math.max(80, viewportHeight - top - bottom) / 2 : viewportHeight / 2
   return {
-    x: Math.round(viewportWidth / 2 - worldX * nextZoom),
-    y: Math.round(viewportHeight / 2 - worldY * nextZoom),
+    x: Math.round(screenCenterX - worldX * nextZoom),
+    y: Math.round(screenCenterY - worldY * nextZoom),
     zoom: nextZoom,
   }
+}
+
+export function boxVisibleInViewport(
+  box: Box,
+  viewportWidth: number,
+  viewportHeight: number,
+  camera: Camera,
+  insets?: ViewportInsets,
+): boolean {
+  if (viewportWidth <= 0 || viewportHeight <= 0) return true
+  const left = insets?.left ?? 0
+  const right = insets?.right ?? 0
+  const top = insets?.top ?? 0
+  const bottom = insets?.bottom ?? 0
+  const visibleLeft = Math.min(viewportWidth, Math.max(0, left))
+  const visibleTop = Math.min(viewportHeight, Math.max(0, top))
+  const visibleRight = Math.max(visibleLeft + 1, viewportWidth - right)
+  const visibleBottom = Math.max(visibleTop + 1, viewportHeight - bottom)
+  const worldMin = screenToWorld(visibleLeft, visibleTop, { left: 0, top: 0 }, camera)
+  const worldMax = screenToWorld(visibleRight, visibleBottom, { left: 0, top: 0 }, camera)
+  return boxIntersectsRect(box, {
+    x: worldMin.x,
+    y: worldMin.y,
+    width: Math.max(1, worldMax.x - worldMin.x),
+    height: Math.max(1, worldMax.y - worldMin.y),
+  })
 }
 
 export function cubicEdgePath(

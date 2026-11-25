@@ -62,10 +62,11 @@ export const canvasStyles = `
 
 .dsh-resonance-canvas .rc-edge-path {
   fill: none;
-  stroke: var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
-  stroke-width: 1.5px;
-  color: var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
-  opacity: 0.65;
+  stroke: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l1, var(--dsw-alias-border-l2)));
+  stroke-width: 1.6px;
+  vector-effect: non-scaling-stroke;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l1, var(--dsw-alias-border-l2)));
+  opacity: 0.72;
   transition: opacity 0.14s ease, stroke 0.14s ease;
 }
 
@@ -108,8 +109,10 @@ export const canvasStyles = `
   background: var(--dsw-alias-card-fill);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
   font-size: 0.88em;
-  z-index: 4;
+  z-index: 6;
   pointer-events: none;
+  transform: scale(calc(1 / min(1, var(--rc-zoom, 1))));
+  transform-origin: left bottom;
 }
 
 .dsh-resonance-canvas .rc-focus-label {
@@ -129,6 +132,10 @@ export const canvasStyles = `
   overflow: hidden;
   z-index: 2;
   transition: opacity 0.14s ease, border-color 0.14s ease;
+}
+
+.dsh-resonance-canvas .rc-reader-frame[data-front='true'] {
+  z-index: 3;
 }
 
 .dsh-resonance-canvas .rc-reader-frame[data-lineage-active='true'] {
@@ -441,9 +448,18 @@ export const canvasStyles = `
   border-radius: var(--dsw-radius-md, 10px);
   background: var(--dsw-alias-card-fill);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
-  z-index: 3;
+  z-index: 4;
   cursor: default;
   transition: opacity 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.dsh-resonance-canvas .rc-annotation-node[data-front='true'],
+.dsh-resonance-canvas .rc-annotation-node[data-focused='true'] {
+  z-index: 5;
+}
+
+.dsh-resonance-canvas .rc-annotation-node[data-editing='true'] {
+  z-index: 6;
 }
 
 .dsh-resonance-canvas .rc-annotation-node[data-lineage='dimmed'] {
@@ -588,6 +604,8 @@ export const canvasStyles = `
   user-select: text;
   overflow-wrap: anywhere;
   font-size: 0.93em;
+  max-block-size: 360px;
+  overflow-y: auto;
 }
 
 .dsh-resonance-canvas .rc-node-links {
@@ -638,7 +656,7 @@ export const canvasStyles = `
   border-radius: var(--dsw-radius-md, 10px);
   background: var(--dsw-alias-card-fill);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
-  z-index: 6;
+  z-index: 7;
 }
 
 .dsh-resonance-canvas .rc-inline-composer-head {
@@ -709,7 +727,7 @@ export const canvasStyles = `
   display: flex;
   align-items: center;
   gap: 8px;
-  z-index: 7;
+  z-index: 8;
 }
 
 .dsh-resonance-canvas .rc-hud-top-left {
@@ -794,10 +812,21 @@ export const canvasStyles = `
   font-variant-numeric: tabular-nums;
 }
 
-.dsh-resonance-canvas .rc-banner {
+.dsh-resonance-canvas .rc-banner-stack {
   position: absolute;
+  inset-block-start: 56px;
   inset-inline: 50% auto;
   transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: min(560px, calc(100% - 28px));
+  z-index: 9;
+  pointer-events: none;
+}
+
+.dsh-resonance-canvas .rc-banner {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -806,15 +835,14 @@ export const canvasStyles = `
   border-radius: 8px;
   background: var(--dsw-alias-card-fill);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
-  z-index: 8;
+  pointer-events: auto;
 }
 
 .dsh-resonance-canvas .rc-banner-top {
-  inset-block-start: 56px;
+  border-color: var(--dsw-alias-border-l2);
 }
 
 .dsh-resonance-canvas .rc-banner-error {
-  inset-block-start: 56px;
   border-color: var(--dsw-alias-state-error-primary);
 }
 
@@ -849,7 +877,7 @@ export const canvasStyles = `
   align-items: flex-end;
   gap: 10px;
   pointer-events: none;
-  z-index: 8;
+  z-index: 9;
 }
 
 .dsh-resonance-canvas .rc-selection-dock,

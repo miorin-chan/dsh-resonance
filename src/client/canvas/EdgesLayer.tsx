@@ -8,10 +8,11 @@ export interface EdgesLayerProps {
   readonly materialBoxes: ReadonlyMap<string, Box>
   readonly annotationBoxes: ReadonlyMap<string, Box>
   readonly lineageEdges: ReadonlySet<string> | null
+  readonly dimUnrelated?: boolean
 }
 
 export function EdgesLayer({
-  annotations, materialsById, materialBoxes, annotationBoxes, lineageEdges,
+  annotations, materialsById, materialBoxes, annotationBoxes, lineageEdges, dimUnrelated = true,
 }: EdgesLayerProps) {
   const paths: {
     readonly key: string
@@ -22,7 +23,8 @@ export function EdgesLayer({
 
   const edgeState = (key: string): 'active' | 'dimmed' | 'normal' => {
     if (!lineageEdges) return 'normal'
-    return lineageEdges.has(key) ? 'active' : 'dimmed'
+    if (lineageEdges.has(key)) return 'active'
+    return dimUnrelated ? 'dimmed' : 'normal'
   }
 
   for (const annotation of annotations) {
