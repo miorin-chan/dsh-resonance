@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { extname } from 'node:path'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { basename, extname, isAbsolute, resolve } from 'node:path'
 import type { AttachmentStore, FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { BYTE_LIMIT, type MaterialFormat } from '../core/contract.js'
 import { WorkbenchError } from '../core/errors.js'
+import { mentionFallbackPaths, type FileMentionCandidate } from '../core/mentions.js'
 import type { StoredMaterial } from '../core/schema.js'
 
 const markdownExtensions = new Set(['.md', '.markdown'])
@@ -83,4 +86,98 @@ export async function readOriginal(
   signal.throwIfAborted()
   if (offset !== ref.bytes) throw new WorkbenchError('file-length-changed', 'The original file length changed.')
   return result
+}
+
+const MISSING_FILE_CODES = new Set(['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'EINVAL'])
+
+function resolveHostPath(raw: string, cwd: string | undefined): string | null {
+  if (isAbsolute(raw) || /^[A-Za-z]:[/\\]/.test(raw) || raw.startsWith('\\\\')) return raw
+  if (cwd && cwd !== '') return resolve(cwd, raw)
+  return null
+}
+
+async function statRegularFileSize(filePath: string): Promise<number | null> {
+  try {
+    const info = await stat(filePath)
+    return info.isFile() ? info.size : null
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code && MISSING_FILE_CODES.has(code)) return null
+    throw error
+  }
+}
+
+export interface ResolvedHostFile {
+  readonly path: string
+  readonly end: number
+  readonly size: number
+}
+
+/**
+ * Resolve a scanned `@file` mention against the session's workspace root.
+ * Returns `null` when the token does not point to an existing regular file.
+ */
+export async function resolveCandidateFile(
+  candidate: FileMentionCandidate,
+  cwd: string | undefined,
+): Promise<ResolvedHostFile | null> {
+  const primary = resolveHostPath(candidate.path, cwd)
+  if (!primary) return null
+  const primarySize = await statRegularFileSize(primary)
+  if (primarySize !== null) {
+    if (primarySize > BYTE_LIMIT) throw new WorkbenchError('file-too-large', 'Each original must be 20 MiB or smaller.')
+    return { path: primary, end: candidate.end, size: primarySize }
+  }
+  if (!candidate.quoted) {
+    for (const trimmed of mentionFallbackPaths(candidate.path)) {
+      const fallback = resolveHostPath(trimmed, cwd)
+      if (!fallback) continue
+      const fallbackSize = await statRegularFileSize(fallback)
+      if (fallbackSize !== null) {
+        if (fallbackSize > BYTE_LIMIT) throw new WorkbenchError('file-too-large', 'Each original must be 20 MiB or smaller.')
+        return { path: fallback, end: candidate.start + 1 + trimmed.length, size: fallbackSize }
+      }
+    }
+  }
+  return null
+}
+
+/** Stream a host file into DSH's verbatim AttachmentStore with a 20 MiB cap. */
+export async function ingestHostFile(
+  attachments: AttachmentStore,
+  filePath: string,
+  signal: AbortSignal,
+): Promise<FileAttachmentRef> {
+  signal.throwIfAborted()
+  const stream = createReadStream(filePath)
+  const onAbort = () => { stream.destroy(signal.reason instanceof Error ? signal.reason : undefined) }
+  signal.addEventListener('abort', onAbort, { once: true })
+
+  async function* boundedChunks(): AsyncIterable<Uint8Array> {
+    let total = 0
+    try {
+      for await (const chunk of stream) {
+        signal.throwIfAborted()
+        const bytes = chunk as Uint8Array
+        total += bytes.byteLength
+        if (total > BYTE_LIMIT) {
+          throw new WorkbenchError('file-too-large', 'Each original must be 20 MiB or smaller.')
+        }
+        yield bytes
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      stream.destroy()
+    }
+  }
+
+  const ref = await attachments.saveFileStream({
+    data: boundedChunks(),
+    name: basename(filePath),
+    signal,
+  })
+  if (ref.bytes > BYTE_LIMIT) {
+    throw new WorkbenchError('file-too-large', 'Each original must be 20 MiB or smaller.')
+  }
+  return ref
 }

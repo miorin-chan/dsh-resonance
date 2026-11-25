@@ -12,6 +12,7 @@ import {
   lineageOf, screenToWorld, zoomAtPoint,
 } from '../lib/core/geometry.js'
 import { estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
+import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
 import { describeFile } from '../lib/host/materials.js'
 
 const insight = (text: string, replyTo: readonly string[] = []) => ({ text, replyTo, anchor: null })
@@ -208,4 +209,55 @@ test('geometry helpers convert coordinates, zoom around cursor, fit bounds, buil
   assert.equal(trace.edges.has(`reply:${a1.id}->${a2.id}`), true)
   assert.equal(trace.edges.has(`reply:${a2.id}->${a3.id}`), true)
   assert.equal(trace.edges.has(`anchor:${m1.id}->${a1.id}`), true)
+})
+
+test('scanFileMentions and applyResolvedMentions handle standalone, inline, quoted, and ignored mentions', () => {
+  const sample = 'Mail user@example.com @[Prev](dsh-session:123) @dir/ @"docs/my notes.md" @paper.pdf'
+  const scanned = scanFileMentions(sample)
+  assert.deepEqual(
+    scanned.map((m) => ({ path: m.path, quoted: m.quoted })),
+    [
+      { path: 'docs/my notes.md', quoted: true },
+      { path: 'paper.pdf', quoted: false },
+    ],
+  )
+  assert.equal(trimTrailingMentionPunctuation('paper.pdf，'), 'paper.pdf')
+  assert.equal(trimTrailingMentionPunctuation('dir/,'), '')
+  assert.deepEqual(mentionFallbackPaths('b.md，check'), ['b.md'])
+
+  // Standalone mentions yield empty insight text
+  assert.equal(
+    applyResolvedMentions('  @paper.pdf   @"docs/my notes.md"  ', [
+      { start: 2, end: 12, code: 'M1' },
+      { start: 15, end: 34, code: 'M2' },
+    ]),
+    '',
+  )
+
+  // Leading or own-line mentions are stripped cleanly while preserving prose
+  const withProse = '@"docs/my notes.md"\nRead section 2'
+  const mProse = scanFileMentions(withProse)[0]!
+  assert.equal(
+    applyResolvedMentions(withProse, [{ start: mProse.start, end: mProse.end, code: 'M1' }]),
+    'Read section 2',
+  )
+
+  // Inline mentions and punctuation-attached mentions become short codes
+  const inline = 'Compare @a.md and @b.md，check @a.md'
+  const inlineCandidates = scanFileMentions(inline)
+  assert.equal(
+    applyResolvedMentions(inline, [
+      { start: inlineCandidates[0]!.start, end: inlineCandidates[0]!.end, code: 'M1' },
+      { start: inlineCandidates[1]!.start, end: inlineCandidates[1]!.start + '@b.md'.length, code: 'M2' },
+      { start: inlineCandidates[2]!.start, end: inlineCandidates[2]!.end, code: 'M1' },
+    ]),
+    'Compare M1 and M2，check M1',
+  )
+
+  const attached = '@paper.pdf，请看图2'
+  const attachedMatch = scanFileMentions(attached)[0]!
+  assert.equal(
+    applyResolvedMentions(attached, [{ start: attachedMatch.start, end: attachedMatch.start + '@paper.pdf'.length, code: 'M1' }]),
+    'M1，请看图2',
+  )
 })

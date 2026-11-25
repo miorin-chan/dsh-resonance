@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { BYTE_LIMIT, MAX_FILES } from '../lib/core/contract.js'
 import { addAnnotation, addMaterial, editAnnotation, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
 import { mutation, selection, sessionRecord, snapshot } from '../lib/core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
@@ -16,10 +20,12 @@ const signal = new AbortController().signal
 const textPart = (text: string) => ({ type: 'text', text })
 const native = (...content: unknown[]) => ({ id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: randomUUID() }, content })
 
-function workbench(preset = 'resonance') {
+function workbench(preset = 'resonance', cwd?: string) {
   let saved: unknown
   let failWrite = false
   let writes = 0
+  let storedSeq = 0
+  const storedFiles = new Map<string, Uint8Array>()
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const retired: unknown[] = []
   const deferredContexts: unknown[] = []
@@ -28,7 +34,11 @@ function workbench(preset = 'resonance') {
   const fileBytes = new TextEncoder().encode('# Hello World!')
   const image = { attachmentId: 'image', name: 'figure.png', mediaType: 'image/png' as const, bytes: 2, width: 220, height: 190 }
   const imageBytes = Uint8Array.of(4, 6)
-  const session = { id: 'session', header: {} as { origin?: string }, inheritedEventCount: 0 }
+  const session = {
+    id: 'session',
+    header: { ...(cwd ? { cwd } : {}) } as { origin?: string; cwd?: string },
+    inheritedEventCount: 0,
+  }
   const events: unknown[] = []
   const agent: any = {
     id: session.id,
@@ -76,7 +86,26 @@ function workbench(preset = 'resonance') {
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 0 }) },
     fileUploads: { retirePrompt: (_: unknown, requestId: unknown) => { retired.push(requestId) } },
     attachments: {
+      async saveFileStream(input: any) {
+        const chunks: Uint8Array[] = []
+        for await (const chunk of input.data) chunks.push(Uint8Array.from(chunk))
+        const total = chunks.reduce((sum, item) => sum + item.byteLength, 0)
+        const bytes = new Uint8Array(total)
+        let offset = 0
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+        const attachmentId = `stored-${++storedSeq}`
+        storedFiles.set(attachmentId, bytes)
+        return { attachmentId, name: input.name ?? 'file', bytes: total }
+      },
       async *readFileStream(ref: any) {
+        const stored = storedFiles.get(ref.attachmentId)
+        if (stored !== undefined) {
+          yield stored
+          return
+        }
         assert.deepEqual(ref, file)
         yield fileBytes
       },
@@ -457,4 +486,100 @@ test('storage domain spec matches DSH UNIT_NAME_RE naming contract', () => {
   for (const table of Object.keys(spec.tables)) {
     assert.match(table, unitNameRe)
   }
+})
+
+test('workspace @file mentions are ingested as readable materials and cleaned from annotation text', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-mentions-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  mkdirSync(join(workspace, 'docs'), { recursive: true })
+  mkdirSync(join(workspace, 'subdir'), { recursive: true })
+  const pdfBytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n')
+  const spaceNotesBytes = new TextEncoder().encode('# Notes with spaces')
+  const aBytes = new TextEncoder().encode('# Doc A')
+  const bBytes = new TextEncoder().encode('# Doc B')
+  writeFileSync(join(workspace, 'paper.pdf'), pdfBytes)
+  writeFileSync(join(workspace, 'docs', 'my notes.md'), spaceNotesBytes)
+  writeFileSync(join(workspace, 'a.md'), aBytes)
+  writeFileSync(join(workspace, 'b.md'), bBytes)
+
+  const fixture = workbench('resonance', workspace)
+
+  // 1. Standalone @paper.pdf becomes M1 with 0 annotations
+  await fixture.preStep([native(textPart('@paper.pdf'))])
+  assert.equal(fixture.record.materials.length, 1)
+  const m1 = fixture.record.materials[0]!
+  assert.equal(m1.code, 'M1')
+  assert.equal(m1.format, 'pdf')
+  assert.equal(m1.presentation, 'expanded')
+  assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, m1.id, signal), pdfBytes)
+  assert.equal(fixture.record.annotations.length, 0)
+
+  // 2. Quoted path with spaces + trailing prose becomes M2 and prose-only A1
+  await fixture.preStep([native(textPart('@"docs/my notes.md"\nRead section 2'))])
+  assert.equal(fixture.record.materials.length, 2)
+  const m2 = fixture.record.materials[1]!
+  assert.equal(m2.code, 'M2')
+  assert.equal(m2.format, 'markdown')
+  assert.equal(m2.name, 'my notes.md')
+  assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, m2.id, signal), spaceNotesBytes)
+  assert.equal(fixture.record.annotations.length, 1)
+  assert.equal(fixture.record.annotations[0]!.text, 'Read section 2')
+
+  // 3. Inline mentions deduplicate repeated paths and preserve punctuation/prose with short codes
+  await fixture.preStep([native(textPart('Compare @a.md and @b.md，check @a.md'))])
+  assert.equal(fixture.record.materials.length, 4)
+  assert.equal(fixture.record.materials[2]!.code, 'M3')
+  assert.equal(fixture.record.materials[3]!.code, 'M4')
+  assert.equal(fixture.record.annotations[1]!.text, 'Compare M3 and M4，check M3')
+
+  // 4. Non-existent files, directories, emails, and session links stay untouched
+  await fixture.preStep([native(textPart('Email a@b.com about @ghost.pdf in @subdir/ and @[S](dsh-session:1)'))])
+  assert.equal(fixture.record.materials.length, 4)
+  assert.equal(
+    fixture.record.annotations[2]!.text,
+    'Email a@b.com about @ghost.pdf in @subdir/ and @[S](dsh-session:1)',
+  )
+
+  await fixture.host.close()
+})
+
+test('oversized or excessive referenced @file submissions fail without partial material writes', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-limits-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const hugePath = join(workspace, 'huge.bin')
+  writeFileSync(hugePath, Buffer.alloc(BYTE_LIMIT + 1))
+
+  const oversized = workbench('resonance', workspace)
+  const stream1 = oversized.host.watch(oversized.agent.id, signal)[Symbol.asyncIterator]()
+  assert.equal((await stream1.next()).value.inputError, undefined)
+
+  // File exceeding BYTE_LIMIT fails with file-too-large
+  await oversized.preStep([native(textPart(`@${hugePath}`))])
+  assert.equal(oversized.record.materials.length, 0)
+  assert.deepEqual((await stream1.next()).value.inputError, { code: 'file-too-large' })
+  await stream1.return?.()
+  await oversized.host.close()
+
+  // Combined explicit attachments + referenced files exceeding MAX_FILES fails with too-many-files
+  const excessive = workbench('resonance', workspace)
+  const stream2 = excessive.host.watch(excessive.agent.id, signal)[Symbol.asyncIterator]()
+  assert.equal((await stream2.next()).value.inputError, undefined)
+
+  const extraFiles: string[] = []
+  for (let i = 0; i < MAX_FILES; i++) {
+    const name = `f${i}.txt`
+    writeFileSync(join(workspace, name), `file ${i}`)
+    extraFiles.push(`@${name}`)
+  }
+  await excessive.preStep([native({ type: 'file', attachment: excessive.file }, textPart(extraFiles.join(' ')))])
+  assert.equal(excessive.record.materials.length, 0)
+  assert.deepEqual((await stream2.next()).value.inputError, {
+    code: 'too-many-files',
+    params: { max: MAX_FILES },
+  })
+
+  await stream2.return?.()
+  await excessive.host.close()
 })

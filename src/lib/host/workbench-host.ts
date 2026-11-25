@@ -7,17 +7,18 @@ import type { GenerateOptions, MessageId, StreamChunk, UserMessage } from '@deep
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type InputFailure, type PdfAssetKind, type RunState } from '../core/contract.js'
+import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type InputFailure, type MaterialCode, type PdfAssetKind, type RunState } from '../core/contract.js'
 import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, addMaterial, checkAnnotation, deleteAnnotation, editAnnotation,
   markAnnotationDeletion, moveAnnotation, moveMaterial, presentMaterial,
   resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../core/graph.js'
+import { applyResolvedMentions, scanFileMentions } from '../core/mentions.js'
 import { mutation, type SessionRecord } from '../core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from '../core/turn.js'
 import { ActivityTracker } from './activity.js'
-import { describeFile, describeImage, readOriginal } from './materials.js'
+import { describeFile, describeImage, ingestHostFile, readOriginal, resolveCandidateFile } from './materials.js'
 import { readPdfAsset } from './pdf-assets.js'
 import type { WorkbenchStore } from './store.js'
 
@@ -168,19 +169,65 @@ export class WorkbenchHost {
     const id = agent.id
     try {
       if (!this.store.read(id).submissions.includes(message.id)) {
-        await this.store.update(id, this.inputLifetime.signal, (record) => {
+        await this.store.update(id, this.inputLifetime.signal, async (record) => {
           this.assertPreset(agent.session)
           if (record.submissions.includes(message.id)) return
-          if (message.content.filter((part) => part.type === 'file' || part.type === 'image').length > MAX_FILES) {
+          const explicitParts = message.content.filter((part) => part.type === 'file' || part.type === 'image')
+          const rawText = message.content
+            .filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
+            .map((part) => part.text)
+            .join('\n\n')
+
+          const candidates = scanFileMentions(rawText)
+          const resolvedMentions: { readonly start: number; readonly end: number; readonly path: string }[] = []
+          const uniquePaths: string[] = []
+          const uniqueIndexByPath = new Map<string, number>()
+          for (const candidate of candidates) {
+            const resolved = await resolveCandidateFile(candidate, agent.session.header.cwd)
+            this.inputLifetime.signal.throwIfAborted()
+            if (!resolved) continue
+            resolvedMentions.push({ start: candidate.start, end: resolved.end, path: resolved.path })
+            if (!uniqueIndexByPath.has(resolved.path)) {
+              uniqueIndexByPath.set(resolved.path, uniquePaths.length)
+              uniquePaths.push(resolved.path)
+            }
+          }
+
+          if (explicitParts.length + uniquePaths.length > MAX_FILES) {
             throw new WorkbenchError('too-many-files', `A submission can include at most ${MAX_FILES} attachments.`, { max: MAX_FILES })
           }
-          const text: string[] = []
-          for (const part of message.content) {
-            if (part.type === 'text') text.push(part.text)
+
+          const previewInsight = applyResolvedMentions(
+            rawText,
+            resolvedMentions.map((mention) => ({
+              start: mention.start,
+              end: mention.end,
+              code: `M${record.nextMaterialSeq + explicitParts.length + uniqueIndexByPath.get(mention.path)!}` as MaterialCode,
+            })),
+          )
+          if (previewInsight.length > MAX_TEXT) {
+            throw new WorkbenchError('text-too-long', `An insight must be at most ${MAX_TEXT} characters.`, { max: MAX_TEXT })
+          }
+
+          for (const part of explicitParts) {
             if (part.type === 'file') addMaterial(record, describeFile(part.attachment))
             if (part.type === 'image') addMaterial(record, describeImage(part.attachment))
           }
-          const insight = text.join('\n\n')
+          const codeByPath = new Map<string, MaterialCode>()
+          for (const filePath of uniquePaths) {
+            const ref = await ingestHostFile(this.ctx.attachments, filePath, this.inputLifetime.signal)
+            const material = addMaterial(record, describeFile(ref))
+            codeByPath.set(filePath, material.code)
+          }
+
+          const insight = applyResolvedMentions(
+            rawText,
+            resolvedMentions.map((mention) => ({
+              start: mention.start,
+              end: mention.end,
+              code: codeByPath.get(mention.path)!,
+            })),
+          )
           if (insight.length > MAX_TEXT) {
             throw new WorkbenchError('text-too-long', `An insight must be at most ${MAX_TEXT} characters.`, { max: MAX_TEXT })
           }
