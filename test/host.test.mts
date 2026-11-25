@@ -83,9 +83,14 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
     on(name: string, handler: (...args: unknown[]) => unknown) { handlers.set(name, handler) },
     agentPresets: { presetForSession: () => preset },
     sessionQuery: {
-      inspectSession: async (_: string, inspect: (s: unknown) => void) => inspect(session),
-      async observeSession() {
-        return { events, inheritedEventCount: session.inheritedEventCount, [Symbol.dispose]() {} }
+      async observeSession(_id: string, options?: { projectionMode?: 'all' | 'none' }) {
+        return {
+          header: session.header,
+          events,
+          inheritedEventCount: session.inheritedEventCount,
+          ...(options?.projectionMode === 'none' ? {} : { projections: { values: { agentPreset: preset } } }),
+          [Symbol.dispose]() {},
+        }
       },
     },
     sessionController: { resolveAgent: async () => ({ agent }) },
@@ -1050,4 +1055,27 @@ test('backupToWorkspace clones host paths or streams fallback bytes without touc
 
   watchAc.abort()
   await fixture.close()
+})
+
+test('assertSession observes agentPreset projection, disposes the observation, and rejects wrong presets', async () => {
+  const wrongPreset = workbench('default')
+  let disposed = 0
+  let seenProjectionMode: unknown
+  const origObserve = wrongPreset.host.ctx.sessionQuery.observeSession
+  wrongPreset.host.ctx.sessionQuery.observeSession = async (id: string, options?: { projectionMode?: 'all' | 'none' }) => {
+    seenProjectionMode = options?.projectionMode
+    const obs = await origObserve(id, options)
+    return {
+      ...obs,
+      [Symbol.dispose]() {
+        disposed++
+        obs[Symbol.dispose]()
+      },
+    }
+  }
+
+  await assert.rejects(wrongPreset.host.readMaterial(wrongPreset.agent.id, 'any', signal), { code: 'wrong-preset' })
+  assert.equal(seenProjectionMode, 'all')
+  assert.equal(disposed, 1)
+  await wrongPreset.close()
 })

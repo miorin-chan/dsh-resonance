@@ -48,27 +48,32 @@ export class WorkbenchHost {
   }
 
   workspaceOf(session: Session): string {
-    const cwd = session.header.cwd
+    return this.workspaceOfHeader(session.header)
+  }
+
+  private workspaceOfHeader(header: Session['header']): string {
+    const cwd = header.cwd
     if (typeof cwd !== 'string' || cwd.length === 0 || !isAbsolute(cwd)) {
       throw new WorkbenchError('workspace-required', 'Open a Resonance session inside a workspace directory.')
     }
     return cwd
   }
 
-  private assertPreset(session: Session): void {
-    if (this.ctx.agentPresets.presetForSession(session) !== PRESET) {
+  private assertPresetId(preset: string | null | undefined): void {
+    if (preset !== PRESET) {
       throw new WorkbenchError('wrong-preset', 'Open a session with the Resonance preset.')
     }
   }
 
+  private assertPreset(session: Session): void {
+    this.assertPresetId(this.ctx.agentPresets.presetForSession(session))
+  }
+
   private async assertSession(id: SessionId, signal: AbortSignal): Promise<string> {
-    let cwd = ''
-    await this.ctx.sessionQuery.inspectSession(id, (session) => {
-      this.assertPreset(session)
-      cwd = this.workspaceOf(session)
-    }, signal)
+    using observation = await this.ctx.sessionQuery.observeSession(id, { signal, projectionMode: 'all' })
     signal.throwIfAborted()
-    return cwd
+    this.assertPresetId(observation.projections?.values.agentPreset)
+    return this.workspaceOfHeader(observation.header)
   }
 
   private async resolveAgent(id: SessionId, signal: AbortSignal): Promise<Agent> {
