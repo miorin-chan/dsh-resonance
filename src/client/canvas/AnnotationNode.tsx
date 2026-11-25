@@ -90,7 +90,7 @@ const AnnotationMarkdownBody = memo(function AnnotationMarkdownBody({
   readonly labels: ReturnType<typeof markdownLabels>
 }) {
   return (
-    <div className="rc-node-body rc-markdown-selectable" data-no-drag="">
+    <div className="rc-node-body rc-markdown-selectable">
       <MarkdownText
         text={text}
         labels={labels}
@@ -149,6 +149,16 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       setEditError(null)
     }
   }, [editing, text, replyTo, revision])
+
+  useEffect(() => {
+    if (focused) return
+    const el = cardRef.current
+    const sel = el?.ownerDocument.getSelection()
+    if (!el || !sel || sel.rangeCount === 0 || sel.isCollapsed) return
+    if ((sel.anchorNode && el.contains(sel.anchorNode)) || (sel.focusNode && el.contains(sel.focusNode))) {
+      sel.removeAllRanges()
+    }
+  }, [focused])
 
   const conflict = editing && revision !== editRevision
 
@@ -230,7 +240,9 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       onMouseLeave={() => onHover(null)}
       onPointerDown={(event) => {
         if (event.button !== 0 || editing || selecting || event.shiftKey) return
-        if ((event.target as HTMLElement).closest('button, a, input, textarea, label, summary, [data-no-drag]')) return
+        const target = event.target as HTMLElement
+        if (target.closest('button, a, input, textarea, label, summary, [data-no-drag]')) return
+        if (focused && target.closest('.rc-node-body, .rc-node-quote')) return
         onStartMove(id, event)
       }}
       onClick={(event) => {
@@ -341,7 +353,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
         </div>
       )}
 
-      {quote && <blockquote className="rc-node-quote" data-no-drag="">{quote}</blockquote>}
+      {quote && <blockquote className="rc-node-quote">{quote}</blockquote>}
 
       {editing ? (
         <div className="rc-node-editor" onPointerDown={(e) => e.stopPropagation()} data-no-drag>

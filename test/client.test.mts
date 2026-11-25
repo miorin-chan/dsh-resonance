@@ -187,6 +187,22 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     ['dimmed', 'active'],
     'Active lineage edges must paint after non-active edges',
   )
+
+  const nodeBodyRule = ruleBlock('.dsh-resonance-canvas .rc-node-body')
+  assert.match(nodeBodyRule, /\buser-select:\s*none\s*;/)
+  assert.equal(/\buser-select:\s*text\s*;/.test(nodeBodyRule), false)
+  assert.match(
+    canvasStyleSrc,
+    /\.dsh-resonance-canvas \.rc-annotation-node:not\(\[data-focused='true'\]\) \.rc-node-body \*[\s\S]*?\.dsh-resonance-canvas \.rc-annotation-node:not\(\[data-focused='true'\]\) \.rc-node-quote[\s\S]*?\{[^}]*\buser-select:\s*none\s*;/,
+  )
+  assert.match(
+    canvasStyleSrc,
+    /\.dsh-resonance-canvas:not\(\[data-selecting='true'\]\) \.rc-annotation-node\[data-focused='true'\] \.rc-node-body,[\s\S]*?\.dsh-resonance-canvas:not\(\[data-selecting='true'\]\) \.rc-annotation-node\[data-focused='true'\] \.rc-node-quote\s*\{[^}]*\buser-select:\s*text\s*;/,
+  )
+  assert.equal(/className="rc-node-body[^"]*"[^>]*data-no-drag/.test(annotationNodeSrc), false)
+  assert.equal(/className="rc-node-quote"[^>]*data-no-drag/.test(annotationNodeSrc), false)
+  assert.match(annotationNodeSrc, /if\s*\(focused\s*&&\s*target\.closest\('\.rc-node-body,\s*\.rc-node-quote'\)\)\s*return/)
+  assert.match(annotationNodeSrc, /sel\.removeAllRanges\(\)/)
   for (const leaked of ['Resize reader', 'Listing materials', 'Writing annotation', 'Thinking…']) {
     const occurrences = clientSource.split(leaked).length - 1
     assert.ok(occurrences <= 1, `Unexpected extra occurrence of "${leaked}" in client.js (${occurrences})`)

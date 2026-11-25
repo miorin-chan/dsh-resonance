@@ -990,12 +990,25 @@ export const canvasStyles = `
 
 .dsh-resonance-canvas .rc-node-body {
   min-inline-size: 0;
-  user-select: text;
+  user-select: none;
   overflow-wrap: anywhere;
   font-size: 0.93em;
   line-height: 1.55;
   max-block-size: 360px;
   overflow-y: auto;
+}
+
+.dsh-resonance-canvas .rc-annotation-node:not([data-focused='true']) .rc-node-body *,
+.dsh-resonance-canvas .rc-annotation-node:not([data-focused='true']) .rc-node-quote,
+.dsh-resonance-canvas[data-selecting='true'] .rc-annotation-node .rc-node-body,
+.dsh-resonance-canvas[data-selecting='true'] .rc-annotation-node .rc-node-body *,
+.dsh-resonance-canvas[data-selecting='true'] .rc-annotation-node .rc-node-quote {
+  user-select: none;
+}
+
+.dsh-resonance-canvas:not([data-selecting='true']) .rc-annotation-node[data-focused='true'] .rc-node-body,
+.dsh-resonance-canvas:not([data-selecting='true']) .rc-annotation-node[data-focused='true'] .rc-node-quote {
+  user-select: text;
 }
 
 .dsh-resonance-canvas .rc-node-body > :first-child {
