@@ -62,6 +62,10 @@ export const canvasStyles = `
   pointer-events: none;
 }
 
+.dsh-resonance-canvas .rc-edges-layer {
+  z-index: 10;
+}
+
 .dsh-resonance-canvas .rc-edge-path {
   fill: none;
   stroke: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l1, var(--dsw-alias-border-l2)));

@@ -1857,18 +1857,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             '--rc-zoom': camera.zoom,
           } as CSSProperties}
         >
-          <EdgesLayer
-            annotations={annotations}
-            materialsById={materialsById}
-            materialBoxes={materialBoxes}
-            materialGeometries={materialGeometries}
-            annotationBoxes={annotationBoxes}
-            annotationAnchorBoxes={annotationAnchorBoxes}
-            lineageEdges={lineage?.edges ?? null}
-            dimUnrelated={dimUnrelated}
-            strokeWidth={edgeStrokeWidth}
-          />
-
           <ModelFocusNode
             activity={activity}
             materialsById={materialsById}
@@ -2040,6 +2028,18 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
               }}
             />
           )}
+
+          <EdgesLayer
+            annotations={annotations}
+            materialsById={materialsById}
+            materialBoxes={materialBoxes}
+            materialGeometries={materialGeometries}
+            annotationBoxes={annotationBoxes}
+            annotationAnchorBoxes={annotationAnchorBoxes}
+            lineageEdges={lineage?.edges ?? null}
+            dimUnrelated={dimUnrelated}
+            strokeWidth={edgeStrokeWidth}
+          />
         </div>
 
         <div className="rc-hud-bar">

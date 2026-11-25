@@ -69,6 +69,13 @@ export const EdgesLayer = memo(function EdgesLayer({
     }
   }
 
+  const orderedPaths = lineageEdges
+    ? [
+        ...paths.filter((edge) => edge.state !== 'active'),
+        ...paths.filter((edge) => edge.state === 'active'),
+      ]
+    : paths
+
   return (
     <svg
       className="rc-edges-layer"
@@ -80,7 +87,7 @@ export const EdgesLayer = memo(function EdgesLayer({
           <path d="M 1 1.5 L 7 4 L 1 6.5 z" fill="currentColor" />
         </marker>
       </defs>
-      {paths.map((edge) => (
+      {orderedPaths.map((edge) => (
         <path
           key={edge.key}
           d={edge.d}

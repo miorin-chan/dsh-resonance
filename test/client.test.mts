@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
-import { buildSync } from 'esbuild'
+import { build, buildSync } from 'esbuild'
 import * as zod from 'zod'
 import { WORKBENCH_ERROR_CODES, WorkbenchError } from '../lib/core/errors.js'
 
@@ -107,6 +107,86 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
   assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')
+
+  const canvasStyleSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/canvas-style.ts'), 'utf8')
+  const ruleBlock = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const suffix = selector.endsWith(',') ? '[^{]*\\{' : '\\s*\\{'
+    const matches = [...canvasStyleSrc.matchAll(new RegExp(`(?:^|\\n)${escaped}${suffix}([^}]*)\\}`, 'g'))]
+    assert.ok(matches.length > 0, `Missing CSS rule for ${selector}`)
+    return matches.map((m) => m[1]).join('\n')
+  }
+  const zIndexOf = (selector: string): number => {
+    const match = ruleBlock(selector).match(/\bz-index:\s*(\d+)\s*;/)
+    assert.ok(match, `Missing z-index for ${selector}`)
+    return Number(match[1])
+  }
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-edges-layer,'), /\bpointer-events:\s*none\s*;/)
+  const edgesZ = zIndexOf('.dsh-resonance-canvas .rc-edges-layer')
+  const worldSiblingMaxZ = Math.max(
+    ...[
+      '.dsh-resonance-canvas .rc-reader-frame',
+      ".dsh-resonance-canvas .rc-reader-frame[data-front='true']",
+      '.dsh-resonance-canvas .rc-annotation-node',
+      ".dsh-resonance-canvas .rc-annotation-node[data-front='true'],",
+      ".dsh-resonance-canvas .rc-annotation-node[data-editing='true']",
+      '.dsh-resonance-canvas .rc-marquee',
+      '.dsh-resonance-canvas .rc-model-focus-pill',
+      '.dsh-resonance-canvas .rc-inline-composer',
+    ].map(zIndexOf),
+  )
+  assert.ok(edgesZ > worldSiblingMaxZ, `Expected .rc-edges-layer z-index (${edgesZ}) > world siblings max (${worldSiblingMaxZ})`)
+
+  const edgesIdx = canvasSrc.indexOf('<EdgesLayer')
+  const readerIdx = canvasSrc.indexOf('<ReaderFrame')
+  const annIdx = canvasSrc.indexOf('<AnnotationNode')
+  const hudIdx = canvasSrc.indexOf('className="rc-hud-bar"')
+  assert.ok(readerIdx > 0 && annIdx > readerIdx && edgesIdx > annIdx && hudIdx > edgesIdx, 'EdgesLayer must be rendered last inside .rc-world')
+
+  const edgesBundle = await build({
+    entryPoints: [resolve(import.meta.dirname, '../src/client/canvas/EdgesLayer.tsx')],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+    plugins: [
+      {
+        name: 'stub-react',
+        setup(build) {
+          build.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, (args) => ({ path: args.path, namespace: 'stub-react' }))
+          build.onLoad({ filter: /.*/, namespace: 'stub-react' }, (args) => ({
+            contents: args.path === 'react'
+              ? 'export const memo = (fn) => fn;'
+              : 'export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "Fragment";',
+            loader: 'js',
+          }))
+        },
+      },
+    ],
+  })
+  const { EdgesLayer } = await import(`data:text/javascript;base64,${Buffer.from(edgesBundle.outputFiles[0].text).toString('base64')}`)
+  const a1Box = { x: 0, y: 0, width: 100, height: 60 }
+  const a2Box = { x: 200, y: 0, width: 100, height: 60 }
+  const a3Box = { x: 200, y: 120, width: 100, height: 60 }
+  const renderedEdges = EdgesLayer({
+    annotations: [
+      { id: 'a1', code: 'A1', author: 'user', text: '1', anchor: null, replyTo: [], status: 'saved', createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true } },
+      { id: 'a2', code: 'A2', author: 'model', text: '2', anchor: null, replyTo: ['a1'], status: 'saved', createdAt: 2, updatedAt: 2, layout: { x: 200, y: 0, pinned: true } },
+      { id: 'a3', code: 'A3', author: 'model', text: '3', anchor: null, replyTo: ['a1'], status: 'saved', createdAt: 3, updatedAt: 3, layout: { x: 200, y: 120, pinned: true } },
+    ],
+    materialsById: new Map(),
+    materialBoxes: new Map(),
+    materialGeometries: new Map(),
+    annotationBoxes: new Map([['a1', a1Box], ['a2', a2Box], ['a3', a3Box]]),
+    annotationAnchorBoxes: new Map([['a1', a1Box], ['a2', a2Box], ['a3', a3Box]]),
+    lineageEdges: new Set(['reply:a1->a2']),
+  })
+  const renderedPaths = renderedEdges.props.children[1]
+  assert.deepEqual(
+    renderedPaths.map((p: any) => p.props['data-state']),
+    ['dimmed', 'active'],
+    'Active lineage edges must paint after non-active edges',
+  )
   for (const leaked of ['Resize reader', 'Listing materials', 'Writing annotation', 'Thinking…']) {
     const occurrences = clientSource.split(leaked).length - 1
     assert.ok(occurrences <= 1, `Unexpected extra occurrence of "${leaked}" in client.js (${occurrences})`)
