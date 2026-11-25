@@ -1643,9 +1643,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     setFocusedId(id)
   }, [])
 
-  const handleCollapseMaterial = useCallback(async (id: string, excerpt?: string) => {
-    await runMutationRef.current({ kind: 'present', materialId: id, presentation: 'collapsed', excerpt }, 'presentError')
-    pushUndoRef.current({ kind: 'presentMaterial', materialId: id, before: 'expanded', after: 'collapsed', excerpt })
+  const handleCollapseMaterial = useCallback(async (id: string) => {
+    await runMutationRef.current({ kind: 'present', materialId: id, presentation: 'collapsed' }, 'presentError')
+    pushUndoRef.current({ kind: 'presentMaterial', materialId: id, before: 'expanded', after: 'collapsed' })
   }, [])
 
   const handleStartMoveAnnotation = useCallback((id: string, event: ReactPointerEvent<HTMLElement>) => {
@@ -1877,9 +1877,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             const box = materialBoxes.get(material.id)
             if (!box) return null
             const ownAnnotations = annotationsByMaterial.get(material.id) ?? EMPTY_ANNOTATIONS
-            const articleExcerpt = material.articleAnnotationId
-              ? (annotationsById.get(material.articleAnnotationId)?.text ?? '')
-              : ''
             return (
               <ReaderFrame
                 key={material.id}
@@ -1888,7 +1885,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 y={box.y}
                 width={box.width}
                 height={box.height}
-                articleExcerpt={articleExcerpt}
                 annotations={ownAnnotations}
                 focusedAnnotationId={focusedMaterialId === material.id ? focusedId : null}
                 selectedIds={selectedByMaterial.get(material.id) ?? EMPTY_STRING_SET}

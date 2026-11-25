@@ -74,6 +74,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(clientSource.includes('GlobalWorkerOptions'), false, 'PDF.js runtime must not be bundled in client.js')
   assert.equal(clientSource.includes('pdfjsVersion'), false, 'PDF.js runtime must not be bundled in client.js')
   assert.equal(clientSource.includes('data-reader-scroll'), false, 'Readers must be fully unrolled without internal scroll containers')
+  assert.equal(clientSource.includes('rc-collapse-popover'), false, 'Collapsing a paper must be immediate without an excerpt popover')
   assert.ok(clientSource.includes('rc-reader-toolbar'), 'Contextual floating reader toolbar must be present')
   assert.equal(
     /onToolbarState:\s*\(\w+\)\s*=>\s*onToolbarState\(/.test(clientSource),

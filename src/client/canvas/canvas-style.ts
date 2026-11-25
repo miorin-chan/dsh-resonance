@@ -257,15 +257,6 @@ export const canvasStyles = `
   flex-shrink: 0;
 }
 
-.dsh-resonance-canvas .rc-collapse-popover {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  padding: 10px;
-  border-block-end: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-base);
-}
-
 .dsh-resonance-canvas .rc-reader-body {
   position: relative;
   flex: 1 1 auto;

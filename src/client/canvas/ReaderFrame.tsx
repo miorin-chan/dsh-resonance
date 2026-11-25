@@ -34,7 +34,6 @@ export interface ReaderFrameProps {
   readonly y: number
   readonly width: number
   readonly height: number
-  readonly articleExcerpt: string
   readonly annotations: readonly Annotation[]
   readonly focusedAnnotationId: string | null
   readonly selectedIds: ReadonlySet<string>
@@ -62,7 +61,7 @@ export interface ReaderFrameProps {
   onSummonOne(annotationId: string): void
   onKeepAnnotation(id: string, revision: number): Promise<void>
   onDeleteAnnotation(id: string, revision: number): Promise<void>
-  onCollapse(materialId: string, excerpt?: string): Promise<void>
+  onCollapse(materialId: string): Promise<void>
   onGeometryChange(materialId: string, totalHeight: number, geometry: MaterialAnchorGeometry): void
   onPanToWorldRect(worldBox: Box, alignTop?: boolean): void
   onToolbarState(materialId: string, state: ReaderToolbarState | null): void
@@ -322,7 +321,7 @@ function InPlaceMicroBar({
 
 export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
   const {
-    material, x, y, width, height, articleExcerpt, annotations,
+    material, x, y, width, height, annotations,
     focusedAnnotationId, selectedIds, lineageActiveIds,
     focusRequest, dim, front, selecting = false, busy = false, running = false,
     camera, viewportSize, readMaterial, readPdfAsset,
@@ -338,8 +337,6 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
   const [reuploadError, setReuploadError] = useState<unknown>(null)
   const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [collapsing, setCollapsing] = useState(false)
-  const [excerpt, setExcerpt] = useState('')
   const [collapseBusy, setCollapseBusy] = useState(false)
 
   const frameRef = useRef<HTMLElement>(null)
@@ -427,11 +424,19 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
     }
   }, [material.backupState, content?.kind])
 
+  const submitCollapse = useCallback(async () => {
+    if (collapseBusy || busy) return
+    setCollapseBusy(true)
+    try {
+      await onCollapse(material.id)
+    } finally {
+      setCollapseBusy(false)
+    }
+  }, [collapseBusy, busy, material.id, onCollapse])
+
   const requestCollapse = useCallback(() => {
-    setExcerpt(articleExcerpt)
-    setCollapsing(true)
-    onPanToWorldRect({ x, y, width, height: 220 }, true)
-  }, [articleExcerpt, onPanToWorldRect, x, y, width])
+    void submitCollapse()
+  }, [submitCollapse])
 
   const requestCollapseRef = useRef(requestCollapse)
   requestCollapseRef.current = requestCollapse
@@ -479,17 +484,6 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
     } finally {
       setReuploadBusy(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
-    }
-  }
-
-  async function submitCollapse() {
-    if (collapseBusy) return
-    setCollapseBusy(true)
-    try {
-      await onCollapse(material.id, excerpt.trim() || undefined)
-      setCollapsing(false)
-    } finally {
-      setCollapseBusy(false)
     }
   }
 
@@ -565,47 +559,14 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
               type="button"
               className="rc-icon-btn"
               aria-label={t('collapseMaterial')}
-              aria-expanded={collapsing}
-              onClick={() => {
-                setExcerpt(articleExcerpt)
-                setCollapsing((open) => !open)
-              }}
+              disabled={collapseBusy || busy}
+              onClick={() => void submitCollapse()}
             >
               <IconChevronUpOutlineRegular size={14} />
             </button>
           </Tooltip>
         </div>
       </header>
-
-      {collapsing && (
-        <div className="rc-collapse-popover" onPointerDown={(e) => e.stopPropagation()}>
-          <textarea
-            className="rc-textarea"
-            rows={2}
-            autoFocus
-            value={excerpt}
-            placeholder={t('excerptPlaceholder')}
-            onChange={(e) => setExcerpt(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault()
-                void submitCollapse()
-              } else if (e.key === 'Escape') {
-                e.preventDefault()
-                setCollapsing(false)
-              }
-            }}
-          />
-          <div className="rc-popover-actions">
-            <Button variant="ghost" size="sm" onClick={() => setCollapsing(false)} disabled={collapseBusy}>
-              {t('cancel')}
-            </Button>
-            <Button variant="primary" size="sm" onClick={() => void submitCollapse()} disabled={collapseBusy}>
-              {t('collapseMaterial')}
-            </Button>
-          </div>
-        </div>
-      )}
 
       <div className="rc-reader-body" ref={bodyRef}>
         {content === null && <p className="rc-reader-status" role="status">{t('readerLoading')}</p>}

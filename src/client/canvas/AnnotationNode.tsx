@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { PointerEvent } from 'react'
 import {
   Button, FileTypeIcon, IconBranchOutlineRegular, IconCheckOutlineRegular,
-  IconCloseOutlineRegular, IconEditOutlineRegular, IconLinkOutlineRegular,
+  IconChevronDownOutlineRegular, IconCloseOutlineRegular, IconEditOutlineRegular, IconLinkOutlineRegular,
   IconThinkOutlineRegular, IconTrashOutlineRegular, MarkdownText,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Anchor, Annotation, AnnotationCode, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
@@ -309,17 +309,20 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
             <span className="rc-kind-label">{t('inPlaceMarksCount', { count: inPlaceCount })}</span>
           )}
           {material.presentation === 'collapsed' ? (
-            <Button
-              variant="outline"
-              size="sm"
+            <button
+              type="button"
+              className="rc-icon-btn rc-article-jump-btn"
+              title={t('expandReader')}
+              aria-label={t('expandReader')}
+              disabled={busy}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation()
                 void onExpandMaterial(material.id)
               }}
             >
-              {t('expandReader')}
-            </Button>
+              <IconChevronDownOutlineRegular size={14} />
+            </button>
           ) : (
             <button
               type="button"
