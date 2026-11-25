@@ -57,6 +57,7 @@ export const annotation = z.strictObject({
 })
 
 const presentation = z.enum(['expanded', 'collapsed'])
+export const materialBackupState = z.enum(['workspace', 'global', 'missing'])
 const materialFields = {
   id,
   code: materialCode,
@@ -152,7 +153,7 @@ export const inputFailure = z.strictObject({
 })
 
 export const snapshot = z.strictObject({
-  materials: z.array(z.strictObject(materialFields)),
+  materials: z.array(z.strictObject({ ...materialFields, backupState: materialBackupState.optional() })),
   annotations: z.array(annotation),
   activity: liveActivity,
   inputError: inputFailure.optional(),
@@ -171,6 +172,8 @@ export const mutation = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('keep'), ...change }),
   z.strictObject({ kind: z.literal('present'), materialId: id, presentation, excerpt: body.optional() }),
   z.strictObject({ kind: z.literal('replaceMaterial'), materialId: id, receiptId: z.string().min(1).max(256) }),
+  z.strictObject({ kind: z.literal('backupToWorkspace'), materialId: id.optional() }),
+  z.strictObject({ kind: z.literal('removeWorkspaceBackup'), materialId: id.optional() }),
   z.strictObject({ kind: z.literal('moveMaterial'), materialId: id, x: coord, y: coord }),
   z.strictObject({ kind: z.literal('resizeMaterial'), materialId: id, width: readerWidth, height: readerHeight }),
   z.strictObject({ kind: z.literal('moveAnnotation'), id, x: coord, y: coord }),

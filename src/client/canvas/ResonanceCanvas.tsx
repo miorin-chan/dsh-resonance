@@ -17,6 +17,7 @@ import { AnnotationIndex } from './AnnotationIndex.js'
 import { AnnotationNode } from './AnnotationNode.js'
 import { canvasStyles } from './canvas-style.js'
 import { EdgesLayer } from './EdgesLayer.js'
+import { MaterialsBackupPanel } from './MaterialsBackupPanel.js'
 import { ReaderFrame, type ReaderFocusRequest } from './ReaderFrame.js'
 import { ActivityDrawer, ModelFocusNode } from './ResonanceOverlay.js'
 import { SelectionBar } from './SelectionBar.js'
@@ -202,6 +203,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const [dismissedRunId, setDismissedRunId] = useState<string | null>(() => cachedView?.dismissedRunId ?? null)
   const [lastSummonIds, setLastSummonIds] = useState<readonly string[]>([])
   const [indexOpen, setIndexOpen] = useState(false)
+  const [backupPanelOpen, setBackupPanelOpen] = useState(false)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupError, setBackupError] = useState<unknown>(null)
   const [composerHintDismissed, setComposerHintDismissed] = useState(readComposerHintDismissed)
   const [undoStack, setUndoStack] = useState<readonly UndoEntry[]>([])
   const [redoStack, setRedoStack] = useState<readonly UndoEntry[]>([])
@@ -222,6 +226,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     [annotations, selectedIds],
   )
   const activeSelectedSet = useMemo(() => new Set(activeSelected.map((a) => a.id)), [activeSelected])
+  const backedMaterialsCount = useMemo(
+    () => materials.filter((m) => m.backupState === 'workspace').length,
+    [materials],
+  )
 
   const materialBoxes = useMemo(() => {
     const map = new Map<string, Box>()
@@ -1340,9 +1348,27 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
               className="rc-hud-btn"
               data-active={indexOpen || undefined}
               aria-expanded={indexOpen}
-              onClick={() => setIndexOpen((v) => !v)}
+              onClick={() => {
+                setBackupPanelOpen(false)
+                setIndexOpen((v) => !v)
+              }}
             >
               {t('annotationsIndex', { count: annotations.length })}
+            </button>
+          )}
+          {materials.length > 0 && (
+            <button
+              type="button"
+              className="rc-hud-btn"
+              data-active={backupPanelOpen || undefined}
+              aria-expanded={backupPanelOpen}
+              onClick={() => {
+                setIndexOpen(false)
+                setBackupError(null)
+                setBackupPanelOpen((v) => !v)
+              }}
+            >
+              {t('workspaceBackupsButton', { backed: backedMaterialsCount, total: materials.length })}
             </button>
           )}
           {materials.length > 0 && (
@@ -1495,6 +1521,52 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
               handleFocusAnnotation(id)
             }}
             onClose={() => setIndexOpen(false)}
+            t={t}
+          />
+        )}
+
+        {backupPanelOpen && materials.length > 0 && (
+          <MaterialsBackupPanel
+            materials={materials}
+            busy={backupBusy}
+            error={backupError}
+            onBackup={async (materialId) => {
+              if (backupBusy) return
+              setBackupBusy(true)
+              setBackupError(null)
+              try {
+                await api.mutate(materialId ? { kind: 'backupToWorkspace', materialId } : { kind: 'backupToWorkspace' })
+              } catch (error) {
+                setBackupError(error)
+              } finally {
+                setBackupBusy(false)
+              }
+            }}
+            onRemoveBackup={async (materialId) => {
+              if (backupBusy) return
+              setBackupBusy(true)
+              setBackupError(null)
+              try {
+                await api.mutate(materialId ? { kind: 'removeWorkspaceBackup', materialId } : { kind: 'removeWorkspaceBackup' })
+              } catch (error) {
+                setBackupError(error)
+              } finally {
+                setBackupBusy(false)
+              }
+            }}
+            onJump={(materialId) => {
+              const material = materialsById.get(materialId)
+              if (!material) return
+              if (material.presentation === 'expanded') {
+                setFrontMaterialId(materialId)
+                const mBox = materialBoxes.get(materialId)
+                if (mBox) panToBox(mBox)
+              } else if (material.articleAnnotationId) {
+                setFrontAnnotationId(material.articleAnnotationId)
+                handleFocusAnnotation(material.articleAnnotationId)
+              }
+            }}
+            onClose={() => setBackupPanelOpen(false)}
             t={t}
           />
         )}

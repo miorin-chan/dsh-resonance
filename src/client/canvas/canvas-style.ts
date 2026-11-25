@@ -1409,6 +1409,48 @@ export const canvasStyles = `
   text-align: center;
 }
 
+.dsh-resonance-canvas .rc-backup-panel {
+  width: min(380px, calc(100% - 28px));
+}
+
+.dsh-resonance-canvas .rc-backup-hint {
+  margin: 0;
+  font-size: 0.82em;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-resonance-canvas .rc-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dsh-resonance-canvas .rc-backup-row {
+  align-items: center;
+}
+
+.dsh-resonance-canvas .rc-backup-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+  font-size: 0.88em;
+}
+
+.dsh-resonance-canvas .rc-backup-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78em;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-resonance-canvas .rc-backup-row-action {
+  flex-shrink: 0;
+}
+
 .dsh-resonance-canvas .rc-composer-hint {
   pointer-events: auto;
   display: inline-flex;

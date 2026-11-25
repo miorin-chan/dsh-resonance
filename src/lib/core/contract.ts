@@ -61,6 +61,7 @@ export interface Annotation extends AnnotationInput {
 
 export type MaterialFormat = 'pdf' | 'markdown' | 'text' | 'image' | 'file'
 export type MaterialPresentation = 'expanded' | 'collapsed'
+export type MaterialBackupState = 'workspace' | 'global' | 'missing'
 
 export interface MaterialSummary {
   readonly id: string
@@ -72,6 +73,7 @@ export interface MaterialSummary {
   readonly presentation: MaterialPresentation
   readonly articleAnnotationId: string | null
   readonly layout: MaterialLayout
+  readonly backupState?: MaterialBackupState
 }
 
 export type RunFailureCode = 'max-tokens' | 'unfinished' | 'no-tool-calls' | 'session-closed' | 'error'
@@ -146,6 +148,8 @@ export type Mutation =
   | { readonly kind: 'delete' | 'markDeletion' | 'keep'; readonly id: string; readonly revision: number }
   | { readonly kind: 'present'; readonly materialId: string; readonly presentation: MaterialPresentation; readonly excerpt?: string }
   | { readonly kind: 'replaceMaterial'; readonly materialId: string; readonly receiptId: string }
+  | { readonly kind: 'backupToWorkspace'; readonly materialId?: string }
+  | { readonly kind: 'removeWorkspaceBackup'; readonly materialId?: string }
   | { readonly kind: 'moveMaterial'; readonly materialId: string; readonly x: number; readonly y: number }
   | { readonly kind: 'resizeMaterial'; readonly materialId: string; readonly width: number; readonly height: number }
   | { readonly kind: 'moveAnnotation'; readonly id: string; readonly x: number; readonly y: number }

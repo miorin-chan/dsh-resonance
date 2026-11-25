@@ -31,6 +31,7 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
   const stagedReceipts = new Map<string, any>()
   const boundReceipts = new Map<string, string[]>()
   const missingAttachments = new Set<string>()
+  const hostPaths = new Map<string, string>()
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const retired: unknown[] = []
   const deferredContexts: unknown[] = []
@@ -150,6 +151,12 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
       async saveImages(items: any[]) {
         return items.map((item, idx) => ({ attachmentId: `saved-${idx}`, mediaType: item.mediaType, bytes: item.data.byteLength, width: 10, height: 10 }))
       },
+      fileHostPath(ref: any) {
+        return hostPaths.get(ref.attachmentId)
+      },
+      imageHostPath(ref: any) {
+        return hostPaths.get(ref.attachmentId)
+      },
     },
     llm: {
       async resolveModelInfo() { return { inputModalities: ['text', 'image'] } },
@@ -180,6 +187,8 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
     rejectWrites(value: boolean) { failWrite = value },
     rejectGlobalReads(value: boolean) { failGlobalRead = value },
     markMissing(attachmentId: string) { missingAttachments.add(attachmentId) },
+    setHostPath(attachmentId: string, hostPath: string) { hostPaths.set(attachmentId, hostPath) },
+    clearHostPath(attachmentId: string) { hostPaths.delete(attachmentId) },
     stageUpload(receiptId: string, staged: any, bytes?: Uint8Array) {
       stagedReceipts.set(receiptId, staged)
       if (bytes !== undefined) storedFiles.set(staged.attachment.attachmentId, bytes)
@@ -941,5 +950,104 @@ test('missing source maps to material-source-missing, preserves container/annota
     { code: 'staged-upload-missing' },
   )
 
+  await fixture.close()
+})
+
+test('backupToWorkspace clones host paths or streams fallback bytes without touching global files and removeWorkspaceBackup cleans workspace copies', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-backup-ws-'))
+  const globalDir = mkdtempSync(join(tmpdir(), 'resonance-backup-global-'))
+  t.after(() => {
+    rmSync(workspace, { recursive: true, force: true })
+    rmSync(globalDir, { recursive: true, force: true })
+  })
+
+  const fixture = workbench('resonance', workspace)
+  await fixture.preStep([native(
+    { type: 'file', attachment: fixture.file },
+    { type: 'image', attachment: fixture.image },
+    textPart('Two materials'),
+  )])
+  const record = await fixture.readRecord()
+  const mdMat = record.materials[0]!
+  const imgMat = record.materials[1]!
+
+  // Real global host files for mdMat (and a vanished global host file later)
+  const globalMdPath = join(globalDir, 'paper-global')
+  writeFileSync(globalMdPath, fixture.fileBytes)
+  fixture.setHostPath(mdMat.attachmentId, globalMdPath)
+  // imgMat has no hostPath -> forces streaming/readOriginal fallback path
+  const missingHostPath = join(globalDir, 'missing-on-disk')
+
+  // Initial watch reports global state for both
+  const watchAc = new AbortController()
+  const stream = fixture.host.watch(fixture.agent.id, watchAc.signal)[Symbol.asyncIterator]()
+  const initialSnap = (await stream.next()).value
+  assert.deepEqual(initialSnap.materials.map((m: any) => m.backupState), ['global', 'global'])
+
+  // Single backup via CoW clone / host-path fast path
+  await fixture.host.mutate(fixture.agent.id, { kind: 'backupToWorkspace', materialId: mdMat.id }, signal)
+  const mdBackupPath = workspaceAttachmentPath(workspace, mdMat.attachmentId)!
+  assert.equal(existsSync(mdBackupPath), true)
+  assert.deepEqual(Uint8Array.from(readFileSync(mdBackupPath)), fixture.fileBytes)
+  assert.equal(existsSync(globalMdPath), true)
+  const snapAfterMd = (await stream.next()).value
+  assert.deepEqual(snapAfterMd.materials.map((m: any) => m.backupState), ['workspace', 'global'])
+
+  // Idempotent repeat backup keeps file intact
+  await fixture.host.mutate(fixture.agent.id, { kind: 'backupToWorkspace', materialId: mdMat.id }, signal)
+  assert.deepEqual(Uint8Array.from(readFileSync(mdBackupPath)), fixture.fileBytes)
+
+  // Streaming fallback backup for imgMat
+  await fixture.host.mutate(fixture.agent.id, { kind: 'backupToWorkspace', materialId: imgMat.id }, signal)
+  const imgBackupPath = workspaceAttachmentPath(workspace, imgMat.attachmentId)!
+  assert.equal(existsSync(imgBackupPath), true)
+  assert.deepEqual(Uint8Array.from(readFileSync(imgBackupPath)), fixture.imageBytes)
+  const snapAfterImg = (await stream.next()).value
+  assert.deepEqual(snapAfterImg.materials.map((m: any) => m.backupState), ['workspace', 'workspace'])
+
+  // Remove single workspace backup leaves global intact and flips backupState back to global
+  await fixture.host.mutate(fixture.agent.id, { kind: 'removeWorkspaceBackup', materialId: imgMat.id }, signal)
+  assert.equal(existsSync(imgBackupPath), false)
+  const snapAfterImgRemove = (await stream.next()).value
+  assert.deepEqual(snapAfterImgRemove.materials.map((m: any) => m.backupState), ['workspace', 'global'])
+
+  // If global file is missing, removing workspace backup transitions backupState to 'missing'
+  rmSync(globalMdPath)
+  fixture.markMissing(mdMat.attachmentId)
+  await fixture.host.mutate(fixture.agent.id, { kind: 'removeWorkspaceBackup', materialId: mdMat.id }, signal)
+  assert.equal(existsSync(mdBackupPath), false)
+  const snapAfterMdRemove = (await stream.next()).value
+  assert.deepEqual(snapAfterMdRemove.materials.map((m: any) => m.backupState), ['missing', 'global'])
+
+  // Batch backup skips missing M1 and still backs up available M2; single missing material rejects loudly
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, { kind: 'backupToWorkspace', materialId: mdMat.id }, signal),
+    { code: 'material-source-missing' },
+  )
+  await fixture.host.mutate(fixture.agent.id, { kind: 'backupToWorkspace' }, signal)
+  assert.equal(existsSync(imgBackupPath), true)
+  assert.equal(existsSync(mdBackupPath), false)
+  const snapAfterBatch = (await stream.next()).value
+  assert.deepEqual(snapAfterBatch.materials.map((m: any) => m.backupState), ['missing', 'workspace'])
+
+  // Batch removeWorkspaceBackup cleans all workspace copies; batch backup when all missing rejects
+  fixture.setHostPath(imgMat.attachmentId, missingHostPath)
+  fixture.markMissing(imgMat.attachmentId)
+  await fixture.host.mutate(fixture.agent.id, { kind: 'removeWorkspaceBackup' }, signal)
+  assert.equal(existsSync(imgBackupPath), false)
+  const snapAllMissing = (await stream.next()).value
+  assert.deepEqual(snapAllMissing.materials.map((m: any) => m.backupState), ['missing', 'missing'])
+
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, { kind: 'backupToWorkspace' }, signal),
+    { code: 'material-source-missing' },
+  )
+
+  // Schema checks for new backup mutations
+  assert.equal(mutation.safeParse({ kind: 'backupToWorkspace' }).success, true)
+  assert.equal(mutation.safeParse({ kind: 'backupToWorkspace', materialId: mdMat.id }).success, true)
+  assert.equal(mutation.safeParse({ kind: 'removeWorkspaceBackup', materialId: 'not-a-uuid' }).success, false)
+
+  watchAc.abort()
   await fixture.close()
 })

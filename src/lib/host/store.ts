@@ -2,10 +2,10 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
-import type { WorkbenchSnapshot } from '../core/contract.js'
+import type { MaterialBackupState, WorkbenchSnapshot } from '../core/contract.js'
 import { WorkbenchError } from '../core/errors.js'
 import { emptyRecord } from '../core/graph.js'
-import { sessionRecord, type SessionRecord } from '../core/schema.js'
+import { sessionRecord, type SessionRecord, type StoredMaterial } from '../core/schema.js'
 
 export const STORAGE_VERSION = 1
 export const RESONANCE_DIR = join('.dsh', 'resonance')
@@ -122,6 +122,7 @@ export class WorkbenchStore {
     cwd: string,
     state: () => Pick<WorkbenchSnapshot, 'activity' | 'inputError'>,
     callerSignal: AbortSignal,
+    projectMaterial?: (material: StoredMaterial) => Promise<MaterialBackupState | undefined> | MaterialBackupState | undefined,
   ): AsyncIterable<WorkbenchSnapshot> {
     sessionFilePath(cwd, id)
     const signal = AbortSignal.any([callerSignal, this.lifetime.signal])
@@ -150,8 +151,13 @@ export class WorkbenchStore {
           throw error
         }
         if (signal.aborted) return
+        const materials = await Promise.all(record.materials.map(async ({ attachmentId, image, ...material }, index) => {
+          const backupState = projectMaterial ? await projectMaterial(record.materials[index]!) : undefined
+          return backupState !== undefined ? { ...material, backupState } : material
+        }))
+        if (signal.aborted) return
         yield {
-          materials: record.materials.map(({ attachmentId, image, ...material }) => material),
+          materials,
           annotations: record.annotations,
           ...state(),
         }

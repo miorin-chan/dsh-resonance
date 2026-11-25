@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
-import { basename, extname, isAbsolute, resolve } from 'node:path'
+import { constants, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, extname, isAbsolute, resolve } from 'node:path'
 import type { AttachmentStore, FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
-import { BYTE_LIMIT, type MaterialFormat } from '../core/contract.js'
+import { BYTE_LIMIT, type MaterialBackupState, type MaterialFormat } from '../core/contract.js'
 import { WorkbenchError } from '../core/errors.js'
 import { mentionFallbackPaths, type FileMentionCandidate } from '../core/mentions.js'
 import type { StoredMaterial } from '../core/schema.js'
@@ -124,6 +124,90 @@ export async function readOriginal(
     }
     throw error
   }
+}
+
+function resolveGlobalHostPath(attachments: AttachmentStore, material: StoredMaterial): string | undefined {
+  try {
+    if (material.image !== undefined) {
+      return attachments.imageHostPath?.({
+        ...material.image,
+        attachmentId: material.attachmentId as ImageAttachmentRef['attachmentId'],
+        name: material.name,
+        bytes: material.bytes,
+      })
+    }
+    return attachments.fileHostPath?.({
+      attachmentId: material.attachmentId as FileAttachmentRef['attachmentId'],
+      name: material.name,
+      bytes: material.bytes,
+    })
+  } catch {
+    return undefined
+  }
+}
+
+export async function inspectMaterialBackupState(
+  attachments: AttachmentStore,
+  material: StoredMaterial,
+  workspaceCwd: string,
+): Promise<MaterialBackupState> {
+  const backupPath = workspaceAttachmentPath(workspaceCwd, material.attachmentId)
+  if (backupPath !== null) {
+    const size = await statRegularFileSize(backupPath)
+    if (size === material.bytes) return 'workspace'
+  }
+  const hostPath = resolveGlobalHostPath(attachments, material)
+  if (hostPath !== undefined) {
+    const size = await statRegularFileSize(hostPath)
+    return size !== null ? 'global' : 'missing'
+  }
+  return 'global'
+}
+
+export async function backupMaterialToWorkspace(
+  attachments: AttachmentStore,
+  material: StoredMaterial,
+  workspaceCwd: string,
+  signal: AbortSignal,
+): Promise<'already-backed-up' | 'cloned' | 'copied'> {
+  signal.throwIfAborted()
+  const targetPath = workspaceAttachmentPath(workspaceCwd, material.attachmentId)
+  if (targetPath === null) {
+    throw new WorkbenchError('material-source-missing', 'The original file is missing.')
+  }
+  if ((await statRegularFileSize(targetPath)) === material.bytes) {
+    return 'already-backed-up'
+  }
+  await mkdir(dirname(targetPath), { recursive: true })
+  const tempPath = `${targetPath}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    const hostPath = resolveGlobalHostPath(attachments, material)
+    if (hostPath !== undefined && (await statRegularFileSize(hostPath)) === material.bytes) {
+      await copyFile(hostPath, tempPath, constants.COPYFILE_FICLONE)
+      signal.throwIfAborted()
+      await rename(tempPath, targetPath)
+      return 'cloned'
+    }
+    const bytes = await readOriginal(attachments, material, signal)
+    await writeFile(tempPath, bytes, { flag: 'wx' })
+    signal.throwIfAborted()
+    await rename(tempPath, targetPath)
+    return 'copied'
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+export async function removeMaterialWorkspaceBackup(
+  material: StoredMaterial,
+  workspaceCwd: string,
+): Promise<boolean> {
+  const targetPath = workspaceAttachmentPath(workspaceCwd, material.attachmentId)
+  if (targetPath === null) return false
+  const existed = (await statRegularFileSize(targetPath)) !== null
+  await rm(targetPath, { force: true })
+  return existed
 }
 
 const MISSING_FILE_CODES = new Set(['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'EINVAL'])

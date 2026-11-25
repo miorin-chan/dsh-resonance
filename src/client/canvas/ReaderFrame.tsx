@@ -223,6 +223,14 @@ export function ReaderFrame(props: ReaderFrameProps) {
     }
   }, [content])
 
+  useEffect(() => {
+    if (material.backupState === 'missing' && content !== null && content.kind !== 'missing') {
+      setReloadSeq((n) => n + 1)
+    } else if (content?.kind === 'missing' && material.backupState !== undefined && material.backupState !== 'missing') {
+      setReloadSeq((n) => n + 1)
+    }
+  }, [material.backupState, content?.kind])
+
   async function handleReuploadFile(file: File | null | undefined) {
     if (!file || reuploadBusy) return
     setReuploadBusy(true)

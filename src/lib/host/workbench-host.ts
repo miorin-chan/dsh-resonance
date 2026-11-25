@@ -20,7 +20,10 @@ import { applyResolvedMentions, scanFileMentions } from '../core/mentions.js'
 import { mutation, type SessionRecord } from '../core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from '../core/turn.js'
 import { ActivityTracker } from './activity.js'
-import { describeFile, describeImage, ingestHostFile, readOriginal, resolveCandidateFile } from './materials.js'
+import {
+  backupMaterialToWorkspace, describeFile, describeImage, ingestHostFile,
+  inspectMaterialBackupState, readOriginal, removeMaterialWorkspaceBackup, resolveCandidateFile,
+} from './materials.js'
 import { readPdfAsset } from './pdf-assets.js'
 import type { WorkbenchStore } from './store.js'
 
@@ -82,7 +85,7 @@ export class WorkbenchHost {
       const activity = this.activity.snapshot(id)
       const inputError = this.inputFailures.get(id)?.values().next().value
       return inputError === undefined ? { activity } : { activity, inputError }
-    }, signal)
+    }, signal, (material) => inspectMaterialBackupState(this.ctx.attachments, material, cwd))
   }
 
   async readMaterial(id: SessionId, materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
@@ -146,6 +149,51 @@ export class WorkbenchHost {
         binding.commit()
         this.ctx.fileUploads.retirePrompt(agent, token)
       }
+      return
+    }
+    if (operation.kind === 'backupToWorkspace') {
+      await this.store.serial(id, signal, async () => {
+        const record = await this.store.read(id, cwd, signal)
+        const targets = operation.materialId !== undefined
+          ? [resolveMaterial(record, operation.materialId)]
+          : record.materials
+        let succeeded = 0
+        let firstMissingError: unknown = null
+        try {
+          for (const material of targets) {
+            try {
+              await backupMaterialToWorkspace(this.ctx.attachments, material, cwd, signal)
+              succeeded++
+            } catch (error) {
+              if (operation.materialId !== undefined || classifyWorkbenchError(error)?.code !== 'material-source-missing') {
+                throw error
+              }
+              firstMissingError ??= error
+            }
+          }
+          if (succeeded === 0 && firstMissingError !== null) {
+            throw firstMissingError
+          }
+        } finally {
+          this.store.notify(id)
+        }
+      })
+      return
+    }
+    if (operation.kind === 'removeWorkspaceBackup') {
+      await this.store.serial(id, signal, async () => {
+        const record = await this.store.read(id, cwd, signal)
+        const targets = operation.materialId !== undefined
+          ? [resolveMaterial(record, operation.materialId)]
+          : record.materials
+        try {
+          for (const material of targets) {
+            await removeMaterialWorkspaceBackup(material, cwd)
+          }
+        } finally {
+          this.store.notify(id)
+        }
+      })
       return
     }
     await this.store.update(id, cwd, signal, async (record) => {
