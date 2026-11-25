@@ -9,7 +9,8 @@ import {
 } from '../lib/core/graph.js'
 import {
   boxIntersectsRect, boxVisibleInViewport, clampZoom, cubicEdgePath, descendantIdsOf,
-  findTextAnchorMatch, fitBoundsCamera, focusWorldPoint, lineageOf, screenToWorld, zoomAtPoint,
+  findPageSearchMatches, findTextAnchorMatch, fitBoundsCamera, focusWorldPoint, lineageOf,
+  screenToWorld, zoomAtPoint,
 } from '../lib/core/geometry.js'
 import { estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
@@ -242,6 +243,19 @@ test('geometry helpers convert coordinates, zoom around cursor, fit bounds, buil
     secondIdx,
   )
   assert.equal(findTextAnchorMatch(mdSource, 'missing phrase'), null)
+
+  // Cross-page PDF search returns ordered hits with contextual snippets and respects limit
+  const pages = [
+    { page: 1, text: 'Introduction to Resonance Canvas and spatial reading.' },
+    { page: 2, text: 'No hits on this page.' },
+    { page: 3, text: 'Evaluating RESONANCE performance and resonance latency.' },
+  ]
+  const hits = findPageSearchMatches(pages, 'resonance')
+  assert.equal(hits.length, 3)
+  assert.deepEqual(hits.map((h) => h.page), [1, 3, 3])
+  assert.match(hits[0]!.snippet, /Resonance Canvas/)
+  assert.equal(findPageSearchMatches(pages, '   ').length, 0)
+  assert.equal(findPageSearchMatches(pages, 'resonance', 2).length, 2)
 })
 
 test('scanFileMentions and applyResolvedMentions handle standalone, inline, quoted, and ignored mentions', () => {

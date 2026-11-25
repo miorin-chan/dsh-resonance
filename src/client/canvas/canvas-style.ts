@@ -318,6 +318,115 @@ export const canvasStyles = `
   background: var(--dsw-alias-bg-document-preview);
 }
 
+.dsh-resonance-canvas .rc-page-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.8em;
+}
+
+.dsh-resonance-canvas .rc-page-input {
+  width: 38px;
+  padding: 2px 5px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-resonance-canvas .rc-pdf-sticky-bar {
+  position: sticky;
+  inset-block-start: 0;
+  align-self: stretch;
+  z-index: 6;
+  display: grid;
+  gap: 6px;
+  margin: -4px -6px 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-card-fill);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.dsh-resonance-canvas .rc-pdf-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dsh-resonance-canvas .rc-pdf-search-input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 0.85em;
+}
+
+.dsh-resonance-canvas .rc-search-status {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-resonance-canvas .rc-pdf-outline-panel {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-block-size: 200px;
+  overflow-y: auto;
+  display: grid;
+  gap: 2px;
+}
+
+.dsh-resonance-canvas .rc-pdf-outline-item {
+  width: 100%;
+  text-align: start;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 0.84em;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-resonance-canvas .rc-pdf-outline-item:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dsh-resonance-canvas .rc-pdf-outline-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dsh-resonance-canvas .rc-search-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.dsh-resonance-canvas .rc-search-hit {
+  position: absolute;
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #f59e0b) 32%, transparent);
+  border-radius: 2px;
+}
+
+.dsh-resonance-canvas .rc-search-hit[data-active='true'] {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent);
+  outline: 1.5px solid var(--dsw-alias-state-business-primary);
+}
+
 .dsh-resonance-canvas .rc-pdf-page-wrap {
   display: flex;
   flex-direction: column;

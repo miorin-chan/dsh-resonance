@@ -365,3 +365,36 @@ export function findTextAnchorMatch(
   }
   return bestIdx
 }
+
+export interface PdfSearchMatch {
+  readonly page: number
+  readonly index: number
+  readonly snippet: string
+}
+
+export function findPageSearchMatches(
+  pages: readonly { readonly page: number; readonly text: string }[],
+  query: string,
+  limit = 200,
+): readonly PdfSearchMatch[] {
+  const trimmed = query.trim()
+  if (!trimmed || limit <= 0) return []
+  const needle = trimmed.toLowerCase()
+  const matches: PdfSearchMatch[] = []
+  for (const entry of pages) {
+    const lower = entry.text.toLowerCase()
+    let pos = 0
+    while (pos <= lower.length - needle.length) {
+      const idx = lower.indexOf(needle, pos)
+      if (idx < 0) break
+      const start = Math.max(0, idx - 24)
+      const end = Math.min(entry.text.length, idx + trimmed.length + 24)
+      const rawSnippet = entry.text.slice(start, end).replace(/\s+/g, ' ').trim()
+      const snippet = `${start > 0 ? '…' : ''}${rawSnippet}${end < entry.text.length ? '…' : ''}`
+      matches.push({ page: entry.page, index: idx, snippet })
+      if (matches.length >= limit) return matches
+      pos = idx + Math.max(1, needle.length)
+    }
+  }
+  return matches
+}

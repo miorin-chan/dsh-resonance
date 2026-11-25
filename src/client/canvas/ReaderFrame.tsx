@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode, RefObject } from 'react'
 import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask, TextLayer } from 'pdfjs-dist'
 import { MAX_QUOTE, type Anchor, type Annotation, type MaterialSummary, type Rect, type WorkbenchApi } from '../../lib/core/contract.js'
-import { findTextAnchorMatch } from '../../lib/core/geometry.js'
+import { findPageSearchMatches, findTextAnchorMatch, type PdfSearchMatch } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import {
   Button, FileTypeIcon, fileSizeText, IconChevronUpOutlineRegular,
@@ -72,7 +72,7 @@ function selectedRange(root: HTMLElement | null): Range | null {
   return root.contains(range.startContainer) && root.contains(range.endContainer) ? range : null
 }
 
-function scrollIntoReaderContainer(target: HTMLElement | null, block: 'center' | 'nearest' = 'center'): void {
+function scrollIntoReaderContainer(target: HTMLElement | null, block: 'start' | 'center' | 'nearest' = 'center'): void {
   if (!target) return
   const host = target.closest('[data-reader-scroll]') as HTMLElement | null
   if (!host) return
@@ -83,7 +83,9 @@ function scrollIntoReaderContainer(target: HTMLElement | null, block: 'center' |
   const relTop = (targetRect.top - hostRect.top) / scale
   const relHeight = targetRect.height / scale
   if (block === 'nearest' && relTop >= 8 && relTop + relHeight <= host.clientHeight - 8) return
-  const desiredTop = host.scrollTop + relTop - (host.clientHeight - relHeight) / 2
+  const desiredTop = block === 'start'
+    ? host.scrollTop + relTop - 12
+    : host.scrollTop + relTop - (host.clientHeight - relHeight) / 2
   host.scrollTop = Math.max(0, Math.min(host.scrollHeight - host.clientHeight, desiredTop))
 }
 
@@ -608,6 +610,102 @@ type PdfDocState = {
   readonly pageSizes: readonly { width: number; height: number }[]
 }
 
+interface FlatOutlineItem {
+  readonly title: string
+  readonly dest: string | unknown[] | null
+  readonly depth: number
+}
+
+function flattenOutline(
+  nodes: readonly { title?: string; dest?: string | unknown[] | null; items?: readonly unknown[] }[] | null | undefined,
+  depth = 0,
+  out: FlatOutlineItem[] = [],
+): FlatOutlineItem[] {
+  if (!Array.isArray(nodes)) return out
+  for (const node of nodes) {
+    const title = typeof node.title === 'string' ? node.title.trim() : ''
+    if (title) {
+      out.push({ title, dest: node.dest ?? null, depth: Math.min(depth, 4) })
+    }
+    if (Array.isArray(node.items) && node.items.length > 0) {
+      flattenOutline(node.items as typeof nodes, depth + 1, out)
+    }
+  }
+  return out
+}
+
+function findTextLayerMatchRects(
+  layer: HTMLElement,
+  bounds: DOMRectReadOnly,
+  query: string,
+): Rect[][] {
+  const trimmed = query.trim()
+  if (!trimmed || !(bounds.width > 0 && bounds.height > 0)) return []
+
+  const walker = layer.ownerDocument.createTreeWalker(layer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (node) => (node.nodeType === Node.TEXT_NODE || node.nodeName === 'BR'
+      ? NodeFilter.FILTER_ACCEPT
+      : NodeFilter.FILTER_SKIP),
+  })
+  const segments: { readonly node: Text; readonly start: number; readonly end: number }[] = []
+  let full = ''
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeName === 'BR') {
+      if (full && !/\s$/.test(full)) full += ' '
+      continue
+    }
+    const textNode = node as Text
+    const data = textNode.data
+    if (!data) continue
+    if (full && !/\s$/.test(full) && !/^\s/.test(data)) {
+      const prevEl = segments.at(-1)?.node.parentElement
+      if (prevEl && prevEl !== textNode.parentElement) full += ' '
+    }
+    const start = full.length
+    full += data
+    segments.push({ node: textNode, start, end: full.length })
+  }
+  if (!full) return []
+
+  const lower = full.toLowerCase()
+  const needle = trimmed.toLowerCase()
+  const occurrences: Rect[][] = []
+  const range = layer.ownerDocument.createRange()
+
+  const locate = (offset: number): { node: Text; offset: number } | null => {
+    for (const seg of segments) {
+      if (offset >= seg.start && offset <= seg.end) {
+        return { node: seg.node, offset: offset - seg.start }
+      }
+    }
+    return null
+  }
+
+  let cursor = 0
+  while (cursor <= lower.length - needle.length && occurrences.length < 100) {
+    const idx = lower.indexOf(needle, cursor)
+    if (idx < 0) break
+    const endIdx = idx + trimmed.length
+    const startPos = locate(idx)
+    const endPos = locate(endIdx)
+    if (startPos && endPos) {
+      try {
+        range.setStart(startPos.node, startPos.offset)
+        range.setEnd(endPos.node, endPos.offset)
+        const rects = Array.from(range.getClientRects(), (rect) => rectBetween(
+          normalizedPoint(rect.left, rect.top, bounds),
+          normalizedPoint(rect.right, rect.bottom, bounds),
+        )).filter((rect) => rect.width > 0 && rect.height > 0)
+        if (rects.length > 0) occurrences.push(rects)
+      } catch {
+        // Ignore cross-boundary range errors
+      }
+    }
+    cursor = idx + Math.max(1, needle.length)
+  }
+  return occurrences
+}
+
 function PdfViewer({
   material, bytes, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
   focusRequest, canvasZoom = 1, readPdfAsset, setToolbar, onCreateAnchor, onFocusAnnotation, t,
@@ -630,6 +728,17 @@ function PdfViewer({
   const [readerZoom, setReaderZoom] = useState(1)
   const [containerWidth, setContainerWidth] = useState(540)
   const [regionMode, setRegionMode] = useState(false)
+  const [currentPage, setCurrentPage] = useState(1)
+  const [pageInput, setPageInput] = useState('1')
+  const pageInputRef = useRef<HTMLInputElement>(null)
+  const [outline, setOutline] = useState<readonly FlatOutlineItem[]>([])
+  const [outlineOpen, setOutlineOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchMatches, setSearchMatches] = useState<readonly PdfSearchMatch[]>([])
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0)
+  const [searchIndexing, setSearchIndexing] = useState(false)
+  const pageTextsRef = useRef<Map<number, string>>(new Map())
   const [selectedPageInfo, setSelectedPageInfo] = useState<{
     page: number
     layer: HTMLElement
@@ -659,6 +768,13 @@ function PdfViewer({
     let worker: PDFWorker | undefined
     let task: PDFDocumentLoadingTask | undefined
     let textLayerClass: PdfJsModule['TextLayer'] | undefined
+    pageTextsRef.current.clear()
+    setOutline([])
+    setOutlineOpen(false)
+    setSearchMatches([])
+    setActiveMatchIdx(0)
+    setCurrentPage(1)
+    setPageInput('1')
 
     function release() {
       worker?.destroy()
@@ -724,6 +840,10 @@ function PdfViewer({
         const firstSize = { width: firstVp.width, height: firstVp.height }
         const pageSizes = Array.from({ length: document.numPages }, () => ({ ...firstSize }))
         if (!lifetime.signal.aborted) setPdf({ document, pdfjs, pageSizes })
+
+        void document.getOutline().then((rawOutline) => {
+          if (!lifetime.signal.aborted) setOutline(flattenOutline(rawOutline))
+        }).catch(() => {})
       } catch {
         if (!lifetime.signal.aborted) setPdf('error')
         dispose()
@@ -732,6 +852,114 @@ function PdfViewer({
 
     return dispose
   }, [bytes, readPdfAsset, BinaryDataFactory])
+
+  const jumpToPage = useCallback((page: number) => {
+    if (!pdf || pdf === 'error') return
+    const clamped = Math.max(1, Math.min(pdf.document.numPages, Math.round(page)))
+    setCurrentPage(clamped)
+    setPageInput(String(clamped))
+    const pageEl = pageRefs.current.get(clamped)
+    scrollIntoReaderContainer(pageEl ?? null, 'start')
+  }, [pdf])
+
+  const jumpToMatch = useCallback((matches: readonly PdfSearchMatch[], index: number) => {
+    if (matches.length === 0) return
+    const wrapped = ((index % matches.length) + matches.length) % matches.length
+    setActiveMatchIdx(wrapped)
+    const match = matches[wrapped]!
+    setCurrentPage(match.page)
+    if (pageInputRef.current?.ownerDocument.activeElement !== pageInputRef.current) {
+      setPageInput(String(match.page))
+    }
+    scrollIntoReaderContainer(pageRefs.current.get(match.page) ?? null, 'center')
+  }, [])
+
+  useEffect(() => {
+    if (!pdf || pdf === 'error') return
+    const scrollHost = wellRef.current?.closest('[data-reader-scroll]') as HTMLElement | null
+    if (!scrollHost) return
+    let raf = 0
+    const syncCurrentPage = () => {
+      raf = 0
+      const hostRect = scrollHost.getBoundingClientRect()
+      const refY = hostRect.top + hostRect.height * 0.28
+      let bestPage = 1
+      let bestDist = Infinity
+      for (const [page, el] of pageRefs.current.entries()) {
+        const rect = el.getBoundingClientRect()
+        const dist = rect.top <= refY && rect.bottom >= refY
+          ? 0
+          : Math.min(Math.abs(rect.top - refY), Math.abs(rect.bottom - refY))
+        if (dist < bestDist) {
+          bestDist = dist
+          bestPage = page
+        }
+      }
+      setCurrentPage(bestPage)
+      if (pageInputRef.current?.ownerDocument.activeElement !== pageInputRef.current) {
+        setPageInput(String(bestPage))
+      }
+    }
+    const onScroll = () => {
+      if (!raf) raf = window.requestAnimationFrame(syncCurrentPage)
+    }
+    scrollHost.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf)
+      scrollHost.removeEventListener('scroll', onScroll)
+    }
+  }, [pdf])
+
+  useEffect(() => {
+    if (!searchOpen || !pdf || pdf === 'error') {
+      setSearchIndexing(false)
+      return
+    }
+    const query = searchQuery.trim()
+    if (!query) {
+      setSearchMatches([])
+      setActiveMatchIdx(0)
+      setSearchIndexing(false)
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setSearchIndexing(true)
+        try {
+          const total = pdf.document.numPages
+          const pages: { page: number; text: string }[] = []
+          for (let i = 1; i <= total; i++) {
+            if (cancelled) return
+            let text = pageTextsRef.current.get(i)
+            if (text === undefined) {
+              const p = await pdf.document.getPage(i)
+              if (cancelled) return
+              const content = await p.getTextContent()
+              text = content.items.flatMap((item) => ('str' in item ? [item.str + (item.hasEOL ? '\n' : ' ')] : [])).join('')
+              pageTextsRef.current.set(i, text)
+            }
+            pages.push({ page: i, text })
+          }
+          if (cancelled) return
+          const found = findPageSearchMatches(pages, query)
+          setSearchMatches(found)
+          if (found.length > 0) {
+            const near = found.findIndex((m) => m.page >= currentPage)
+            jumpToMatch(found, near >= 0 ? near : 0)
+          } else {
+            setActiveMatchIdx(0)
+          }
+        } finally {
+          if (!cancelled) setSearchIndexing(false)
+        }
+      })()
+    }, 160)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [searchOpen, searchQuery, pdf, jumpToMatch])
 
   useEffect(() => {
     const doc = wellRef.current?.ownerDocument
@@ -759,6 +987,10 @@ function PdfViewer({
     const anchor = focusRequest.annotation?.anchor
     const page = anchor && (anchor.kind === 'pdf-text' || anchor.kind === 'region') ? anchor.page : focusRequest.page
     if (page === undefined) return
+    setCurrentPage(page)
+    if (pageInputRef.current?.ownerDocument.activeElement !== pageInputRef.current) {
+      setPageInput(String(page))
+    }
     const pageEl = pageRefs.current.get(page)
     scrollIntoReaderContainer(pageEl ?? null, 'center')
   }, [focusRequest?.key, pdf])
@@ -778,10 +1010,88 @@ function PdfViewer({
   const highlightSelectionRef = useRef(highlightCurrentSelection)
   highlightSelectionRef.current = highlightCurrentSelection
 
+  const commitPageInput = useCallback(() => {
+    if (!pdf || pdf === 'error') return
+    const parsed = Number.parseInt(pageInput, 10)
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      jumpToPage(parsed)
+    } else {
+      setPageInput(String(currentPage))
+    }
+  }, [pdf, pageInput, currentPage, jumpToPage])
+
+  const openOutlineItem = useCallback(async (item: FlatOutlineItem) => {
+    if (!pdf || pdf === 'error' || !item.dest) return
+    try {
+      const resolved = typeof item.dest === 'string'
+        ? await pdf.document.getDestination(item.dest)
+        : item.dest
+      const ref = Array.isArray(resolved) ? resolved[0] : null
+      if (typeof ref === 'number') {
+        jumpToPage(ref + 1)
+        setOutlineOpen(false)
+      } else if (ref && typeof ref === 'object') {
+        const idx = await pdf.document.getPageIndex(ref as never)
+        jumpToPage(idx + 1)
+        setOutlineOpen(false)
+      }
+    } catch {
+      // Ignore unresolvable PDF destinations
+    }
+  }, [pdf, jumpToPage])
+
   useEffect(() => {
     const ready = pdf !== null && pdf !== 'error'
+    const totalPages = ready ? pdf.document.numPages : 0
     setToolbar(
       <>
+        {ready && totalPages > 1 && (
+          <div className="rc-page-jump">
+            <input
+              ref={pageInputRef}
+              type="text"
+              inputMode="numeric"
+              className="rc-page-input"
+              aria-label={t('pdfPageJump')}
+              value={pageInput}
+              onChange={(e) => setPageInput(e.currentTarget.value)}
+              onBlur={commitPageInput}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  commitPageInput()
+                  e.currentTarget.blur()
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setPageInput(String(currentPage))
+                  e.currentTarget.blur()
+                }
+              }}
+            />
+            <span className="rc-muted">/ {totalPages}</span>
+          </div>
+        )}
+        {ready && outline.length > 0 && (
+          <button
+            type="button"
+            className="rc-toolbar-btn"
+            data-active={outlineOpen || undefined}
+            aria-expanded={outlineOpen}
+            onClick={() => setOutlineOpen((v) => !v)}
+          >
+            {t('pdfOutline')}
+          </button>
+        )}
+        <button
+          type="button"
+          className="rc-toolbar-btn"
+          data-active={searchOpen || undefined}
+          aria-expanded={searchOpen}
+          disabled={!ready}
+          onClick={() => setSearchOpen((v) => !v)}
+        >
+          {t('pdfSearch')}
+        </button>
         <div className="rc-segmented">
           <button type="button" disabled={!ready} onClick={() => setReaderZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))} aria-label={t('zoomOut')}>−</button>
           <span className="rc-zoom-readout">{Math.round(readerZoom * 100)}%</span>
@@ -810,14 +1120,93 @@ function PdfViewer({
         </button>
       </>,
     )
-  }, [pdf, readerZoom, selectedPageInfo, regionMode, t, setToolbar])
+  }, [pdf, readerZoom, selectedPageInfo, regionMode, pageInput, currentPage, outline.length, outlineOpen, searchOpen, commitPageInput, t, setToolbar])
 
   if (!pdf) return <p className="rc-reader-status" role="status">{t('readerLoading')}</p>
   if (pdf === 'error') return <p className="rc-reader-status rc-error-text" role="alert">{t('readerError')}</p>
 
+  const activeMatch = searchOpen && searchMatches.length > 0 ? searchMatches[activeMatchIdx] : undefined
+  const activeQuery = searchOpen ? searchQuery.trim() : ''
+
   return (
     <div className="rc-pdf-continuous" ref={wellRef}>
-      {regionMode && <p className="rc-inline-notice" role="status">{t('regionInstructions')}</p>}
+      {(searchOpen || outlineOpen || regionMode) && (
+        <div className="rc-pdf-sticky-bar" onPointerDown={(e) => e.stopPropagation()}>
+          {regionMode && <p className="rc-inline-notice" role="status">{t('regionInstructions')}</p>}
+          {searchOpen && (
+            <div className="rc-pdf-search-bar">
+              <input
+                type="search"
+                className="rc-pdf-search-input"
+                autoFocus
+                placeholder={t('pdfSearchPlaceholder')}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    if (searchMatches.length > 0) jumpToMatch(searchMatches, activeMatchIdx + (e.shiftKey ? -1 : 1))
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setSearchOpen(false)
+                  }
+                }}
+              />
+              <span className="rc-muted rc-search-status">
+                {searchIndexing
+                  ? '…'
+                  : searchMatches.length > 0
+                    ? `${activeMatchIdx + 1}/${searchMatches.length}`
+                    : activeQuery
+                      ? t('pdfSearchEmpty')
+                      : ''}
+              </span>
+              <button
+                type="button"
+                className="rc-icon-btn"
+                aria-label={t('pdfPrevMatch')}
+                disabled={searchMatches.length === 0}
+                onClick={() => jumpToMatch(searchMatches, activeMatchIdx - 1)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="rc-icon-btn"
+                aria-label={t('pdfNextMatch')}
+                disabled={searchMatches.length === 0}
+                onClick={() => jumpToMatch(searchMatches, activeMatchIdx + 1)}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                className="rc-icon-btn"
+                aria-label={t('cancel')}
+                onClick={() => setSearchOpen(false)}
+              >
+                <IconCloseOutlineRegular size={14} />
+              </button>
+            </div>
+          )}
+          {outlineOpen && outline.length > 0 && (
+            <ul className="rc-pdf-outline-panel" aria-label={t('pdfOutline')}>
+              {outline.map((item, idx) => (
+                <li key={`${idx}:${item.title}`} style={{ paddingInlineStart: `${item.depth * 14}px` }}>
+                  <button
+                    type="button"
+                    className="rc-pdf-outline-item"
+                    disabled={!item.dest}
+                    onClick={() => void openOutlineItem(item)}
+                  >
+                    {item.title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {selectedPageInfo?.fab && (
         <button
           type="button"
@@ -836,6 +1225,9 @@ function PdfViewer({
         const pageAnnotations = annotations.filter(
           (a) => (a.anchor?.kind === 'pdf-text' || a.anchor?.kind === 'region') && a.anchor.page === pageNumber,
         )
+        const activeOccOnPage = activeMatch?.page === pageNumber
+          ? searchMatches.filter((m) => m.page === pageNumber).indexOf(activeMatch)
+          : -1
         return (
           <PdfPageItem
             key={pageNumber}
@@ -850,6 +1242,8 @@ function PdfViewer({
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
             focusRequestKey={focusRequest?.key}
+            searchQuery={activeQuery}
+            activeMatchOccurrence={activeOccOnPage}
             regionMode={regionMode}
             onPageSize={(page, size) => {
               setPdf((prev) => {
@@ -885,7 +1279,8 @@ function PdfViewer({
 
 function PdfPageItem({
   pdf, pageNumber, baseSize, scale, canvasZoom = 1, totalPages, annotations,
-  focusedAnnotationId, selectedIds, lineageActiveIds, focusRequestKey, regionMode,
+  focusedAnnotationId, selectedIds, lineageActiveIds, focusRequestKey,
+  searchQuery, activeMatchOccurrence, regionMode,
   onPageSize, registerPage, registerLayer, onAddRegion, onCancelRegion, onFocusAnnotation, t,
 }: {
   pdf: PdfDocState
@@ -899,6 +1294,8 @@ function PdfPageItem({
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
   focusRequestKey?: number
+  searchQuery: string
+  activeMatchOccurrence: number
   regionMode: boolean
   onPageSize(page: number, size: { width: number; height: number }): void
   registerPage(el: HTMLDivElement | null): void
@@ -912,10 +1309,12 @@ function PdfPageItem({
   const [proxy, setProxy] = useState<PDFPageProxy | null>(null)
   const [viewport, setViewport] = useState<PageViewport | null>(null)
   const [rendered, setRendered] = useState(false)
+  const [searchHits, setSearchHits] = useState<readonly (readonly Rect[])[]>([])
   const hostRef = useRef<HTMLDivElement | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
+  const activeHitRef = useRef<HTMLSpanElement | null>(null)
   const registerLayerRef = useRef(registerLayer)
   registerLayerRef.current = registerLayer
   const instructionsId = useId()
@@ -1019,6 +1418,22 @@ function PdfPageItem({
     }
   }, [visible, proxy, viewport, pdf, canvasZoom])
 
+  useLayoutEffect(() => {
+    const layer = textLayerRef.current
+    const surface = surfaceRef.current
+    if (!visible || !rendered || !searchQuery || !layer || !surface) {
+      setSearchHits([])
+      return
+    }
+    setSearchHits(findTextLayerMatchRects(layer, surface.getBoundingClientRect(), searchQuery))
+  }, [visible, rendered, searchQuery, scale, canvasZoom])
+
+  useLayoutEffect(() => {
+    if (activeMatchOccurrence >= 0 && activeHitRef.current) {
+      scrollIntoReaderContainer(activeHitRef.current, 'center')
+    }
+  }, [activeMatchOccurrence, searchHits])
+
   useEffect(() => () => { proxy?.cleanup() }, [proxy])
 
   return (
@@ -1048,6 +1463,22 @@ function PdfPageItem({
                 focusRequestKey={focusRequestKey}
                 onFocusAnnotation={onFocusAnnotation}
               />
+            )}
+            {rendered && searchHits.length > 0 && (
+              <div className="rc-search-overlay" aria-hidden="true">
+                {searchHits.map((rects, occIndex) => {
+                  const isActive = occIndex === activeMatchOccurrence
+                  return rects.map((rect, rectIndex) => (
+                    <span
+                      key={`${occIndex}:${rectIndex}`}
+                      className="rc-search-hit"
+                      data-active={isActive || undefined}
+                      ref={isActive && rectIndex === 0 ? activeHitRef : undefined}
+                      style={rectangleStyle(rect)}
+                    />
+                  ))
+                })}
+              </div>
             )}
             {regionMode && rendered && (
               <RegionCapture
