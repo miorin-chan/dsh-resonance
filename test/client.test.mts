@@ -102,6 +102,8 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.ok(readerStart > 0 && readerEnd > readerStart)
   const readerJsx = canvasSrc.slice(readerStart, readerEnd)
   assert.equal(/\bon[A-Z]\w*=\{(?:async )?\(/.test(readerJsx), false, 'ReaderFrame must receive stable memoized callbacks')
+  assert.equal(canvasSrc.includes('.backgroundPosition'), false, 'Dot grid backdrop must translate on GPU rather than repainting backgroundPosition')
+  assert.ok(pdfViewerSrc.includes('shouldRenderPdfBitmap') && pdfViewerSrc.includes('shouldMountPdfTextLayer'), 'PdfViewer must enforce distance LOD and lazy TextLayer mounting')
   assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
   assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')

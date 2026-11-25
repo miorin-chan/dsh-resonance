@@ -33,6 +33,8 @@ function resolveInsets(padding: number | ViewportInsets): Required<ViewportInset
 
 export const ZOOM_MIN = 0.1
 export const ZOOM_MAX = 2.5
+export const PDF_BITMAP_MIN_SCREEN_WIDTH = 280
+export const PDF_TEXT_LAYER_MIN_SCREEN_WIDTH = 300
 
 export function effectivePdfRenderZoom(cameraZoom: number): number {
   if (!Number.isFinite(cameraZoom)) return 1
@@ -45,6 +47,29 @@ export function effectivePdfRenderZoom(cameraZoom: number): number {
 
 export function shouldRenderPdfTextLayer(renderZoom: number, hasSearchQuery: boolean): boolean {
   return renderZoom >= 0.5 || hasSearchQuery
+}
+
+export function shouldRenderPdfBitmap(pageScreenWidth: number, hasSearchQuery: boolean): boolean {
+  return hasSearchQuery || (Number.isFinite(pageScreenWidth) && pageScreenWidth >= PDF_BITMAP_MIN_SCREEN_WIDTH)
+}
+
+export function shouldMountPdfTextLayer(
+  pageScreenWidth: number,
+  isActivePage: boolean,
+  hasSearchQuery: boolean,
+): boolean {
+  return hasSearchQuery || (
+    isActivePage
+    && Number.isFinite(pageScreenWidth)
+    && pageScreenWidth >= PDF_TEXT_LAYER_MIN_SCREEN_WIDTH
+  )
+}
+
+export function gridStepForZoom(zoom: number): number {
+  let step = 24 * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1)
+  while (step < 16) step *= 2
+  while (step > 48) step /= 2
+  return Math.round(step * 10) / 10
 }
 
 export interface PdfPageSlot {

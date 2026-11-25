@@ -8,7 +8,7 @@ import {
 import { classifyWorkbenchError } from '../../lib/core/errors.js'
 import {
   boxIntersectsRect, computePdfPageLayout, effectivePdfRenderZoom, findPageSearchMatches,
-  findTextAnchorMatch, screenToWorld, shouldRenderPdfTextLayer, visibleWorldRect,
+  findTextAnchorMatch, screenToWorld, shouldMountPdfTextLayer, shouldRenderPdfBitmap, visibleWorldRect,
   type Camera, type MaterialAnchorGeometry, type PdfSearchMatch,
 } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
@@ -1470,13 +1470,16 @@ const PdfViewer = memo(function PdfViewer({
     surface: HTMLElement
     fab: { readonly left: number; readonly top: number } | null
   } | null>(null)
+  const [activeTextPage, setActiveTextPage] = useState<number | null>(null)
+  const selectedPageInfoRef = useRef(selectedPageInfo)
+  selectedPageInfoRef.current = selectedPageInfo
   const wellRef = useRef<HTMLDivElement>(null)
   const layerRefs = useRef(new Map<number, { layer: HTMLElement; surface: HTMLElement }>())
   const BinaryDataFactory = useMemo(() => createPdfDataFactory(readPdfAsset), [readPdfAsset])
 
   useEffect(() => {
     const quantized = effectivePdfRenderZoom(activeCamera.zoom)
-    const timer = window.setTimeout(() => setRenderZoom(quantized), 140)
+    const timer = window.setTimeout(() => setRenderZoom(quantized), 200)
     return () => window.clearTimeout(timer)
   }, [activeCamera.zoom])
 
@@ -1885,6 +1888,14 @@ const PdfViewer = memo(function PdfViewer({
 
   const handleCancelRegion = useCallback(() => setRegionMode(false), [])
 
+  const handlePagePointerEnter = useCallback((page: number) => {
+    setActiveTextPage((prev) => (prev === page ? prev : page))
+  }, [])
+
+  const handlePdfPointerLeave = useCallback(() => {
+    if (!selectedPageInfoRef.current) setActiveTextPage(null)
+  }, [])
+
   const handlePanToMatchHit = useCallback((page: number, rect: Rect) => {
     const slot = layout?.pages[page - 1]
     if (!slot) return
@@ -1902,14 +1913,19 @@ const PdfViewer = memo(function PdfViewer({
 
   const activeMatch = searchOpen && searchMatches.length > 0 ? searchMatches[activeMatchIdx] : undefined
   const activeQuery = searchOpen ? searchQuery.trim() : ''
-  const enableTextLayer = shouldRenderPdfTextLayer(renderZoom, activeQuery.length > 0)
+  const hasSearchQuery = activeQuery.length > 0
   const padScreen = activeCamera.zoom < 0.5 ? 120 : 420
   const paddedVisibleWorld = activeViewport.width > 0 && activeViewport.height > 0
     ? visibleWorldRect(activeViewport.width, activeViewport.height, activeCamera, padScreen)
     : null
 
   return (
-    <div className="rc-pdf-continuous" ref={wellRef} style={{ height: layout.totalHeight }}>
+    <div
+      className="rc-pdf-continuous"
+      ref={wellRef}
+      style={{ height: layout.totalHeight }}
+      onPointerLeave={handlePdfPointerLeave}
+    >
       {selectedPageInfo?.fab && (
         <button
           type="button"
@@ -1929,9 +1945,13 @@ const PdfViewer = memo(function PdfViewer({
           width: slot.width,
           height: slot.height,
         }
-        const visible = paddedVisibleWorld
+        const inViewport = paddedVisibleWorld
           ? boxIntersectsRect(pageWorldBox, paddedVisibleWorld)
           : pageNumber <= 2
+        const pageScreenWidth = slot.width * activeCamera.zoom
+        const renderBitmap = inViewport && shouldRenderPdfBitmap(pageScreenWidth, hasSearchQuery)
+        const pageActiveForText = activeTextPage === pageNumber || selectedPageInfo?.page === pageNumber
+        const enableTextLayer = renderBitmap && shouldMountPdfTextLayer(pageScreenWidth, pageActiveForText, hasSearchQuery)
         const pageAnnotations = annotationsByPage.get(pageNumber) ?? EMPTY_ANNOTATIONS
         const pageFocusedId = pageAnnotations.length > 0 && focusedAnnotationId && pageAnnotations.some((a) => a.id === focusedAnnotationId)
           ? focusedAnnotationId
@@ -1948,7 +1968,8 @@ const PdfViewer = memo(function PdfViewer({
             renderQueue={renderQueue}
             pageNumber={pageNumber}
             slot={slot}
-            visible={visible}
+            inViewport={inViewport}
+            renderBitmap={renderBitmap}
             renderZoom={renderZoom}
             enableTextLayer={enableTextLayer}
             totalPages={pdf.document.numPages}
@@ -1964,6 +1985,7 @@ const PdfViewer = memo(function PdfViewer({
             regionMode={regionMode}
             onPageSize={handlePageSize}
             registerLayer={handleRegisterLayer}
+            onPagePointerEnter={handlePagePointerEnter}
             onAddRegion={handleAddRegion}
             onCancelRegion={handleCancelRegion}
             onFocusAnnotation={onFocusAnnotation}
@@ -1983,10 +2005,10 @@ const PdfViewer = memo(function PdfViewer({
 })
 
 const PdfPageItem = memo(function PdfPageItem({
-  pdf, renderQueue, pageNumber, slot, visible, renderZoom, enableTextLayer, totalPages, annotations,
+  pdf, renderQueue, pageNumber, slot, inViewport, renderBitmap, renderZoom, enableTextLayer, totalPages, annotations,
   focusedAnnotationId, selectedIds, lineageActiveIds, selecting, busy, running,
   searchQuery, activeMatchOccurrence, regionMode,
-  onPageSize, registerLayer, onAddRegion, onCancelRegion,
+  onPageSize, registerLayer, onPagePointerEnter, onAddRegion, onCancelRegion,
   onFocusAnnotation, onSelectToggle, onHoverAnnotation,
   onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation, onPanToMatchHit, t,
 }: {
@@ -1994,7 +2016,8 @@ const PdfPageItem = memo(function PdfPageItem({
   renderQueue: PdfRenderQueue
   pageNumber: number
   slot: { readonly page: number; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly surfaceY: number; readonly scale: number }
-  visible: boolean
+  inViewport: boolean
+  renderBitmap: boolean
   renderZoom: number
   enableTextLayer: boolean
   totalPages: number
@@ -2010,6 +2033,7 @@ const PdfPageItem = memo(function PdfPageItem({
   regionMode: boolean
   onPageSize(page: number, size: { width: number; height: number }): void
   registerLayer(page: number, refs: { layer: HTMLElement; surface: HTMLElement } | null): void
+  onPagePointerEnter(page: number): void
   onAddRegion(page: number, rect: Rect): void
   onCancelRegion(): void
   onFocusAnnotation(id: string): void
@@ -2024,7 +2048,8 @@ const PdfPageItem = memo(function PdfPageItem({
 }) {
   const [proxy, setProxy] = useState<PDFPageProxy | null>(null)
   const [viewport, setViewport] = useState<PageViewport | null>(null)
-  const [rendered, setRendered] = useState(false)
+  const [bitmapReady, setBitmapReady] = useState(false)
+  const [textLayerReady, setTextLayerReady] = useState(false)
   const [searchHits, setSearchHits] = useState<readonly (readonly Rect[])[]>([])
   const [altPreview, setAltPreview] = useState<Rect | null>(null)
   const altDragRef = useRef<{ readonly id: number; readonly start: Point } | null>(null)
@@ -2040,7 +2065,7 @@ const PdfPageItem = memo(function PdfPageItem({
   const { width, height, scale } = slot
 
   useEffect(() => {
-    if (!visible) return
+    if (!renderBitmap) return
     let cancelled = false
     void pdf.document.getPage(pageNumber).then((p) => {
       if (cancelled) return
@@ -2049,7 +2074,7 @@ const PdfPageItem = memo(function PdfPageItem({
       setProxy(p)
     })
     return () => { cancelled = true }
-  }, [visible, pdf, pageNumber])
+  }, [renderBitmap, pdf, pageNumber])
 
   useEffect(() => {
     if (!proxy) {
@@ -2060,20 +2085,22 @@ const PdfPageItem = memo(function PdfPageItem({
   }, [proxy, scale])
 
   useEffect(() => {
+    if (renderBitmap) return
     const bitmap = canvasRef.current
-    const layer = textLayerRef.current
-    const surface = surfaceRef.current
-    if (!visible || !proxy || !viewport || !bitmap || !layer || !surface) {
-      registerLayerRef.current(pageNumber, null)
-      return
+    if (bitmap && (bitmap.width !== 0 || bitmap.height !== 0)) {
+      bitmap.width = 0
+      bitmap.height = 0
     }
-    if (enableTextLayer) registerLayerRef.current(pageNumber, { layer, surface })
-    else registerLayerRef.current(pageNumber, null)
+    setBitmapReady(false)
+  }, [renderBitmap])
+
+  useEffect(() => {
+    const bitmap = canvasRef.current
+    if (!renderBitmap || !proxy || !viewport || !bitmap) return
 
     let disposed = false
     let task: RenderTask | undefined
-    let textLayer: TextLayer | undefined
-    setRendered(false)
+    let offscreen: HTMLCanvasElement | undefined
 
     void (async () => {
       let releaseSlot: (() => void) | undefined
@@ -2086,62 +2113,93 @@ const PdfPageItem = memo(function PdfPageItem({
           MAX_CANVAS_AXIS / viewport.height,
           Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height)),
         )
-        bitmap.width = Math.max(1, Math.floor(viewport.width * dpr))
-        bitmap.height = Math.max(1, Math.floor(viewport.height * dpr))
+        offscreen = bitmap.ownerDocument.createElement('canvas')
+        offscreen.width = Math.max(1, Math.floor(viewport.width * dpr))
+        offscreen.height = Math.max(1, Math.floor(viewport.height * dpr))
         task = proxy.render({
-          canvas: bitmap,
+          canvas: offscreen,
           viewport,
           annotationMode: pdf.pdfjs.AnnotationMode.DISABLE,
-          transform: [bitmap.width / viewport.width, 0, 0, bitmap.height / viewport.height, 0, 0],
+          transform: [offscreen.width / viewport.width, 0, 0, offscreen.height / viewport.height, 0, 0],
         })
         await task.promise
         task = undefined
+        if (!disposed) {
+          bitmap.width = offscreen.width
+          bitmap.height = offscreen.height
+          bitmap.getContext('2d')?.drawImage(offscreen, 0, 0)
+          setBitmapReady(true)
+        }
       } catch {
-        return
+        // Ignore cancelled/aborted page renders; keep previous bitmap intact
       } finally {
+        if (offscreen) {
+          offscreen.width = 0
+          offscreen.height = 0
+        }
         releaseSlot?.()
       }
-      if (disposed) return
-
-      if (enableTextLayer) {
-        try {
-          textLayer = new pdf.pdfjs.TextLayer({
-            textContentSource: proxy.streamTextContent(),
-            container: layer,
-            viewport,
-          })
-          const sideways = viewport.rotation % 180 !== 0
-          layer.style.width = `${sideways ? viewport.height : viewport.width}px`
-          layer.style.height = `${sideways ? viewport.width : viewport.height}px`
-          await textLayer.render()
-        } catch {
-          if (!disposed) layer.replaceChildren()
-        }
-      } else {
-        layer.replaceChildren()
-      }
-      if (!disposed) setRendered(true)
     })()
 
     return () => {
       disposed = true
       task?.cancel()
+    }
+  }, [renderBitmap, proxy, viewport, pdf, renderQueue, renderZoom])
+
+  useEffect(() => {
+    const layer = textLayerRef.current
+    const surface = surfaceRef.current
+    if (!renderBitmap || !enableTextLayer || !proxy || !viewport || !layer || !surface) {
+      if (layer) layer.replaceChildren()
+      setTextLayerReady(false)
+      registerLayerRef.current(pageNumber, null)
+      return
+    }
+    registerLayerRef.current(pageNumber, { layer, surface })
+
+    let disposed = false
+    let textLayer: TextLayer | undefined
+    setTextLayerReady(false)
+
+    void (async () => {
+      try {
+        textLayer = new pdf.pdfjs.TextLayer({
+          textContentSource: proxy.streamTextContent(),
+          container: layer,
+          viewport,
+        })
+        const sideways = viewport.rotation % 180 !== 0
+        layer.style.width = `${sideways ? viewport.height : viewport.width}px`
+        layer.style.height = `${sideways ? viewport.width : viewport.height}px`
+        await textLayer.render()
+        if (!disposed) setTextLayerReady(true)
+      } catch {
+        if (!disposed) {
+          layer.replaceChildren()
+          setTextLayerReady(false)
+        }
+      }
+    })()
+
+    return () => {
+      disposed = true
       textLayer?.cancel()
       layer.replaceChildren()
-      bitmap.width = bitmap.height = 0
+      setTextLayerReady(false)
       registerLayerRef.current(pageNumber, null)
     }
-  }, [visible, proxy, viewport, pdf, renderQueue, pageNumber, renderZoom, enableTextLayer])
+  }, [renderBitmap, enableTextLayer, proxy, viewport, pdf, pageNumber])
 
   useLayoutEffect(() => {
     const layer = textLayerRef.current
     const surface = surfaceRef.current
-    if (!visible || !rendered || !enableTextLayer || !searchQuery || !layer || !surface) {
+    if (!renderBitmap || !textLayerReady || !enableTextLayer || !searchQuery || !layer || !surface) {
       setSearchHits([])
       return
     }
     setSearchHits(findTextLayerMatchRects(layer, surface.getBoundingClientRect(), searchQuery))
-  }, [visible, rendered, enableTextLayer, searchQuery, scale, renderZoom])
+  }, [renderBitmap, textLayerReady, enableTextLayer, searchQuery, scale])
 
   const panMatchRef = useRef(onPanToMatchHit)
   panMatchRef.current = onPanToMatchHit
@@ -2151,7 +2209,14 @@ const PdfPageItem = memo(function PdfPageItem({
     if (firstRect) panMatchRef.current(pageNumber, firstRect)
   }, [activeMatchOccurrence, searchHits, pageNumber])
 
-  useEffect(() => () => { proxy?.cleanup() }, [proxy])
+  useEffect(() => () => {
+    const bitmap = canvasRef.current
+    if (bitmap) {
+      bitmap.width = 0
+      bitmap.height = 0
+    }
+    proxy?.cleanup()
+  }, [proxy])
 
   return (
     <div
@@ -2162,7 +2227,9 @@ const PdfPageItem = memo(function PdfPageItem({
       <div
         className="rc-pdf-surface"
         ref={surfaceRef}
+        data-lod={inViewport && !renderBitmap ? 'skeleton' : undefined}
         style={{ width, height }}
+        onPointerEnter={() => onPagePointerEnter(pageNumber)}
         onPointerDown={(event) => {
           if (regionMode || !event.altKey || event.button !== 0 || !event.isPrimary) return
           event.preventDefault()
@@ -2193,7 +2260,8 @@ const PdfPageItem = memo(function PdfPageItem({
           }
         }}
       >
-        {visible && (
+        {inViewport && !renderBitmap && <div className="rc-pdf-skeleton" aria-hidden="true" />}
+        {renderBitmap && (
           <>
             <canvas className="rc-pdf-bitmap" ref={canvasRef} aria-hidden="true" />
             <div
@@ -2201,50 +2269,50 @@ const PdfPageItem = memo(function PdfPageItem({
               ref={textLayerRef}
               style={{ '--total-scale-factor': (viewport?.scale ?? scale) * (viewport?.userUnit ?? 1) } as CSSProperties}
             />
-            {rendered && (
-              <PageHighlights
-                annotations={annotations}
-                focusedAnnotationId={focusedAnnotationId}
-                selectedIds={selectedIds}
-                lineageActiveIds={lineageActiveIds}
-                selecting={selecting}
-                busy={busy}
-                running={running}
-                onFocusAnnotation={onFocusAnnotation}
-                onSelectToggle={onSelectToggle}
-                onHoverAnnotation={onHoverAnnotation}
-                onStartReply={onStartReply}
-                onSummonOne={onSummonOne}
-                onKeepAnnotation={onKeepAnnotation}
-                onDeleteAnnotation={onDeleteAnnotation}
-                t={t}
-              />
-            )}
-            {rendered && searchHits.length > 0 && (
-              <div className="rc-search-overlay" aria-hidden="true">
-                {searchHits.map((rects, occIndex) => {
-                  const isActive = occIndex === activeMatchOccurrence
-                  return rects.map((rect, rectIndex) => (
-                    <span
-                      key={`${occIndex}:${rectIndex}`}
-                      className="rc-search-hit"
-                      data-active={isActive || undefined}
-                      style={rectangleStyle(rect)}
-                    />
-                  ))
-                })}
-              </div>
-            )}
-            {altPreview && <span aria-hidden="true" className="rc-region-preview" style={rectangleStyle(altPreview)} />}
-            {regionMode && rendered && (
-              <RegionCapture
-                t={t}
-                instructions={instructionsId}
-                cancel={onCancelRegion}
-                onAdd={(rect) => onAddRegion(pageNumber, rect)}
-              />
-            )}
           </>
+        )}
+        {inViewport && annotations.length > 0 && (
+          <PageHighlights
+            annotations={annotations}
+            focusedAnnotationId={focusedAnnotationId}
+            selectedIds={selectedIds}
+            lineageActiveIds={lineageActiveIds}
+            selecting={selecting}
+            busy={busy}
+            running={running}
+            onFocusAnnotation={onFocusAnnotation}
+            onSelectToggle={onSelectToggle}
+            onHoverAnnotation={onHoverAnnotation}
+            onStartReply={onStartReply}
+            onSummonOne={onSummonOne}
+            onKeepAnnotation={onKeepAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            t={t}
+          />
+        )}
+        {renderBitmap && textLayerReady && searchHits.length > 0 && (
+          <div className="rc-search-overlay" aria-hidden="true">
+            {searchHits.map((rects, occIndex) => {
+              const isActive = occIndex === activeMatchOccurrence
+              return rects.map((rect, rectIndex) => (
+                <span
+                  key={`${occIndex}:${rectIndex}`}
+                  className="rc-search-hit"
+                  data-active={isActive || undefined}
+                  style={rectangleStyle(rect)}
+                />
+              ))
+            })}
+          </div>
+        )}
+        {altPreview && <span aria-hidden="true" className="rc-region-preview" style={rectangleStyle(altPreview)} />}
+        {inViewport && regionMode && (
+          <RegionCapture
+            t={t}
+            instructions={instructionsId}
+            cancel={onCancelRegion}
+            onAdd={(rect) => onAddRegion(pageNumber, rect)}
+          />
         )}
       </div>
     </div>

@@ -8,7 +8,7 @@ import {
 } from '../../lib/core/contract.js'
 import {
   boxIntersectsRect, boxVisibleInViewport, clampZoom, descendantIdsOf, fitBoundsCamera, focusTopReadableCamera,
-  focusWorldPoint, lineageOf, screenToWorld, visibleWorldRect, zoomAtPoint,
+  focusWorldPoint, gridStepForZoom, lineageOf, screenToWorld, visibleWorldRect, zoomAtPoint,
   anchorWorldRect, type Camera, type MaterialAnchorGeometry, type ViewportInsets,
 } from '../../lib/core/geometry.js'
 import { computeTidyLayout, type Box, type TidyLayoutPlan } from '../../lib/core/layout.js'
@@ -311,6 +311,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const cameraRef = useRef(camera)
   const committedCameraRef = useRef(camera)
   const lastWorldZoomRef = useRef(camera.zoom)
+  const lastGridStepRef = useRef(gridStepForZoom(camera.zoom))
   const cameraRafRef = useRef(0)
   const cameraMovingRef = useRef(false)
   const cameraSettleTimerRef = useRef<number | undefined>(undefined)
@@ -793,8 +794,15 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       }
     }
     if (gridRef.current) {
-      gridRef.current.style.backgroundPosition = `${cam.x}px ${cam.y}px`
-      gridRef.current.style.backgroundSize = `${24 * cam.zoom}px ${24 * cam.zoom}px`
+      const targetStep = gridStepForZoom(cam.zoom)
+      if (!moving && lastGridStepRef.current !== targetStep) {
+        lastGridStepRef.current = targetStep
+        gridRef.current.style.backgroundSize = `${targetStep}px ${targetStep}px`
+      }
+      const step = lastGridStepRef.current
+      const ox = ((cam.x % step) + step) % step
+      const oy = ((cam.y % step) + step) % step
+      gridRef.current.style.transform = `translate3d(${ox}px, ${oy}px, 0)`
     }
     if (zoomReadoutRef.current) {
       zoomReadoutRef.current.textContent = `${Math.round(cam.zoom * 100)}%`
@@ -825,13 +833,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     cameraMovingRef.current = true
     const now = performance.now()
     const committed = committedCameraRef.current
+    const zoomChanged = Math.abs(next.zoom - committed.zoom) > 0.001
     if (
-      now - lastInteractiveSyncRef.current >= 160
-      && (
-        Math.abs(next.x - committed.x) >= 240
-        || Math.abs(next.y - committed.y) >= 240
-        || Math.abs(next.zoom - committed.zoom) >= 0.15
-      )
+      !zoomChanged
+      && now - lastInteractiveSyncRef.current >= 260
+      && (Math.abs(next.x - committed.x) >= 480 || Math.abs(next.y - committed.y) >= 480)
     ) {
       lastInteractiveSyncRef.current = now
       committedCameraRef.current = next
@@ -843,7 +849,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       applyCameraToDom(cameraRef.current, false)
       committedCameraRef.current = cameraRef.current
       setCamera(cameraRef.current)
-    }, 120)
+    }, 140)
   }, [applyCameraToDom])
 
   useEffect(() => () => {
@@ -1818,6 +1824,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const focusedMaterialId = focusedId ? (annotationsById.get(focusedId)?.anchor?.materialId ?? null) : null
   const edgeStrokeWidth = Math.round(Math.min(4.5, Math.max(1.4, 1.6 / Math.max(0.35, Math.min(1, camera.zoom)))) * 10) / 10
   const liveCamera = cameraRef.current
+  const gridStep = lastGridStepRef.current
 
   // @deepseek-ai/dsh-client-ui-conversation 0.2.2-rc.5, ConversationRoot.module.css:
   // opts this view into full-bleed viewport sizing with the native composer overlaid at bottom.
@@ -1837,8 +1844,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           ref={gridRef}
           className="rc-grid-backdrop"
           style={{
-            backgroundPosition: `${liveCamera.x}px ${liveCamera.y}px`,
-            backgroundSize: `${24 * liveCamera.zoom}px ${24 * liveCamera.zoom}px`,
+            backgroundSize: `${gridStep}px ${gridStep}px`,
+            transform: `translate3d(${((liveCamera.x % gridStep) + gridStep) % gridStep}px, ${((liveCamera.y % gridStep) + gridStep) % gridStep}px, 0)`,
           }}
         />
 

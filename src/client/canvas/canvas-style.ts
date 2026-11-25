@@ -35,9 +35,11 @@ export const canvasStyles = `
 
 .dsh-resonance-canvas .rc-grid-backdrop {
   position: absolute;
-  inset: 0;
+  inset: -64px;
   pointer-events: none;
   background-image: radial-gradient(circle, var(--dsw-alias-border-l2) 1px, transparent 1px);
+  background-position: 64px 64px;
+  will-change: transform;
   opacity: 0.55;
 }
 
@@ -558,6 +560,24 @@ export const canvasStyles = `
   display: block;
   width: 100%;
   height: 100%;
+}
+
+.dsh-resonance-canvas .rc-pdf-surface[data-lod='skeleton'] {
+  background: #fafafa;
+}
+
+.dsh-resonance-canvas .rc-pdf-skeleton {
+  position: absolute;
+  inset: 7% 9%;
+  pointer-events: none;
+  opacity: 0.45;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    var(--dsw-alias-border-l2) 0,
+    var(--dsw-alias-border-l2) 7px,
+    transparent 7px,
+    transparent 16px
+  );
 }
 
 .dsh-resonance-canvas .rc-image-reader {
@@ -1832,5 +1852,10 @@ export const canvasStyles = `
 .dsh-resonance-canvas[data-moving='true'] .rc-reader-frame,
 .dsh-resonance-canvas[data-moving='true'] .rc-edge-path {
   transition: none;
+}
+
+.dsh-resonance-canvas[data-moving='true'] .rc-reader-frame,
+.dsh-resonance-canvas[data-moving='true'] .rc-annotation-node {
+  box-shadow: none;
 }
 `

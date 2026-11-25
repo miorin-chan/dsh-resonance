@@ -13,8 +13,8 @@ import {
 import {
   anchorWorldRect, boxIntersectsRect, boxVisibleInViewport, clampZoom, computePdfPageLayout,
   cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
-  findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, lineageOf,
-  screenToWorld, shouldRenderPdfTextLayer, zoomAtPoint,
+  findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
+  screenToWorld, shouldMountPdfTextLayer, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, zoomAtPoint,
 } from '../lib/core/geometry.js'
 import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
@@ -536,6 +536,25 @@ test('in-place anchor annotations, unrolled PDF geometry, readable top focus, an
   assert.equal(shouldRenderPdfTextLayer(0.35, false), false)
   assert.equal(shouldRenderPdfTextLayer(0.35, true), true)
   assert.equal(shouldRenderPdfTextLayer(0.5, false), true)
+
+  // Distance-based PDF LOD, lazy single-page TextLayer, and bounded dot-grid step
+  assert.equal(shouldRenderPdfBitmap(200, false), false)
+  assert.equal(shouldRenderPdfBitmap(279, false), false)
+  assert.equal(shouldRenderPdfBitmap(280, false), true)
+  assert.equal(shouldRenderPdfBitmap(120, true), true)
+  assert.equal(shouldRenderPdfBitmap(Number.NaN, false), false)
+
+  assert.equal(shouldMountPdfTextLayer(400, false, false), false)
+  assert.equal(shouldMountPdfTextLayer(299, true, false), false)
+  assert.equal(shouldMountPdfTextLayer(300, true, false), true)
+  assert.equal(shouldMountPdfTextLayer(150, false, true), true)
+  assert.equal(shouldMountPdfTextLayer(Number.NaN, true, false), false)
+
+  assert.equal(gridStepForZoom(1), 24)
+  assert.equal(gridStepForZoom(0.1), 19.2)
+  assert.equal(gridStepForZoom(2.5), 30)
+  assert.equal(gridStepForZoom(Number.NaN), 24)
+  assert.equal(gridStepForZoom(-1), 24)
 })
 
 test('snapshot equality helpers detect all field mutations and match cloned identical snapshots', () => {
