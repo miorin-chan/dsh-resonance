@@ -12,7 +12,10 @@ import {
 import { computeTidyLayout, type Box, type TidyLayoutPlan } from '../../lib/core/layout.js'
 import { formatInputError, formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
-import { Button, IconCloseOutlineRegular, IconLayersOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button, IconCloseOutlineRegular, IconDatabaseOutlineRegular, IconFullscreenOutlineRegular,
+  IconGoalOutlineRegular, IconLayersOutlineRegular, IconListPenOutlineRegular, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import { AnnotationIndex } from './AnnotationIndex.js'
 import { AnnotationNode } from './AnnotationNode.js'
 import { canvasStyles } from './canvas-style.js'
@@ -102,6 +105,34 @@ const IDLE_ACTIVITY: LiveActivity = {
   steps: [],
   turnCreatedIds: [],
   turnUpdatedIds: [],
+}
+
+function UndoIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M5.5 4.25L2.75 7L5.5 9.75M3.25 7H9.5C11.57 7 13.25 8.68 13.25 10.75C13.25 12.15 12.48 13.38 11.34 14"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function RedoIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M10.5 4.25L13.25 7L10.5 9.75M12.75 7H6.5C4.43 7 2.75 8.68 2.75 10.75C2.75 12.15 3.52 13.38 4.66 14"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -868,7 +899,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
     if (event.button !== 0) return
     const target = event.target as HTMLElement
-    if (target.closest('.rc-reader-frame, .rc-annotation-node, .rc-hud, .rc-index-panel, .rc-selection-dock, .rc-activity-drawer, .rc-composer-hint, .rc-inline-composer, .rc-banner')) {
+    if (target.closest('.rc-reader-frame, .rc-annotation-node, .rc-hud-cluster, .rc-index-panel, .rc-selection-dock, .rc-activity-drawer, .rc-composer-hint, .rc-inline-composer, .rc-banner')) {
       return
     }
     if (selecting) {
@@ -1341,149 +1372,156 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           )}
         </div>
 
-        <div className="rc-hud rc-hud-top-left" onPointerDown={(e) => e.stopPropagation()}>
-          {annotations.length > 0 && (
-            <button
-              type="button"
-              className="rc-hud-btn"
-              data-active={indexOpen || undefined}
-              aria-expanded={indexOpen}
-              onClick={() => {
-                setBackupPanelOpen(false)
-                setIndexOpen((v) => !v)
-              }}
-            >
-              {t('annotationsIndex', { count: annotations.length })}
-            </button>
-          )}
-          {materials.length > 0 && (
-            <button
-              type="button"
-              className="rc-hud-btn"
-              data-active={backupPanelOpen || undefined}
-              aria-expanded={backupPanelOpen}
-              onClick={() => {
-                setIndexOpen(false)
-                setBackupError(null)
-                setBackupPanelOpen((v) => !v)
-              }}
-            >
-              {t('workspaceBackupsButton', { backed: backedMaterialsCount, total: materials.length })}
-            </button>
-          )}
-          {materials.length > 0 && (
-            <div className="rc-material-pills">
-              {materials.map((m: MaterialSummary) => {
-                const targetBox = m.presentation === 'expanded'
-                  ? materialBoxes.get(m.id)
-                  : m.articleAnnotationId ? annotationBoxes.get(m.articleAnnotationId) : undefined
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className="rc-material-pill"
-                    data-collapsed={m.presentation === 'collapsed' || undefined}
-                    onClick={() => { if (targetBox) panToBox(targetBox) }}
-                    title={m.name}
-                  >
-                    <span className="rc-code-pill">{m.code}</span>
-                    <span>{m.name}</span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
-
-        <div className="rc-hud rc-hud-top-right" onPointerDown={(e) => e.stopPropagation()}>
-          <div className="rc-hud-group">
-            <button
-              type="button"
-              className="rc-hud-btn"
-              aria-label={t('undo')}
-              title={t('undo')}
-              disabled={!ready || undoBusy || undoStack.length === 0}
-              onClick={() => void handleUndo()}
-            >
-              ↩
-            </button>
-            <button
-              type="button"
-              className="rc-hud-btn"
-              aria-label={t('redo')}
-              title={t('redo')}
-              disabled={!ready || undoBusy || redoStack.length === 0}
-              onClick={() => void handleRedo()}
-            >
-              ↪
-            </button>
-            <button
-              type="button"
-              className="rc-hud-btn"
-              disabled={!ready || (materials.length === 0 && annotations.length === 0)}
-              onClick={() => void handleTidyLayout()}
-            >
-              {t('tidyLayout')}
-            </button>
-          </div>
-          <Tooltip label={t('selectModeHint')} shortcutKeys={['Shift']} portal>
-            <button
-              type="button"
-              className="rc-hud-btn"
-              data-active={selecting || undefined}
-              aria-pressed={selectMode}
-              onClick={() => setSelectMode((v) => !v)}
-            >
-              <IconLayersOutlineRegular size={14} />
-              <span>{t(selecting ? 'selectModeActive' : 'selectMode')}</span>
-            </button>
-          </Tooltip>
-          <div className="rc-hud-group">
-            <button
-              type="button"
-              className="rc-hud-btn"
-              aria-label={t('zoomOut')}
-              onClick={() => {
-                const rect = viewportRef.current?.getBoundingClientRect()
-                if (!rect) return
-                setCamera((c) => zoomAtPoint(c, 1 / 1.2, rect.left + rect.width / 2, rect.top + rect.height / 2, rect))
-              }}
-            >
-              −
-            </button>
-            <button
-              type="button"
-              className="rc-hud-btn rc-zoom-btn"
-              aria-label={t('resetZoom')}
-              onClick={() => {
-                const rect = viewportRef.current?.getBoundingClientRect()
-                setCamera((c) => (rect
-                  ? zoomAtPoint(c, 1 / c.zoom, rect.left + rect.width / 2, rect.top + rect.height / 2, rect)
-                  : { ...c, zoom: clampZoom(1) }))
-              }}
-            >
-              {Math.round(camera.zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              className="rc-hud-btn"
-              aria-label={t('zoomIn')}
-              onClick={() => {
-                const rect = viewportRef.current?.getBoundingClientRect()
-                if (!rect) return
-                setCamera((c) => zoomAtPoint(c, 1.2, rect.left + rect.width / 2, rect.top + rect.height / 2, rect))
-              }}
-            >
-              +
-            </button>
-            <button type="button" className="rc-hud-btn" onClick={fitCanvas}>
-              {t('fitView')}
-            </button>
-            {activeFocusBoxes.length > 0 && (
-              <button type="button" className="rc-hud-btn" onClick={focusActive}>
-                {t('focusActive')}
+        <div className="rc-hud-bar">
+          <div className="rc-hud-cluster rc-hud-left" onPointerDown={(e) => e.stopPropagation()}>
+            {annotations.length > 0 && (
+              <button
+                type="button"
+                className="rc-hud-btn"
+                data-active={indexOpen || undefined}
+                aria-expanded={indexOpen}
+                onClick={() => {
+                  setBackupPanelOpen(false)
+                  setIndexOpen((v) => !v)
+                }}
+              >
+                <IconListPenOutlineRegular size={14} />
+                <span>{t('annotationsIndex', { count: annotations.length })}</span>
               </button>
             )}
+            {materials.length > 0 && (
+              <button
+                type="button"
+                className="rc-hud-btn"
+                data-active={backupPanelOpen || undefined}
+                aria-expanded={backupPanelOpen}
+                onClick={() => {
+                  setIndexOpen(false)
+                  setBackupError(null)
+                  setBackupPanelOpen((v) => !v)
+                }}
+              >
+                <IconDatabaseOutlineRegular size={14} />
+                <span>{t('workspaceBackupsButton', { backed: backedMaterialsCount, total: materials.length })}</span>
+              </button>
+            )}
+            {materials.length > 0 && (
+              <div className="rc-material-pills">
+                {materials.map((m: MaterialSummary) => {
+                  const targetBox = m.presentation === 'expanded'
+                    ? materialBoxes.get(m.id)
+                    : m.articleAnnotationId ? annotationBoxes.get(m.articleAnnotationId) : undefined
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className="rc-material-pill"
+                      data-collapsed={m.presentation === 'collapsed' || undefined}
+                      onClick={() => { if (targetBox) panToBox(targetBox) }}
+                      title={m.name}
+                    >
+                      <span className="rc-code-pill">{m.code}</span>
+                      <span>{m.name}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="rc-hud-cluster rc-hud-right" onPointerDown={(e) => e.stopPropagation()}>
+            <div className="rc-hud-group">
+              <button
+                type="button"
+                className="rc-hud-btn rc-hud-icon-btn"
+                aria-label={t('undo')}
+                title={t('undo')}
+                disabled={!ready || undoBusy || undoStack.length === 0}
+                onClick={() => void handleUndo()}
+              >
+                <UndoIcon />
+              </button>
+              <button
+                type="button"
+                className="rc-hud-btn rc-hud-icon-btn"
+                aria-label={t('redo')}
+                title={t('redo')}
+                disabled={!ready || undoBusy || redoStack.length === 0}
+                onClick={() => void handleRedo()}
+              >
+                <RedoIcon />
+              </button>
+              <button
+                type="button"
+                className="rc-hud-btn"
+                disabled={!ready || (materials.length === 0 && annotations.length === 0)}
+                onClick={() => void handleTidyLayout()}
+              >
+                {t('tidyLayout')}
+              </button>
+            </div>
+            <Tooltip label={t('selectModeHint')} shortcutKeys={['Shift']} portal>
+              <button
+                type="button"
+                className="rc-hud-btn"
+                data-active={selecting || undefined}
+                aria-pressed={selectMode}
+                aria-label={t(selecting ? 'selectModeActive' : 'selectMode')}
+                onClick={() => setSelectMode((v) => !v)}
+              >
+                <IconLayersOutlineRegular size={14} />
+                <span>{t('selectMode')}</span>
+              </button>
+            </Tooltip>
+            <div className="rc-hud-group">
+              <button
+                type="button"
+                className="rc-hud-btn rc-hud-icon-btn"
+                aria-label={t('zoomOut')}
+                onClick={() => {
+                  const rect = viewportRef.current?.getBoundingClientRect()
+                  if (!rect) return
+                  setCamera((c) => zoomAtPoint(c, 1 / 1.2, rect.left + rect.width / 2, rect.top + rect.height / 2, rect))
+                }}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="rc-hud-btn rc-zoom-btn"
+                aria-label={t('resetZoom')}
+                onClick={() => {
+                  const rect = viewportRef.current?.getBoundingClientRect()
+                  setCamera((c) => (rect
+                    ? zoomAtPoint(c, 1 / c.zoom, rect.left + rect.width / 2, rect.top + rect.height / 2, rect)
+                    : { ...c, zoom: clampZoom(1) }))
+                }}
+              >
+                {Math.round(camera.zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className="rc-hud-btn rc-hud-icon-btn"
+                aria-label={t('zoomIn')}
+                onClick={() => {
+                  const rect = viewportRef.current?.getBoundingClientRect()
+                  if (!rect) return
+                  setCamera((c) => zoomAtPoint(c, 1.2, rect.left + rect.width / 2, rect.top + rect.height / 2, rect))
+                }}
+              >
+                +
+              </button>
+              <button type="button" className="rc-hud-btn" onClick={fitCanvas}>
+                <IconFullscreenOutlineRegular size={13} />
+                <span>{t('fitView')}</span>
+              </button>
+              {activeFocusBoxes.length > 0 && (
+                <button type="button" className="rc-hud-btn" onClick={focusActive}>
+                  <IconGoalOutlineRegular size={14} />
+                  <span>{t('focusActive')}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

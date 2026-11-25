@@ -72,6 +72,9 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const clientSource = readFileSync(clientPath, 'utf8')
   assert.equal(clientSource.includes('GlobalWorkerOptions'), false, 'PDF.js runtime must not be bundled in client.js')
   assert.equal(clientSource.includes('pdfjsVersion'), false, 'PDF.js runtime must not be bundled in client.js')
+  assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
+  assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
+  assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')
   for (const leaked of ['Resize reader', 'Listing materials', 'Writing annotation', 'Thinking…']) {
     const occurrences = clientSource.split(leaked).length - 1
     assert.ok(occurrences <= 1, `Unexpected extra occurrence of "${leaked}" in client.js (${occurrences})`)

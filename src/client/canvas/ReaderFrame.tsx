@@ -6,9 +6,9 @@ import { classifyWorkbenchError } from '../../lib/core/errors.js'
 import { findPageSearchMatches, findTextAnchorMatch, type PdfSearchMatch } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import {
-  Button, FileTypeIcon, fileSizeText, IconChevronUpOutlineRegular,
-  IconCloseOutlineRegular, IconDownloadOutlineRegular, IconFullscreenOutlineRegular,
-  ImageLightbox, MarkdownText, Tooltip,
+  Button, FileTypeIcon, fileSizeText, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
+  IconCloseOutlineRegular, IconDownloadOutlineRegular, IconFlatListOutlineRegular,
+  IconFullscreenOutlineRegular, IconSearchOutlineRegular, ImageLightbox, MarkdownText, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
 import { createPdfDataFactory, loadPdfRuntime, type PdfJsModule } from './pdf-runtime.js'
@@ -854,7 +854,10 @@ function PdfViewer({
   const layerRefs = useRef(new Map<number, { layer: HTMLElement; surface: HTMLElement }>())
   const BinaryDataFactory = useMemo(() => createPdfDataFactory(readPdfAsset), [readPdfAsset])
 
+  const pdfReady = pdf !== null && pdf !== 'error'
+
   useLayoutEffect(() => {
+    if (!pdfReady) return
     const scrollHost = wellRef.current?.closest('[data-reader-scroll]') as HTMLElement | null
     if (!scrollHost) return
     const observer = new ResizeObserver(([entry]) => {
@@ -863,7 +866,7 @@ function PdfViewer({
     observer.observe(scrollHost)
     setContainerWidth(Math.max(240, scrollHost.clientWidth))
     return () => observer.disconnect()
-  }, [])
+  }, [pdfReady])
 
   useEffect(() => {
     const lifetime = new AbortController()
@@ -1183,7 +1186,8 @@ function PdfViewer({
             aria-expanded={outlineOpen}
             onClick={() => setOutlineOpen((v) => !v)}
           >
-            {t('pdfOutline')}
+            <IconFlatListOutlineRegular size={13} />
+            <span>{t('pdfOutline')}</span>
           </button>
         )}
         <button
@@ -1194,7 +1198,8 @@ function PdfViewer({
           disabled={!ready}
           onClick={() => setSearchOpen((v) => !v)}
         >
-          {t('pdfSearch')}
+          <IconSearchOutlineRegular size={13} />
+          <span>{t('pdfSearch')}</span>
         </button>
         <div className="rc-segmented">
           <button type="button" disabled={!ready} onClick={() => setReaderZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))} aria-label={t('zoomOut')}>−</button>
@@ -1272,7 +1277,7 @@ function PdfViewer({
                 disabled={searchMatches.length === 0}
                 onClick={() => jumpToMatch(searchMatches, activeMatchIdx - 1)}
               >
-                ↑
+                <IconChevronUpOutlineRegular size={14} />
               </button>
               <button
                 type="button"
@@ -1281,7 +1286,7 @@ function PdfViewer({
                 disabled={searchMatches.length === 0}
                 onClick={() => jumpToMatch(searchMatches, activeMatchIdx + 1)}
               >
-                ↓
+                <IconChevronDownOutlineRegular size={14} />
               </button>
               <button
                 type="button"
@@ -1324,7 +1329,7 @@ function PdfViewer({
       )}
       {pdf.pageSizes.map((base, index) => {
         const pageNumber = index + 1
-        const fitScale = Math.max(0.3, (containerWidth - 32) / Math.max(1, base.width))
+        const fitScale = Math.max(0.3, (containerWidth - 28) / Math.max(1, base.width))
         const scale = Math.min(2.5, fitScale * readerZoom, MAX_CANVAS_AXIS / Math.max(1, base.height))
         const pageAnnotations = annotations.filter(
           (a) => (a.anchor?.kind === 'pdf-text' || a.anchor?.kind === 'region') && a.anchor.page === pageNumber,

@@ -168,7 +168,12 @@ export function ActivityDrawer({
   }
 
   return (
-    <section className="rc-activity-drawer" aria-label={t('activityDrawer')} onPointerDown={(e) => e.stopPropagation()}>
+    <section
+      className="rc-activity-drawer"
+      data-expanded={expanded && hasDetails ? 'true' : undefined}
+      aria-label={t('activityDrawer')}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
       <div className="rc-activity-bar">
         <div className="rc-activity-status">
           <StateDot state={dotState} size={12} />

@@ -254,10 +254,11 @@ export function AnnotationNode(props: AnnotationNodeProps) {
         <div className="rc-article-head">
           <FileTypeIcon path={material.name} size={15} />
           <span className="rc-article-name" title={material.name}>{material.name}</span>
-          {material.presentation === 'collapsed' && (
+          {material.presentation === 'collapsed' ? (
             <Button
               variant="outline"
               size="sm"
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation()
                 void onExpandMaterial(material.id)
@@ -265,6 +266,21 @@ export function AnnotationNode(props: AnnotationNodeProps) {
             >
               {t('expandReader')}
             </Button>
+          ) : (
+            <Tooltip label={t('showInReader')} portal>
+              <button
+                type="button"
+                className="rc-icon-btn rc-article-jump-btn"
+                aria-label={t('showInReader')}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onJumpToAnchor(annotation)
+                }}
+              >
+                <IconLinkOutlineRegular size={13} />
+              </button>
+            </Tooltip>
           )}
         </div>
       )}

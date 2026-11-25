@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconCloseOutlineRegular, IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Annotation } from '../../lib/core/contract.js'
 import { formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
@@ -108,7 +108,11 @@ export function SelectionBar({
 
       {selected.length === 0 ? (
         <div className="rc-selection-bar rc-selection-hint">
+          <IconLayersOutlineRegular size={14} />
           <span>{t('selectModeHint')}</span>
+          <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={onClear}>
+            <IconCloseOutlineRegular size={14} />
+          </button>
         </div>
       ) : (
         <div className="rc-selection-bar">
