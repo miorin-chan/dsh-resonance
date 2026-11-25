@@ -62,6 +62,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 }
 
+function isSpaceInteractiveTarget(target: EventTarget | null): boolean {
+  if (isEditableTarget(target)) return true
+  return target instanceof HTMLElement
+    && Boolean(target.closest('button, a, summary, [role="button"], [role="link"]'))
+}
+
 function useWorkbenchWatch(api: WorkbenchApi) {
   const [connection, setConnection] = useState<Connection>({ kind: 'loading', snapshot: null })
   const [attempt, setAttempt] = useState(0)
@@ -125,10 +131,12 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string, number>>(() => new Map())
 
-  const [dragOverrides, setDragOverrides] = useState<ReadonlyMap<string, { x: number; y: number }>>(() => new Map())
-  const [resizeOverrides, setResizeOverrides] = useState<ReadonlyMap<string, { width: number; height: number }>>(() => new Map())
+  const [dragOverrides, setDragOverrides] = useState<ReadonlyMap<string, { readonly x: number; readonly y: number; readonly settled?: boolean }>>(() => new Map())
+  const [resizeOverrides, setResizeOverrides] = useState<ReadonlyMap<string, { readonly width: number; readonly height: number; readonly settled?: boolean }>>(() => new Map())
   const [marqueeRect, setMarqueeRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
   const gestureRef = useRef<Gesture | null>(null)
+  const suppressClickIdRef = useRef<string | null>(null)
+  const suppressTimerRef = useRef<number | undefined>(undefined)
 
   const [inlineComposer, setInlineComposer] = useState<InlineComposerState | null>(null)
   const [inlineText, setInlineText] = useState('')
@@ -163,6 +171,8 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
     return map
   }, [materials, dragOverrides, resizeOverrides])
 
+  const materialsRef = useRef(materials)
+  materialsRef.current = materials
   const annotationsRef = useRef(annotations)
   annotationsRef.current = annotations
 
@@ -261,12 +271,14 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
       const target = event.target as HTMLElement | null
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault()
-        const factor = Math.exp(-event.deltaY * 0.008)
+        const rawDelta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+        const clamped = Math.max(-40, Math.min(40, rawDelta))
+        const factor = Math.exp(-clamped * 0.006)
         const rect = el.getBoundingClientRect()
         setCamera((prev) => zoomAtPoint(prev, factor, event.clientX, event.clientY, rect))
         return
       }
-      if (!spaceHeldRef.current && target?.closest('[data-reader-scroll], .rc-activity-body, .rc-reply-picker ul')) {
+      if (!spaceHeldRef.current && target?.closest('[data-reader-scroll], .rc-activity-body, .rc-reply-picker ul, textarea')) {
         return
       }
       event.preventDefault()
@@ -284,7 +296,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Shift' && !isEditableTarget(event.target)) {
         setShiftHeld(true)
-      } else if (event.code === 'Space' && !isEditableTarget(event.target)) {
+      } else if (event.code === 'Space' && !isSpaceInteractiveTarget(event.target)) {
         event.preventDefault()
         setSpaceHeld(true)
       } else if (event.key === 'Escape' && !isEditableTarget(event.target)) {
@@ -313,7 +325,50 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   }, [])
 
   useEffect(() => {
-    const setDragOverride = (key: string, pos: { x: number; y: number }) => {
+    setDragOverrides((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Map(prev)
+      for (const [key, pos] of prev) {
+        if (!pos.settled) continue
+        if (key.startsWith('mat:')) {
+          const mat = materialsById.get(key.slice(4))
+          if (!mat || (mat.layout.x === pos.x && mat.layout.y === pos.y)) {
+            next.delete(key)
+            changed = true
+          }
+        } else if (key.startsWith('ann:')) {
+          const ann = annotationsById.get(key.slice(4))
+          if (!ann || (ann.layout.x === pos.x && ann.layout.y === pos.y)) {
+            next.delete(key)
+            changed = true
+          }
+        }
+      }
+      if (!changed) return prev
+      dragOverridesRef.current = next
+      return next
+    })
+    setResizeOverrides((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Map(prev)
+      for (const [id, size] of prev) {
+        if (!size.settled) continue
+        const mat = materialsById.get(id)
+        if (!mat || (mat.layout.width === size.width && mat.layout.height === size.height)) {
+          next.delete(id)
+          changed = true
+        }
+      }
+      if (!changed) return prev
+      resizeOverridesRef.current = next
+      return next
+    })
+  }, [materialsById, annotationsById])
+
+  useEffect(() => {
+    const setDragOverride = (key: string, pos: { readonly x: number; readonly y: number; readonly settled?: boolean }) => {
       const next = new Map(dragOverridesRef.current)
       next.set(key, pos)
       dragOverridesRef.current = next
@@ -322,9 +377,20 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
 
     const clearDragOverride = (key: string) => {
       setDragOverrides((prev) => {
+        if (!prev.has(key)) return prev
         const next = new Map(prev)
         next.delete(key)
         dragOverridesRef.current = next
+        return next
+      })
+    }
+
+    const clearResizeOverride = (id: string) => {
+      setResizeOverrides((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Map(prev)
+        next.delete(id)
+        resizeOverridesRef.current = next
         return next
       })
     }
@@ -415,9 +481,15 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
         const key = `mat:${gesture.id}`
         const pos = dragOverridesRef.current.get(key)
         if (pos) {
-          void runMutationRef.current({ kind: 'moveMaterial', materialId: gesture.id, x: pos.x, y: pos.y }).finally(() => {
-            clearDragOverride(key)
-          })
+          setDragOverride(key, { x: pos.x, y: pos.y, settled: true })
+          void runMutationRef.current({ kind: 'moveMaterial', materialId: gesture.id, x: pos.x, y: pos.y })
+            .then(() => {
+              const committed = materialsRef.current.find((m) => m.id === gesture.id)
+              if (!committed || (committed.layout.x === pos.x && committed.layout.y === pos.y)) {
+                clearDragOverride(key)
+              }
+            })
+            .catch(() => clearDragOverride(key))
         }
         return
       }
@@ -425,25 +497,40 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
       if (gesture.kind === 'resizeMaterial') {
         const size = resizeOverridesRef.current.get(gesture.id)
         if (size) {
-          void runMutationRef.current({ kind: 'resizeMaterial', materialId: gesture.id, width: size.width, height: size.height }).finally(() => {
-            setResizeOverrides((prev) => {
-              const next = new Map(prev)
-              next.delete(gesture.id)
-              resizeOverridesRef.current = next
-              return next
+          const next = new Map(resizeOverridesRef.current)
+          next.set(gesture.id, { width: size.width, height: size.height, settled: true })
+          resizeOverridesRef.current = next
+          setResizeOverrides(next)
+          void runMutationRef.current({ kind: 'resizeMaterial', materialId: gesture.id, width: size.width, height: size.height })
+            .then(() => {
+              const committed = materialsRef.current.find((m) => m.id === gesture.id)
+              if (!committed || (committed.layout.width === size.width && committed.layout.height === size.height)) {
+                clearResizeOverride(gesture.id)
+              }
             })
-          })
+            .catch(() => clearResizeOverride(gesture.id))
         }
         return
       }
 
       if (gesture.kind === 'moveAnnotation' && gesture.moved) {
         const key = `ann:${gesture.id}`
+        suppressClickIdRef.current = gesture.id
+        window.clearTimeout(suppressTimerRef.current)
+        suppressTimerRef.current = window.setTimeout(() => {
+          if (suppressClickIdRef.current === gesture.id) suppressClickIdRef.current = null
+        }, 0)
         const pos = dragOverridesRef.current.get(key)
         if (pos) {
-          void runMutationRef.current({ kind: 'moveAnnotation', id: gesture.id, x: pos.x, y: pos.y }).finally(() => {
-            clearDragOverride(key)
-          })
+          setDragOverride(key, { x: pos.x, y: pos.y, settled: true })
+          void runMutationRef.current({ kind: 'moveAnnotation', id: gesture.id, x: pos.x, y: pos.y })
+            .then(() => {
+              const committed = annotationsRef.current.find((a) => a.id === gesture.id)
+              if (!committed || (committed.layout.x === pos.x && committed.layout.y === pos.y)) {
+                clearDragOverride(key)
+              }
+            })
+            .catch(() => clearDragOverride(key))
         }
       }
     }
@@ -452,6 +539,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
     window.addEventListener('pointerup', onPointerUp)
     window.addEventListener('pointercancel', onPointerUp)
     return () => {
+      window.clearTimeout(suppressTimerRef.current)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('pointercancel', onPointerUp)
@@ -707,7 +795,14 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                     return next
                   })
                 }}
-                onFocus={(id) => setFocusedId(id)}
+                onFocus={(id) => {
+                  if (suppressClickIdRef.current === id) {
+                    suppressClickIdRef.current = null
+                    return
+                  }
+                  setFocusedId(id)
+                }}
+                onJumpToAnnotation={handleFocusAnnotation}
                 onHover={(id) => setHoveredId(id)}
                 onStartMove={(id, event) => {
                   gestureRef.current = {
@@ -861,7 +956,12 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
               type="button"
               className="rc-hud-btn rc-zoom-btn"
               aria-label={t('resetZoom')}
-              onClick={() => setCamera((c) => ({ ...c, zoom: clampZoom(1) }))}
+              onClick={() => {
+                const rect = viewportRef.current?.getBoundingClientRect()
+                setCamera((c) => (rect
+                  ? zoomAtPoint(c, 1 / c.zoom, rect.left + rect.width / 2, rect.top + rect.height / 2, rect)
+                  : { ...c, zoom: clampZoom(1) }))
+              }}
             >
               {Math.round(camera.zoom * 100)}%
             </button>

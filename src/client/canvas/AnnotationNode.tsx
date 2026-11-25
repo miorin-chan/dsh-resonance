@@ -28,6 +28,7 @@ export interface AnnotationNodeProps {
   readonly busy: boolean
   onSelectToggle(id: string): void
   onFocus(id: string): void
+  onJumpToAnnotation(id: string): void
   onHover(id: string | null): void
   onStartMove(id: string, event: PointerEvent<HTMLElement>): void
   onStartReply(annotation: Annotation): void
@@ -67,7 +68,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
   const {
     annotation, position, allAnnotations, annotationsById, materialsById,
     selected, focused, selecting, lineageState, turnBadge, busy,
-    onSelectToggle, onFocus, onHover, onStartMove, onStartReply,
+    onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
   } = props
 
@@ -248,7 +249,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
         </div>
       )}
 
-      {quote && <blockquote className="rc-node-quote">{quote}</blockquote>}
+      {quote && <blockquote className="rc-node-quote" data-no-drag="">{quote}</blockquote>}
 
       {editing ? (
         <div className="rc-node-editor" onPointerDown={(e) => e.stopPropagation()} data-no-drag>
@@ -325,7 +326,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
         </div>
       ) : (
         text && (!isArticle || text !== material?.name) && (
-          <div className="rc-node-body rc-markdown-selectable">
+          <div className="rc-node-body rc-markdown-selectable" data-no-drag="">
             <MarkdownText
               text={text}
               labels={mdLabels}
@@ -358,7 +359,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
                 type="button"
                 className="rc-link-chip"
                 aria-label={`${t('inReplyTo')} ${target.code}`}
-                onClick={() => onFocus(targetId)}
+                onClick={() => onJumpToAnnotation(targetId)}
               >
                 <span>↩ {target.code}</span>
               </button>
