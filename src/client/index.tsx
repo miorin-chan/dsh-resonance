@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-file-upload/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -11,13 +12,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { PACKAGE, PRESET, type WorkbenchApi } from '../lib/core/contract.js'
+import { BYTE_LIMIT, PACKAGE, PRESET, type WorkbenchApi } from '../lib/core/contract.js'
 import { WorkbenchError } from '../lib/core/errors.js'
 import { descriptors, NAMESPACE, type WorkbenchRemote } from '../lib/rpc.js'
 import { ResonanceCanvas } from './canvas/ResonanceCanvas.js'
 import { LABELS, NS, type WorkbenchKey } from './labels.js'
 
-export const inject = ['locale', 'slots', 'remote']
+export const inject = ['locale', 'slots', 'remote', 'fileUpload']
 
 const watchAction = `${NAMESPACE}/watch` as const
 
@@ -61,6 +62,14 @@ function apiFor(ctx: Context, sessionId: SessionId, lifetime: AbortSignal): Work
     },
     async readPdfAsset(kind, name, signal) {
       return value(await getRemote().readPdfAsset(sessionId, kind, name, AbortSignal.any([lifetime, signal]))).bytes
+    },
+    async replaceMaterial(materialId, file) {
+      lifetime.throwIfAborted()
+      if (file.size > BYTE_LIMIT) {
+        throw new WorkbenchError('file-too-large', 'Each original must be 20 MiB or smaller.')
+      }
+      const { receiptId } = value(await ctx.fileUpload.upload(sessionId, file, file.name || undefined, lifetime))
+      value(await getRemote().mutate(sessionId, { kind: 'replaceMaterial', materialId, receiptId }, lifetime))
     },
     async summon(selection) { value(await getRemote().summon(sessionId, selection, lifetime)) },
     async stop() { value(await getRemote().stop(sessionId, lifetime)) },

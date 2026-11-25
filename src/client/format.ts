@@ -17,6 +17,8 @@ const ERROR_KEY_BY_CODE: Readonly<Record<WorkbenchErrorCode, WorkbenchKey>> = {
   'wrong-preset': 'errWrongPreset',
   'workspace-required': 'errWorkspaceRequired',
   'material-not-found': 'errMaterialNotFound',
+  'material-source-missing': 'errMaterialSourceMissing',
+  'staged-upload-missing': 'errStagedUploadMissing',
   'annotation-not-found': 'errAnnotationNotFound',
   'annotation-conflict': 'errAnnotationConflict',
   'insight-empty': 'errInsightEmpty',

@@ -170,6 +170,7 @@ export const mutation = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('markDeletion'), ...change }),
   z.strictObject({ kind: z.literal('keep'), ...change }),
   z.strictObject({ kind: z.literal('present'), materialId: id, presentation, excerpt: body.optional() }),
+  z.strictObject({ kind: z.literal('replaceMaterial'), materialId: id, receiptId: z.string().min(1).max(256) }),
   z.strictObject({ kind: z.literal('moveMaterial'), materialId: id, x: coord, y: coord }),
   z.strictObject({ kind: z.literal('resizeMaterial'), materialId: id, width: readerWidth, height: readerHeight }),
   z.strictObject({ kind: z.literal('moveAnnotation'), id, x: coord, y: coord }),

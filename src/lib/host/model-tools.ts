@@ -226,7 +226,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           const updated = await host.store.update(sessionId, cwd, exec.signal, async (record) => {
             const target = resolveAnnotation(record, args.id, args.revision)
             const canonical = resolveToolInput(record, args.annotation)
-            await host.validateAnchor(record, canonical, exec.signal, cwd)
+            await host.validateAnchor(record, canonical, exec.signal, cwd, { existing: target })
             return editAnnotation(record, target.id, args.revision, canonical)
           })
           host.activity.toolEnd(
@@ -341,8 +341,20 @@ async function readForModel(
   exec: ToolRunContext,
   cwd: string,
 ) {
-  const bytes = await readOriginal(host.ctx.attachments, material, exec.signal, cwd)
   const head = { materialId: material.id, code: material.code, name: material.name, format: material.format }
+  let bytes: Uint8Array<ArrayBuffer>
+  try {
+    bytes = await readOriginal(host.ctx.attachments, material, exec.signal, cwd)
+  } catch (error) {
+    if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
+      return {
+        ...head,
+        missing: true,
+        message: 'The original file for this material is missing on disk. The user can re-upload it on the canvas. Existing annotations and quotes remain available.',
+      }
+    }
+    throw error
+  }
   if (material.format === 'text' || material.format === 'markdown') {
     return { ...head, ...textChunk(new TextDecoder().decode(bytes), args.offset) }
   }

@@ -77,7 +77,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     assert.ok(occurrences <= 1, `Unexpected extra occurrence of "${leaked}" in client.js (${occurrences})`)
   }
 
-  assert.deepEqual(plugin.inject, ['locale', 'slots', 'remote'])
+  assert.deepEqual(plugin.inject, ['locale', 'slots', 'remote', 'fileUpload'])
 
   const registrations = new Map<string, any>()
   const components = new Map<string, (...args: any[]) => any>()

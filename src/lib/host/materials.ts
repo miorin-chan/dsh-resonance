@@ -58,6 +58,11 @@ export function describeImage(image: ImageAttachmentRef): NewMaterialDraft {
   }
 }
 
+function isMissingAttachmentError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return code === 'ATTACHMENT_NOT_FOUND' || code === 'ENOENT' || code === 'ENOTDIR'
+}
+
 export async function readOriginal(
   attachments: AttachmentStore,
   material: StoredMaterial,
@@ -80,29 +85,45 @@ export async function readOriginal(
     }
   }
   if (material.image !== undefined) {
-    const { data } = await attachments.readImage({
-      ...material.image,
-      attachmentId: material.attachmentId as ImageAttachmentRef['attachmentId'],
-      name: material.name,
-      bytes: material.bytes,
-    }, signal)
-    signal.throwIfAborted()
-    return Uint8Array.from(data)
+    try {
+      const { data } = await attachments.readImage({
+        ...material.image,
+        attachmentId: material.attachmentId as ImageAttachmentRef['attachmentId'],
+        name: material.name,
+        bytes: material.bytes,
+      }, signal)
+      signal.throwIfAborted()
+      return Uint8Array.from(data)
+    } catch (error) {
+      if (signal.aborted) throw error
+      if (isMissingAttachmentError(error)) {
+        throw new WorkbenchError('material-source-missing', 'The original file is missing.')
+      }
+      throw error
+    }
   }
   const ref: FileAttachmentRef = {
     attachmentId: material.attachmentId as FileAttachmentRef['attachmentId'],
     name: material.name,
     bytes: material.bytes,
   }
-  const result = new Uint8Array(ref.bytes)
-  let offset = 0
-  for await (const chunk of attachments.readFileStream(ref, signal)) {
-    result.set(chunk, offset)
-    offset += chunk.byteLength
+  try {
+    const result = new Uint8Array(ref.bytes)
+    let offset = 0
+    for await (const chunk of attachments.readFileStream(ref, signal)) {
+      result.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    signal.throwIfAborted()
+    if (offset !== ref.bytes) throw new WorkbenchError('file-length-changed', 'The original file length changed.')
+    return result
+  } catch (error) {
+    if (signal.aborted) throw error
+    if (isMissingAttachmentError(error)) {
+      throw new WorkbenchError('material-source-missing', 'The original file is missing.')
+    }
+    throw error
   }
-  signal.throwIfAborted()
-  if (offset !== ref.bytes) throw new WorkbenchError('file-length-changed', 'The original file length changed.')
-  return result
 }
 
 const MISSING_FILE_CODES = new Set(['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'EINVAL'])

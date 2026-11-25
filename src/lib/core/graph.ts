@@ -29,6 +29,33 @@ function cloneAnchor(anchor: Anchor | null): StoredAnnotation['anchor'] {
   }
 }
 
+export function sameAnchor(a: Anchor | null, b: Anchor | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.kind !== b.kind || a.materialId !== b.materialId) return false
+  switch (a.kind) {
+    case 'article':
+      return true
+    case 'text':
+      return b.kind === 'text' && a.start === b.start && a.end === b.end && a.quote === b.quote
+    case 'pdf-text':
+      return b.kind === 'pdf-text'
+        && a.page === b.page
+        && a.quote === b.quote
+        && a.rects.length === b.rects.length
+        && a.rects.every((rect, index) => {
+          const other = b.rects[index]!
+          return rect.x === other.x && rect.y === other.y && rect.width === other.width && rect.height === other.height
+        })
+    case 'region':
+      return b.kind === 'region'
+        && a.page === b.page
+        && a.rect.x === b.rect.x
+        && a.rect.y === b.rect.y
+        && a.rect.width === b.rect.width
+        && a.rect.height === b.rect.height
+  }
+}
+
 export function emptyRecord(): SessionRecord {
   return { nextMaterialSeq: 1, nextAnnotationSeq: 1, materials: [], annotations: [], submissions: [] }
 }
@@ -68,7 +95,12 @@ function wouldFormCycle(record: SessionRecord, editingId: string, replyTo: reado
 }
 
 /** Both browser and model call the same validators before writing an annotation. */
-export function checkAnnotation(record: SessionRecord, input: AnnotationInput, editingId?: string): void {
+export function checkAnnotation(
+  record: SessionRecord,
+  input: AnnotationInput,
+  editingId?: string,
+  skipAnchorFormatCheck = false,
+): void {
   const { anchor, replyTo, text } = input
   if (anchor === null && !text.trim()) throw new WorkbenchError('insight-empty', 'An insight needs text or an original position.')
   for (const target of replyTo) {
@@ -80,11 +112,30 @@ export function checkAnnotation(record: SessionRecord, input: AnnotationInput, e
   }
   if (anchor === null) return
   const { format } = resolveMaterial(record, anchor.materialId)
+  if (skipAnchorFormatCheck) return
   const compatible = anchor.kind === 'article'
     || (anchor.kind === 'text' && (format === 'text' || format === 'markdown'))
     || (anchor.kind === 'pdf-text' && format === 'pdf')
     || (anchor.kind === 'region' && (format === 'pdf' || (format === 'image' && anchor.page === 1)))
   if (!compatible) throw new WorkbenchError('anchor-format-mismatch', 'The position does not match the original format.')
+}
+
+export type MaterialPayloadDraft = Pick<StoredMaterial, 'name' | 'format' | 'mediaType' | 'bytes' | 'attachmentId' | 'image'>
+
+export function replaceMaterial(
+  record: SessionRecord,
+  materialRef: string,
+  draft: MaterialPayloadDraft,
+): StoredMaterial {
+  const material = resolveMaterial(record, materialRef)
+  material.name = draft.name
+  material.format = draft.format
+  material.mediaType = draft.mediaType
+  material.bytes = draft.bytes
+  material.attachmentId = draft.attachmentId
+  if (draft.image !== undefined) material.image = { ...draft.image }
+  else delete material.image
+  return material
 }
 
 export function addMaterial(
@@ -142,7 +193,8 @@ export function editAnnotation(
   if (summary && (input.anchor?.kind !== 'article' || input.anchor.materialId !== summary.id)) {
     throw new WorkbenchError('article-anchor-fixed', 'The article annotation stays linked to its original.')
   }
-  checkAnnotation(record, input, before.id)
+  const anchorUnchanged = sameAnchor(before.anchor, input.anchor)
+  checkAnnotation(record, input, before.id, anchorUnchanged)
   Object.assign(before, {
     text: input.text,
     replyTo: [...input.replyTo],

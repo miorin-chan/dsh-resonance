@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode, RefObject } from 'react'
 import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask, TextLayer } from 'pdfjs-dist'
 import { MAX_QUOTE, type Anchor, type Annotation, type MaterialSummary, type Rect, type WorkbenchApi } from '../../lib/core/contract.js'
+import { classifyWorkbenchError } from '../../lib/core/errors.js'
 import { findPageSearchMatches, findTextAnchorMatch, type PdfSearchMatch } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import {
@@ -9,7 +10,7 @@ import {
   IconCloseOutlineRegular, IconDownloadOutlineRegular, IconFullscreenOutlineRegular,
   ImageLightbox, MarkdownText, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { markdownLabels, type Translate } from '../format.js'
+import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
 import { createPdfDataFactory, loadPdfRuntime, type PdfJsModule } from './pdf-runtime.js'
 
 export interface ReaderFocusRequest {
@@ -32,6 +33,7 @@ export interface ReaderFrameProps {
   readonly canvasZoom?: number
   readonly readMaterial: WorkbenchApi['readMaterial']
   readonly readPdfAsset: WorkbenchApi['readPdfAsset']
+  onReplaceMaterial(materialId: string, file: File): Promise<void>
   onInteract?(clearFocus: boolean): void
   onStartMove(event: PointerEvent<HTMLElement>): void
   onStartResize(event: PointerEvent<HTMLElement>): void
@@ -46,6 +48,7 @@ type Content =
   | { kind: 'text'; url: string; text: string }
   | { kind: 'pdf'; url: string; bytes: Uint8Array<ArrayBuffer> }
   | { kind: 'image' | 'unsupported'; url: string }
+  | { kind: 'missing'; url?: undefined }
   | { kind: 'error'; url?: string }
 
 const PDF_RECT_LIMIT = 200
@@ -158,10 +161,15 @@ function rectangleStyle({ x, y, width, height }: Rect): CSSProperties {
 export function ReaderFrame(props: ReaderFrameProps) {
   const {
     material, box, annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
-    focusRequest, dim, front, canvasZoom = 1, readMaterial, readPdfAsset, onInteract, onStartMove, onStartResize,
+    focusRequest, dim, front, canvasZoom = 1, readMaterial, readPdfAsset, onReplaceMaterial, onInteract, onStartMove, onStartResize,
     onCreateAnchor, onFocusAnnotation, onCollapse, t,
   } = props
   const [content, setContent] = useState<Content | null>(null)
+  const [reloadSeq, setReloadSeq] = useState(0)
+  const [reuploadBusy, setReuploadBusy] = useState(false)
+  const [reuploadError, setReuploadError] = useState<unknown>(null)
+  const [dragOver, setDragOver] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [collapsing, setCollapsing] = useState(false)
   const [excerpt, setExcerpt] = useState('')
   const [collapseBusy, setCollapseBusy] = useState(false)
@@ -193,21 +201,43 @@ export function ReaderFrame(props: ReaderFrameProps) {
         } else {
           setContent({ kind: mime ? 'image' : 'unsupported', url })
         }
-      } catch {
-        if (!lifetime.signal.aborted) setContent({ kind: 'error', url })
+      } catch (error) {
+        if (!lifetime.signal.aborted) {
+          if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
+            setContent({ kind: 'missing' })
+          } else {
+            setContent({ kind: 'error', url })
+          }
+        }
       }
     })()
     return () => {
       lifetime.abort()
       if (url) URL.revokeObjectURL(url)
     }
-  }, [material.id, material.format, readMaterial])
+  }, [material.id, material.format, material.name, material.bytes, material.mediaType, reloadSeq, readMaterial])
 
   useEffect(() => {
-    if (!content || content.kind === 'unsupported' || content.kind === 'error') {
+    if (!content || content.kind === 'unsupported' || content.kind === 'error' || content.kind === 'missing') {
       setToolbarControls(null)
     }
   }, [content])
+
+  async function handleReuploadFile(file: File | null | undefined) {
+    if (!file || reuploadBusy) return
+    setReuploadBusy(true)
+    setReuploadError(null)
+    setDragOver(false)
+    try {
+      await onReplaceMaterial(material.id, file)
+      setReloadSeq((n) => n + 1)
+    } catch (error) {
+      setReuploadError(error)
+    } finally {
+      setReuploadBusy(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
 
   async function submitCollapse() {
     if (collapseBusy) return
@@ -229,6 +259,7 @@ export function ReaderFrame(props: ReaderFrameProps) {
       data-material-code={material.code}
       data-dim={dim && !readerHighlighted ? 'true' : undefined}
       data-front={front || undefined}
+      data-missing={content?.kind === 'missing' || undefined}
       data-lineage-active={readerHighlighted ? 'true' : undefined}
       style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
       aria-label={material.name}
@@ -250,6 +281,9 @@ export function ReaderFrame(props: ReaderFrameProps) {
           <FileTypeIcon path={material.name} size={15} />
           <span className="rc-reader-title" title={material.name}>{material.name}</span>
           <span className="rc-muted rc-reader-size">{fileSizeText(material.bytes)}</span>
+          {content?.kind === 'missing' && (
+            <span className="rc-missing-badge">{t('materialMissingBadge')}</span>
+          )}
         </div>
         <div className="rc-reader-actions" onPointerDown={(e) => e.stopPropagation()}>
           {toolbarControls}
@@ -308,7 +342,64 @@ export function ReaderFrame(props: ReaderFrameProps) {
 
       <div className="rc-reader-body" data-reader-scroll="true">
         {content === null && <p className="rc-reader-status" role="status">{t('readerLoading')}</p>}
-        {content?.kind === 'error' && <p className="rc-reader-status rc-error-text" role="alert">{t('readerError')}</p>}
+        {content?.kind === 'error' && (
+          <div className="rc-reader-unsupported">
+            <p className="rc-reader-status rc-error-text" role="alert">{t('readerError')}</p>
+            <Button variant="outline" size="sm" onClick={() => setReloadSeq((n) => n + 1)}>{t('retry')}</Button>
+          </div>
+        )}
+        {content?.kind === 'missing' && (
+          <div
+            className="rc-reader-missing"
+            data-drag-over={dragOver || undefined}
+            onPointerDown={(e) => e.stopPropagation()}
+            onDragEnter={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              setDragOver(true)
+            }}
+            onDragOver={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              setDragOver(true)
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+              setDragOver(false)
+            }}
+            onDrop={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              setDragOver(false)
+              void handleReuploadFile(e.dataTransfer.files?.[0])
+            }}
+          >
+            <FileTypeIcon path={material.name} size={28} />
+            <strong className="rc-reader-missing-title">{t('materialMissingTitle')}</strong>
+            <p className="rc-reader-missing-hint">{t('materialMissingHint')}</p>
+            <div className="rc-reader-missing-meta">
+              <span>{material.name} · {fileSizeText(material.bytes)}</span>
+              {ownAnnotations.length > 0 && (
+                <span>{t('preservedAnnotationsCount', { count: ownAnnotations.length })}</span>
+              )}
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              hidden
+              onChange={(e) => void handleReuploadFile(e.currentTarget.files?.[0])}
+            />
+            <div className="rc-reader-missing-actions">
+              <Button variant="primary" size="sm" disabled={reuploadBusy} onClick={() => fileInputRef.current?.click()}>
+                {t(reuploadBusy ? 'reuploadingMaterial' : 'reuploadMaterial')}
+              </Button>
+              <span className="rc-muted">{t('reuploadDropHint')}</span>
+            </div>
+            {reuploadError !== null && (
+              <p className="rc-error-text" role="alert">{formatWorkbenchError(reuploadError, 'reuploadError', t)}</p>
+            )}
+          </div>
+        )}
         {content?.kind === 'unsupported' && (
           <div className="rc-reader-unsupported">
             <p className="rc-reader-status">{t('readerUnsupported')}</p>
@@ -409,9 +500,13 @@ function TextAndMarkdownViewer({
   const textHighlights = useMemo(
     () => annotations.filter(
       (item): item is Annotation & { anchor: Extract<Anchor, { kind: 'text' }> } =>
-        item.anchor?.kind === 'text' && item.anchor.start >= 0 && item.anchor.end > item.anchor.start && item.anchor.end <= text.length,
+        item.anchor?.kind === 'text'
+        && item.anchor.start >= 0
+        && item.anchor.end > item.anchor.start
+        && item.anchor.end <= text.length
+        && text.slice(item.anchor.start, item.anchor.end) === item.anchor.quote,
     ),
-    [annotations, text.length],
+    [annotations, text],
   )
 
   const sections = useMemo(() => {
@@ -437,9 +532,10 @@ function TextAndMarkdownViewer({
   useEffect(() => {
     if (!focusRequest || focusRequest.annotation?.anchor?.kind !== 'text') return
     if (handledFocusKeyRef.current === focusRequest.key) return
+    if (!textHighlights.some((h) => h.id === focusRequest.annotation?.id)) return
     handledFocusKeyRef.current = focusRequest.key
     setMode('source')
-  }, [focusRequest])
+  }, [focusRequest, textHighlights])
 
   useLayoutEffect(() => {
     if (mode === 'source' && focusRequest?.annotation?.anchor?.kind === 'text') {
@@ -986,7 +1082,7 @@ function PdfViewer({
     if (!focusRequest || !pdf || pdf === 'error') return
     const anchor = focusRequest.annotation?.anchor
     const page = anchor && (anchor.kind === 'pdf-text' || anchor.kind === 'region') ? anchor.page : focusRequest.page
-    if (page === undefined) return
+    if (page === undefined || page < 1 || page > pdf.document.numPages) return
     setCurrentPage(page)
     if (pageInputRef.current?.ownerDocument.activeElement !== pageInputRef.current) {
       setPageInput(String(page))
@@ -1561,7 +1657,7 @@ function ImageViewer({
         />
         {loaded && (
           <PageHighlights
-            annotations={annotations.filter((a) => a.anchor?.kind === 'region')}
+            annotations={annotations.filter((a) => a.anchor?.kind === 'region' && a.anchor.page === 1)}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}

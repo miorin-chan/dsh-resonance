@@ -1,19 +1,20 @@
+import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
-import type {} from '@deepseek-ai/dsh-client-file-upload'
+import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload'
 import type { GenerateOptions, MessageId, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { MAX_FILES, MAX_TEXT, PRESET, type AnnotationInput, type InputFailure, type MaterialCode, type PdfAssetKind, type RunState } from '../core/contract.js'
+import { MAX_FILES, MAX_TEXT, PRESET, type Annotation, type AnnotationInput, type InputFailure, type MaterialCode, type PdfAssetKind, type RunState } from '../core/contract.js'
 import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, addMaterial, applyLayout, checkAnnotation, deleteAnnotation, editAnnotation,
-  markAnnotationDeletion, moveAnnotation, moveMaterial, presentMaterial,
-  resizeMaterial, resolveAnnotation, resolveMaterial,
+  markAnnotationDeletion, moveAnnotation, moveMaterial, presentMaterial, replaceMaterial,
+  resizeMaterial, resolveAnnotation, resolveMaterial, sameAnchor,
 } from '../core/graph.js'
 import { applyResolvedMentions, scanFileMentions } from '../core/mentions.js'
 import { mutation, type SessionRecord } from '../core/schema.js'
@@ -100,8 +101,16 @@ export class WorkbenchHost {
     return readPdfAsset(kind, name, signal)
   }
 
-  async validateAnchor(record: SessionRecord, input: AnnotationInput, signal: AbortSignal, cwd?: string): Promise<void> {
-    checkAnnotation(record, input)
+  async validateAnchor(
+    record: SessionRecord,
+    input: AnnotationInput,
+    signal: AbortSignal,
+    cwd?: string,
+    options?: { readonly existing?: Annotation },
+  ): Promise<void> {
+    const anchorUnchanged = options?.existing !== undefined && sameAnchor(options.existing.anchor, input.anchor)
+    checkAnnotation(record, input, options?.existing?.id, anchorUnchanged)
+    if (anchorUnchanged) return
     const anchor = input.anchor
     if (anchor?.kind !== 'text') return
     const material = resolveMaterial(record, anchor.materialId)
@@ -120,16 +129,37 @@ export class WorkbenchHost {
       return this.drainWhileIdle(agent, true)
     }
     const cwd = await this.assertSession(id, signal)
+    if (operation.kind === 'replaceMaterial') {
+      const agent = await this.resolveAgent(id, signal)
+      const receiptId = operation.receiptId as FileUploadReceiptId
+      const staged = this.ctx.fileUploads.resolve(agent, receiptId)
+      if (!staged) {
+        throw new WorkbenchError('staged-upload-missing', 'The uploaded file is no longer available. Please upload it again.')
+      }
+      const draft = staged.type === 'file' ? describeFile(staged.attachment) : describeImage(staged.attachment)
+      await this.store.update(id, cwd, signal, async (record) => {
+        replaceMaterial(record, operation.materialId, draft)
+      })
+      if (typeof this.ctx.fileUploads.bindPrompt === 'function' && typeof this.ctx.fileUploads.retirePrompt === 'function') {
+        const token = `resonance-replace:${randomUUID()}`
+        using binding = this.ctx.fileUploads.bindPrompt(agent, [receiptId], token)
+        binding.commit()
+        this.ctx.fileUploads.retirePrompt(agent, token)
+      }
+      return
+    }
     await this.store.update(id, cwd, signal, async (record) => {
       switch (operation.kind) {
         case 'add':
           await this.validateAnchor(record, operation.annotation, signal, cwd)
           addAnnotation(record, operation.annotation, 'user', { preferredPosition: operation.position })
           break
-        case 'edit':
-          await this.validateAnchor(record, operation.annotation, signal, cwd)
+        case 'edit': {
+          const before = resolveAnnotation(record, operation.id, operation.revision)
+          await this.validateAnchor(record, operation.annotation, signal, cwd, { existing: before })
           editAnnotation(record, operation.id, operation.revision, operation.annotation)
           break
+        }
         case 'delete':
           deleteAnnotation(record, operation.id, operation.revision)
           break

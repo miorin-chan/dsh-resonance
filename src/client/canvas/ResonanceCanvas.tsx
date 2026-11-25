@@ -1123,6 +1123,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 canvasZoom={camera.zoom}
                 readMaterial={api.readMaterial}
                 readPdfAsset={api.readPdfAsset}
+                onReplaceMaterial={api.replaceMaterial}
                 onInteract={(clearFocus) => {
                   setFrontMaterialId(material.id)
                   if (clearFocus) setFocusedId(null)

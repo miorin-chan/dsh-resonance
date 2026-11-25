@@ -28,6 +28,9 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
   let writes = 0
   let storedSeq = 0
   const storedFiles = new Map<string, Uint8Array>()
+  const stagedReceipts = new Map<string, any>()
+  const boundReceipts = new Map<string, string[]>()
+  const missingAttachments = new Set<string>()
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const retired: unknown[] = []
   const deferredContexts: unknown[] = []
@@ -86,7 +89,23 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
     },
     sessionController: { resolveAgent: async () => ({ agent }) },
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 0 }) },
-    fileUploads: { retirePrompt: (_: unknown, requestId: unknown) => { retired.push(requestId) } },
+    fileUploads: {
+      resolve: (_: unknown, receiptId: string) => stagedReceipts.get(receiptId),
+      bindPrompt: (_: unknown, receiptIds: string[], requestId: string) => {
+        boundReceipts.set(requestId, [...receiptIds])
+        return {
+          commit() {},
+          [Symbol.dispose]() { boundReceipts.delete(requestId) },
+        }
+      },
+      retirePrompt: (_: unknown, requestId: unknown) => {
+        retired.push(requestId)
+        if (typeof requestId === 'string') {
+          for (const receiptId of boundReceipts.get(requestId) ?? []) stagedReceipts.delete(receiptId)
+          boundReceipts.delete(requestId)
+        }
+      },
+    },
     attachments: {
       async saveFileStream(input: any) {
         const chunks: Uint8Array[] = []
@@ -104,6 +123,9 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
       },
       async *readFileStream(ref: any) {
         if (failGlobalRead) throw new Error('global attachment read should not happen')
+        if (missingAttachments.has(ref.attachmentId)) {
+          throw Object.assign(new Error('Attachment not found'), { code: 'ATTACHMENT_NOT_FOUND' })
+        }
         const stored = storedFiles.get(ref.attachmentId)
         if (stored !== undefined) {
           yield stored
@@ -117,6 +139,11 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
       },
       async readImage(ref: any) {
         if (failGlobalRead) throw new Error('global image read should not happen')
+        if (missingAttachments.has(ref.attachmentId)) {
+          throw Object.assign(new Error('Attachment not found'), { code: 'ATTACHMENT_NOT_FOUND' })
+        }
+        const stored = storedFiles.get(ref.attachmentId)
+        if (stored !== undefined) return { ref, data: stored }
         assert.deepEqual(ref, image)
         return { ref, data: imageBytes }
       },
@@ -152,6 +179,11 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
     get writes() { return writes },
     rejectWrites(value: boolean) { failWrite = value },
     rejectGlobalReads(value: boolean) { failGlobalRead = value },
+    markMissing(attachmentId: string) { missingAttachments.add(attachmentId) },
+    stageUpload(receiptId: string, staged: any, bytes?: Uint8Array) {
+      stagedReceipts.set(receiptId, staged)
+      if (bytes !== undefined) storedFiles.set(staged.attachment.attachmentId, bytes)
+    },
     async close() {
       try {
         await host.close()
@@ -780,6 +812,134 @@ test('applyLayout atomically updates multiple material and annotation layouts wh
     pinned: false,
   })
   assert.deepEqual(record.annotations[0]!.layout, { x: 820, y: 260, pinned: true })
+
+  await fixture.close()
+})
+
+test('missing source maps to material-source-missing, preserves container/annotations, degrades read_material, and re-uploads in place', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-missing-source-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const fixture = workbench('resonance', workspace)
+  await fixture.preStep([native(
+    { type: 'file', attachment: fixture.file },
+    { type: 'image', attachment: fixture.image },
+    textPart('Initial submission'),
+  )])
+  let record = await fixture.readRecord()
+  const mdMat = record.materials[0]!
+  const imgMat = record.materials[1]!
+  const mdBoxBefore = { ...mdMat.layout }
+  const imgBoxBefore = { ...imgMat.layout }
+
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'add',
+    annotation: {
+      text: 'Important heading note',
+      replyTo: [],
+      anchor: { kind: 'text', materialId: mdMat.id, start: 2, end: 13, quote: 'Hello World' },
+    },
+  }, signal)
+  const anchored = (await fixture.readRecord()).annotations.find((a) => a.anchor?.kind === 'text')!
+
+  // Simulate external deletion of both files
+  fixture.markMissing(mdMat.attachmentId)
+  fixture.markMissing(imgMat.attachmentId)
+  await assert.rejects(fixture.host.readMaterial(fixture.agent.id, mdMat.id, signal), { code: 'material-source-missing' })
+  await assert.rejects(fixture.host.readMaterial(fixture.agent.id, imgMat.id, signal), { code: 'material-source-missing' })
+
+  // Editing an existing annotation while keeping its unchanged anchor succeeds even when the source is missing
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'edit',
+    id: anchored.id,
+    revision: anchored.revision,
+    annotation: {
+      text: 'Edited while source is missing',
+      replyTo: [],
+      anchor: anchored.anchor,
+    },
+  }, signal)
+  assert.equal((await fixture.readRecord()).annotations.find((a) => a.id === anchored.id)?.text, 'Edited while source is missing')
+
+  // Adding a brand-new text anchor against a missing source still fails with material-source-missing
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, {
+      kind: 'add',
+      annotation: {
+        text: 'New anchor on missing',
+        replyTo: [],
+        anchor: { kind: 'text', materialId: mdMat.id, start: 0, end: 1, quote: '#' },
+      },
+    }, signal),
+    { code: 'material-source-missing' },
+  )
+
+  // Model read_material degrades gracefully when missing and marks activity step done; edit_annotation preserves unchanged anchor
+  await fixture.host.summon(fixture.agent.id, [anchored.id], signal)
+  const [summon] = fixture.agent.inbox.nextTurn.splice(0, 1)
+  await fixture.preStep([summon], () => ({ kind: 'enter', messages: [summon] }))
+  const readMissingResult = await fixture.tools.get('read_material')!.execute({ materialId: 'M1' }, fixture.exec('c-missing')) as any
+  assert.equal(readMissingResult.missing, true)
+  assert.equal(readMissingResult.code, 'M1')
+  assert.equal(typeof readMissingResult.message, 'string')
+  const editedByModel = await fixture.tools.get('edit_annotation')!.execute({
+    id: anchored.code,
+    revision: anchored.revision + 1,
+    annotation: {
+      text: 'Model reply note on missing source',
+      replyTo: [],
+      anchor: anchored.anchor,
+    },
+  }, fixture.exec('c-edit-missing')) as any
+  assert.equal(editedByModel.code, anchored.code)
+  fixture.turnEnd({ kind: 'completed' })
+
+  // Re-upload via replaceMaterial mutation preserves id, code, layout, and annotations
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, { kind: 'replaceMaterial', materialId: mdMat.id, receiptId: 'unknown-receipt' }, signal),
+    { code: 'staged-upload-missing' },
+  )
+  fixture.stageUpload('rcpt-oversize', {
+    type: 'file',
+    attachment: { attachmentId: 'att-huge', name: 'huge.pdf', bytes: BYTE_LIMIT + 1 },
+  })
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, { kind: 'replaceMaterial', materialId: mdMat.id, receiptId: 'rcpt-oversize' }, signal),
+    { code: 'file-too-large' },
+  )
+
+  const replacementPdf = new TextEncoder().encode('%PDF-1.4 replacement')
+  fixture.stageUpload('rcpt-md-to-pdf', {
+    type: 'file',
+    attachment: { attachmentId: 'att-new-pdf', name: 'replacement.pdf', bytes: replacementPdf.byteLength },
+  }, replacementPdf)
+  await fixture.host.mutate(fixture.agent.id, { kind: 'replaceMaterial', materialId: mdMat.id, receiptId: 'rcpt-md-to-pdf' }, signal)
+  assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, mdMat.id, signal), replacementPdf)
+
+  // Replacing a normalized image with a verbatim text file clears material.image cleanly
+  const replacementTxt = new TextEncoder().encode('plain replacement')
+  fixture.stageUpload('rcpt-img-to-txt', {
+    type: 'file',
+    attachment: { attachmentId: 'att-new-txt', name: 'caption.txt', bytes: replacementTxt.byteLength },
+  }, replacementTxt)
+  await fixture.host.mutate(fixture.agent.id, { kind: 'replaceMaterial', materialId: imgMat.id, receiptId: 'rcpt-img-to-txt' }, signal)
+  assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, imgMat.id, signal), replacementTxt)
+
+  record = await fixture.readRecord()
+  assert.equal(record.materials.length, 2)
+  assert.equal(record.materials[0]!.code, 'M1')
+  assert.equal(record.materials[0]!.format, 'pdf')
+  assert.deepEqual(record.materials[0]!.layout, mdBoxBefore)
+  assert.equal(record.materials[1]!.code, 'M2')
+  assert.equal(record.materials[1]!.format, 'text')
+  assert.equal(record.materials[1]!.image, undefined)
+  assert.deepEqual(record.materials[1]!.layout, imgBoxBefore)
+
+  // Receipt was retired after replaceMaterial commit
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, { kind: 'replaceMaterial', materialId: mdMat.id, receiptId: 'rcpt-md-to-pdf' }, signal),
+    { code: 'staged-upload-missing' },
+  )
 
   await fixture.close()
 })

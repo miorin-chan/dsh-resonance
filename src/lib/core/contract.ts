@@ -145,6 +145,7 @@ export type Mutation =
   | { readonly kind: 'edit'; readonly id: string; readonly revision: number; readonly annotation: AnnotationInput }
   | { readonly kind: 'delete' | 'markDeletion' | 'keep'; readonly id: string; readonly revision: number }
   | { readonly kind: 'present'; readonly materialId: string; readonly presentation: MaterialPresentation; readonly excerpt?: string }
+  | { readonly kind: 'replaceMaterial'; readonly materialId: string; readonly receiptId: string }
   | { readonly kind: 'moveMaterial'; readonly materialId: string; readonly x: number; readonly y: number }
   | { readonly kind: 'resizeMaterial'; readonly materialId: string; readonly width: number; readonly height: number }
   | { readonly kind: 'moveAnnotation'; readonly id: string; readonly x: number; readonly y: number }
@@ -160,6 +161,7 @@ export interface WorkbenchApi {
   mutate(operation: Mutation): Promise<void>
   readMaterial(materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>
   readPdfAsset(kind: PdfAssetKind, name: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>
+  replaceMaterial(materialId: string, file: File): Promise<void>
   summon(selection: readonly string[]): Promise<void>
   stop(): Promise<void>
 }

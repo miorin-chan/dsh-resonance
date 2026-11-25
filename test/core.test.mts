@@ -5,7 +5,7 @@ import { ANNOTATION_CARD_WIDTH, READER_MAX_SIZE, READER_MIN_SIZE } from '../lib/
 import { buildSummonPrompt } from '../lib/core/context.js'
 import {
   addAnnotation, addMaterial, deleteAnnotation, editAnnotation, emptyRecord,
-  moveAnnotation, moveMaterial, presentMaterial, resizeMaterial, resolveAnnotation, resolveMaterial,
+  moveAnnotation, moveMaterial, presentMaterial, replaceMaterial, resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../lib/core/graph.js'
 import {
   boxIntersectsRect, boxVisibleInViewport, clampZoom, cubicEdgePath, descendantIdsOf,
@@ -14,7 +14,7 @@ import {
 } from '../lib/core/geometry.js'
 import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
-import { describeFile } from '../lib/host/materials.js'
+import { describeFile, describeImage } from '../lib/host/materials.js'
 
 const insight = (text: string, replyTo: readonly string[] = []) => ({ text, replyTo, anchor: null })
 
@@ -347,4 +347,78 @@ test('scanFileMentions and applyResolvedMentions handle standalone, inline, quot
     applyResolvedMentions(attached, [{ start: attachedMatch.start, end: attachedMatch.start + '@paper.pdf'.length, code: 'M1' }]),
     'M1，请看图2',
   )
+})
+
+test('replaceMaterial swaps payload in place and preserves container identity, layout, and annotations across formats', () => {
+  const record = emptyRecord()
+  const imgDraft = describeImage({
+    attachmentId: 'att-img' as any,
+    name: 'diagram.png',
+    mediaType: 'image/png',
+    bytes: 512,
+    width: 400,
+    height: 300,
+  })
+  const m1 = addMaterial(record, imgDraft)
+  moveMaterial(record, m1.id, 620, 340)
+  presentMaterial(record, m1.id, 'collapsed', 'Diagram summary')
+  const regionAnn = addAnnotation(record, {
+    text: 'Check top-left box',
+    replyTo: [],
+    anchor: { kind: 'region', materialId: m1.id, page: 1, rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } },
+  }, 'user')
+
+  const seqBefore = record.nextMaterialSeq
+  const layoutBefore = { ...m1.layout }
+  const articleIdBefore = m1.articleAnnotationId
+
+  // Replace normalized image with a PDF payload
+  const pdfDraft = describeFile({ name: 'revised.pdf', bytes: 2048, attachmentId: 'att-pdf-2' })
+  const replaced = replaceMaterial(record, m1.id, pdfDraft)
+  assert.equal(replaced.id, m1.id)
+  assert.equal(replaced.code, 'M1')
+  assert.equal(replaced.name, 'revised.pdf')
+  assert.equal(replaced.format, 'pdf')
+  assert.equal(replaced.mediaType, 'application/pdf')
+  assert.equal(replaced.bytes, 2048)
+  assert.equal(replaced.attachmentId, 'att-pdf-2')
+  assert.equal(replaced.image, undefined)
+  assert.equal(replaced.presentation, 'collapsed')
+  assert.equal(replaced.articleAnnotationId, articleIdBefore)
+  assert.deepEqual(replaced.layout, layoutBefore)
+  assert.equal(record.nextMaterialSeq, seqBefore)
+
+  // Replace PDF payload with a Markdown file and verify unchanged incompatible anchors stay editable
+  const mdDraft = describeFile({ name: 'notes.md', bytes: 128, attachmentId: 'att-md-3' })
+  replaceMaterial(record, 'M1', mdDraft)
+  assert.equal(m1.format, 'markdown')
+
+  const textAnchorEdited = editAnnotation(record, regionAnn.id, regionAnn.revision, {
+    text: 'Updated note text despite format change',
+    replyTo: [],
+    anchor: regionAnn.anchor,
+  })
+  assert.equal(textAnchorEdited.text, 'Updated note text despite format change')
+  assert.equal(textAnchorEdited.revision, 2)
+
+  // Changing to a mismatched new anchor still rejects
+  assert.throws(
+    () => editAnnotation(record, textAnchorEdited.id, textAnchorEdited.revision, {
+      text: 'Switch to mismatched pdf-text',
+      replyTo: [],
+      anchor: { kind: 'pdf-text', materialId: m1.id, page: 1, quote: 'foo', rects: [{ x: 0.1, y: 0.1, width: 0.1, height: 0.1 }] },
+    }),
+    /does not match the original format/,
+  )
+
+  // Replacing with a normalized image restores the image metadata
+  replaceMaterial(record, m1.id, describeImage({
+    attachmentId: 'att-img-4' as any,
+    name: 'reupload.webp',
+    mediaType: 'image/webp',
+    bytes: 600,
+    width: 800,
+    height: 600,
+  }))
+  assert.deepEqual(m1.image, { mediaType: 'image/webp', width: 800, height: 600 })
 })

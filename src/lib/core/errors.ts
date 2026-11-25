@@ -4,6 +4,8 @@ export const WORKBENCH_ERROR_CODES = [
   'wrong-preset',
   'workspace-required',
   'material-not-found',
+  'material-source-missing',
+  'staged-upload-missing',
   'annotation-not-found',
   'annotation-conflict',
   'insight-empty',
@@ -57,6 +59,8 @@ const EXACT_MESSAGE_MAP: Readonly<Record<string, WorkbenchErrorCode>> = {
   'Open a session with the Resonance preset.': 'wrong-preset',
   'Open a Resonance session inside a workspace directory.': 'workspace-required',
   'This original does not belong to the current workbench.': 'material-not-found',
+  'The original file is missing.': 'material-source-missing',
+  'The uploaded file is no longer available. Please upload it again.': 'staged-upload-missing',
   'This annotation is no longer in the workbench.': 'annotation-not-found',
   'This annotation has changed. Review its latest revision.': 'annotation-conflict',
   'An insight needs text or an original position.': 'insight-empty',
@@ -85,6 +89,8 @@ const SUBSTRING_MESSAGE_MAP: readonly (readonly [string, WorkbenchErrorCode])[] 
   ['Select at least one annotation.', 'empty-selection'],
   ['The rectangle must be inside the page.', 'rect-out-of-bounds'],
   ['The text span must match the quote length.', 'text-span-mismatch'],
+  ['The original file is missing.', 'material-source-missing'],
+  ['The uploaded file is no longer available. Please upload it again.', 'staged-upload-missing'],
 ]
 
 function isErrorParams(value: unknown): value is WorkbenchErrorParams {
