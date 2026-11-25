@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
-  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, isInPlaceAnchorAnnotation,
+  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
   READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor, sameAnnotation, sameMaterialSummary,
   type Anchor, type Annotation, type AnnotationInput, type LiveActivity,
   type MaterialPresentation, type MaterialSummary, type Mutation, type WorkbenchApi, type WorkbenchSnapshot,
@@ -417,6 +417,13 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     return set
   }, [annotations])
 
+  const hiddenArticleAnnotationIds = useMemo(
+    () => hiddenExpandedArticleAnnotationIds(materials),
+    [materials],
+  )
+  const hiddenArticleAnnotationIdsRef = useRef(hiddenArticleAnnotationIds)
+  hiddenArticleAnnotationIdsRef.current = hiddenArticleAnnotationIds
+
   const inPlaceCountByMaterial = useMemo(() => {
     const counts = new Map<string, number>()
     for (const a of annotations) {
@@ -490,7 +497,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const annotationBoxes = useMemo(() => {
     const map = new Map<string, Box>()
     for (const a of annotations) {
-      if (inPlaceAnnotationIds.has(a.id)) continue
+      if (inPlaceAnnotationIds.has(a.id) || hiddenArticleAnnotationIds.has(a.id)) continue
       const pos = dragOverrides.get(`ann:${a.id}`)
       map.set(a.id, {
         x: pos?.x ?? a.layout.x,
@@ -500,13 +507,18 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       })
     }
     return map
-  }, [annotations, inPlaceAnnotationIds, dragOverrides, measuredHeights])
+  }, [annotations, inPlaceAnnotationIds, hiddenArticleAnnotationIds, dragOverrides, measuredHeights])
   const annotationBoxesRef = useRef(annotationBoxes)
   annotationBoxesRef.current = annotationBoxes
 
   const annotationAnchorBoxes = useMemo(() => {
     const map = new Map<string, Box>(annotationBoxes)
     for (const a of annotations) {
+      if (hiddenArticleAnnotationIds.has(a.id) && a.anchor) {
+        const matBox = materialBoxes.get(a.anchor.materialId)
+        if (matBox) map.set(a.id, matBox)
+        continue
+      }
       if (!inPlaceAnnotationIds.has(a.id) || !a.anchor || a.anchor.kind === 'article') continue
       const mat = materialsById.get(a.anchor.materialId)
       if (!mat) continue
@@ -520,7 +532,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       }
     }
     return map
-  }, [annotations, inPlaceAnnotationIds, annotationBoxes, materialsById, materialBoxes, materialGeometries])
+  }, [annotations, inPlaceAnnotationIds, hiddenArticleAnnotationIds, annotationBoxes, materialsById, materialBoxes, materialGeometries])
   const annotationAnchorBoxesRef = useRef(annotationAnchorBoxes)
   annotationAnchorBoxesRef.current = annotationAnchorBoxes
 
@@ -1265,6 +1277,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           setSelectedIds((prev) => {
             const next = new Set(prev)
             for (const ann of annotationsRef.current) {
+              if (hiddenArticleAnnotationIdsRef.current.has(ann.id)) continue
               const annBox = annotationAnchorBoxesRef.current.get(ann.id)
               if (annBox && boxIntersectsRect(annBox, box)) next.add(ann.id)
             }
@@ -1412,6 +1425,16 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   async function handleFocusAnnotation(id: string) {
     setFocusedId(id)
     const ann = annotationsById.get(id)
+    if (ann && hiddenArticleAnnotationIds.has(id) && ann.anchor) {
+      const mat = materialsById.get(ann.anchor.materialId)
+      const mBox = mat ? materialBoxes.get(mat.id) : undefined
+      if (mat && mBox) {
+        setFrontMaterialId(mat.id)
+        if (mBox.height > 1100) focusMaterialTop(mBox)
+        else panToBox(mBox)
+        return
+      }
+    }
     if (ann && isInPlaceAnchorAnnotation(ann) && ann.anchor && ann.anchor.kind !== 'article') {
       const mat = materialsById.get(ann.anchor.materialId)
       if (mat?.presentation === 'collapsed') {
@@ -1685,10 +1708,22 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
 
   const handleExpandMaterial = useCallback(async (materialId: string) => {
     const mat = materialsByIdRef.current.get(materialId)
-    const excerpt = mat?.articleAnnotationId
-      ? annotationsByIdRef.current.get(mat.articleAnnotationId)?.text
+    const articleId = mat?.articleAnnotationId ?? null
+    const excerpt = articleId
+      ? annotationsByIdRef.current.get(articleId)?.text
       : undefined
     await runMutationRef.current({ kind: 'present', materialId, presentation: 'expanded' }, 'presentError')
+    if (articleId) {
+      setFocusedId((prev) => (prev === articleId ? null : prev))
+      setHoveredId((prev) => (prev === articleId ? null : prev))
+      setSelectedIds((prev) => {
+        if (!prev.has(articleId)) return prev
+        const next = new Set(prev)
+        next.delete(articleId)
+        return next
+      })
+    }
+    setFrontMaterialId(materialId)
     pushUndoRef.current({ kind: 'presentMaterial', materialId, before: 'collapsed', after: 'expanded', excerpt })
   }, [])
 
@@ -1917,7 +1952,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           })}
 
           {annotations.map((annotation) => {
-            if (inPlaceAnnotationIds.has(annotation.id)) return null
+            if (inPlaceAnnotationIds.has(annotation.id) || hiddenArticleAnnotationIds.has(annotation.id)) return null
             const box = annotationBoxes.get(annotation.id)
             const pos = { x: box?.x ?? annotation.layout.x, y: box?.y ?? annotation.layout.y }
             const lineageState = lineage === null

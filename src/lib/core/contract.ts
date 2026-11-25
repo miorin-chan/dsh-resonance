@@ -64,6 +64,19 @@ export function isInPlaceAnchorAnnotation(annotation: Pick<Annotation, 'anchor' 
   return annotation.anchor !== null && annotation.anchor.kind !== 'article' && annotation.text.trim().length === 0
 }
 
+/** Expanded readers supersede their collapsed article card on the canvas while keeping the annotation persisted. */
+export function hiddenExpandedArticleAnnotationIds(
+  materials: readonly Pick<MaterialSummary, 'presentation' | 'articleAnnotationId'>[],
+): Set<string> {
+  const hidden = new Set<string>()
+  for (const material of materials) {
+    if (material.presentation === 'expanded' && material.articleAnnotationId !== null) {
+      hidden.add(material.articleAnnotationId)
+    }
+  }
+  return hidden
+}
+
 export function sameAnchor(a: Anchor | null, b: Anchor | null): boolean {
   if (a === b) return true
   if (!a || !b || a.kind !== b.kind || a.materialId !== b.materialId) return false

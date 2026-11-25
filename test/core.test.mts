@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import {
-  ANNOTATION_CARD_WIDTH, isInPlaceAnchorAnnotation, READER_MAX_SIZE, READER_MIN_SIZE,
-  sameAnnotation, sameMaterialSummary,
+  ANNOTATION_CARD_WIDTH, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
+  READER_MAX_SIZE, READER_MIN_SIZE, sameAnnotation, sameMaterialSummary,
 } from '../lib/core/contract.js'
 import { buildSummonPrompt } from '../lib/core/context.js'
 import {
@@ -130,17 +130,42 @@ test('spatial layout avoids overlaps, cascades replies, respects pinned coordina
   assert.deepEqual(article.layout, { x: 1400, y: 300, pinned: true })
 
   moveAnnotation(record, article.id, 1520, 420)
+  const replyToArticle = addAnnotation(record, insight('Reply to collapsed article', [article.id]), 'user')
   presentMaterial(record, m2.id, 'expanded')
   assert.equal(m2.layout.x, 1520)
   assert.equal(m2.layout.y, 420)
   assert.equal(m2.layout.pinned, true)
   assert.ok(ANNOTATION_CARD_WIDTH > 0)
 
-  // computeTidyLayout places expanded readers, collapsed article annotations, highlights, and insights without overlap
+  // Expanded material's articleAnnotationId is hidden from occupiedBoxes and computeTidyLayout,
+  // while replies to it cascade from the expanded reader box without overlapping it.
+  assert.deepEqual([...hiddenExpandedArticleAnnotationIds(record.materials)], [article.id])
+  const expandedOccupied = occupiedBoxes(record)
+  assert.equal(
+    expandedOccupied.some((box) => box.x === article.layout.x && box.y === article.layout.y && box.width === ANNOTATION_CARD_WIDTH),
+    false,
+    'Hidden expanded article card must not reserve card space in occupiedBoxes',
+  )
+  const replyWhileExpanded = addAnnotation(record, insight('Reply while expanded', [article.id]), 'model')
+  assert.ok(replyWhileExpanded.layout.x >= m2.layout.x + m2.layout.width + 28)
+
+  const tidyExpanded = computeTidyLayout(record)
+  assert.equal(
+    tidyExpanded.annotations.some((a) => a.id === article.id),
+    false,
+    'Expanded material articleAnnotationId must be omitted from computeTidyLayout',
+  )
+  const tidyExpandedM2 = tidyExpanded.materials.find((m) => m.materialId === m2.id)!
+  const tidyReplyPlan = tidyExpanded.annotations.find((a) => a.id === replyToArticle.id)!
+  assert.ok(tidyReplyPlan.x >= tidyExpandedM2.x + m2.layout.width + 28)
+
+  // Re-collapsing restores the article card to hidden=empty, occupiedBoxes, and computeTidyLayout
   presentMaterial(record, m2.id, 'collapsed', 'Collapsed summary')
+  assert.equal(hiddenExpandedArticleAnnotationIds(record.materials).size, 0)
   const standalone = addAnnotation(record, insight('Standalone thought'), 'user')
   moveAnnotation(record, standalone.id, m1.layout.x + 20, m1.layout.y + 20)
   const tidy = computeTidyLayout(record)
+  assert.equal(tidy.annotations.some((a) => a.id === article.id), true)
   assert.equal(tidy.materials.every((m) => m.pinned === false), true)
   assert.equal(tidy.annotations.every((a) => a.pinned === false), true)
   const tidyMatBoxes = tidy.materials

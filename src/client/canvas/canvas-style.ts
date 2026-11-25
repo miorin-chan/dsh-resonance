@@ -79,6 +79,10 @@ export const canvasStyles = `
   stroke-dasharray: 5 4;
 }
 
+.dsh-resonance-canvas .rc-edge-path[data-kind='anchor'][data-source='expanded']:not([data-state='active']) {
+  opacity: 0;
+}
+
 .dsh-resonance-canvas .rc-edge-path[data-state='active'] {
   stroke: var(--dsw-alias-state-business-primary);
   color: var(--dsw-alias-state-business-primary);

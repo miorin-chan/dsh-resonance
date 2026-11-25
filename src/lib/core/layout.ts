@@ -1,6 +1,7 @@
 import {
-  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, isInPlaceAnchorAnnotation, READER_DEFAULT_SIZE,
-  type Anchor, type Annotation, type AnnotationInput, type CanvasPoint, type MaterialLayout, type MaterialSummary,
+  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
+  READER_DEFAULT_SIZE, type Anchor, type Annotation, type AnnotationInput, type CanvasPoint, type MaterialLayout,
+  type MaterialSummary,
 } from './contract.js'
 import type { SessionRecord } from './schema.js'
 
@@ -48,6 +49,7 @@ export function occupiedBoxes(
   exclude?: { readonly materialId?: string; readonly annotationId?: string },
   options?: { readonly materialHeights?: ReadonlyMap<string, number> },
 ): Box[] {
+  const hiddenArticles = hiddenExpandedArticleAnnotationIds(record.materials)
   const boxes: Box[] = []
   for (const material of record.materials) {
     if (material.presentation !== 'expanded' || material.id === exclude?.materialId) continue
@@ -59,7 +61,7 @@ export function occupiedBoxes(
     })
   }
   for (const annotation of record.annotations) {
-    if (annotation.id === exclude?.annotationId || isInPlaceAnchorAnnotation(annotation)) continue
+    if (annotation.id === exclude?.annotationId || isInPlaceAnchorAnnotation(annotation) || hiddenArticles.has(annotation.id)) continue
     boxes.push({
       x: annotation.layout.x,
       y: annotation.layout.y,
@@ -136,12 +138,22 @@ export function placeNewAnnotation(
   let target: { x: number; y: number } | undefined = preferred ? { ...preferred } : undefined
 
   if (!target && input.replyTo.length > 0) {
+    const hiddenArticles = hiddenExpandedArticleAnnotationIds(record.materials)
     const parents = input.replyTo
       .map((targetId) => record.annotations.find((item) => item.id === targetId))
       .filter((item): item is SessionRecord['annotations'][number] => item !== undefined)
     if (parents.length > 0) {
-      const x = Math.max(...parents.map((parent) => parent.layout.x)) + ANNOTATION_CARD_WIDTH + 64
-      const y = parents.reduce((sum, parent) => sum + parent.layout.y, 0) / parents.length
+      const parentEdges = parents.map((parent) => {
+        if (hiddenArticles.has(parent.id) && parent.anchor) {
+          const material = record.materials.find((item) => item.id === parent.anchor?.materialId)
+          if (material?.presentation === 'expanded') {
+            return { rightX: material.layout.x + material.layout.width + 48, y: material.layout.y }
+          }
+        }
+        return { rightX: parent.layout.x + ANNOTATION_CARD_WIDTH + 64, y: parent.layout.y }
+      })
+      const x = Math.max(...parentEdges.map((edge) => edge.rightX))
+      const y = parentEdges.reduce((sum, edge) => sum + edge.y, 0) / parentEdges.length
       target = { x, y }
     }
   }
@@ -241,7 +253,8 @@ export function computeTidyLayout(
     }
   }
 
-  const remaining = record.annotations.filter((ann) => !placedAnn.has(ann.id) && !isInPlaceAnchorAnnotation(ann))
+  const hiddenArticles = hiddenExpandedArticleAnnotationIds(record.materials)
+  const remaining = record.annotations.filter((ann) => !placedAnn.has(ann.id) && !isInPlaceAnchorAnnotation(ann) && !hiddenArticles.has(ann.id))
   const remainingById = new Map(remaining.map((ann) => [ann.id, ann]))
   const depthMemo = new Map<string, number>()
   const visiting = new Set<string>()
@@ -280,7 +293,13 @@ export function computeTidyLayout(
     const height = measuredHeights?.get(ann.id) ?? estimateAnnotationHeight(ann)
     const size = { width: ANNOTATION_CARD_WIDTH, height }
     const parents = ann.replyTo
-      .map((pid) => placedAnn.get(pid))
+      .map((pid) => {
+        const placed = placedAnn.get(pid)
+        if (placed) return placed
+        if (!hiddenArticles.has(pid)) return undefined
+        const parentAnn = record.annotations.find((item) => item.id === pid)
+        return parentAnn?.anchor ? placedMat.get(parentAnn.anchor.materialId) : undefined
+      })
       .filter((b): b is Box => b !== undefined)
 
     let preferred: { x: number; y: number }

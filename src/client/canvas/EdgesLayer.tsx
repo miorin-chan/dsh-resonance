@@ -22,6 +22,7 @@ export const EdgesLayer = memo(function EdgesLayer({
   const paths: {
     readonly key: string
     readonly kind: 'anchor' | 'reply'
+    readonly source?: 'expanded' | 'collapsed'
     readonly d: string
     readonly state: 'active' | 'dimmed' | 'normal'
   }[] = []
@@ -34,10 +35,16 @@ export const EdgesLayer = memo(function EdgesLayer({
 
   for (const annotation of annotations) {
     const inPlace = isInPlaceAnchorAnnotation(annotation)
-    const targetBox = inPlace ? annotationAnchorBoxes.get(annotation.id) : annotationBoxes.get(annotation.id)
+    const anchorMat = annotation.anchor?.kind === 'article'
+      ? materialsById.get(annotation.anchor.materialId)
+      : undefined
+    const hiddenArticle = anchorMat?.presentation === 'expanded' && anchorMat.articleAnnotationId === annotation.id
+    const targetBox = (inPlace || hiddenArticle)
+      ? annotationAnchorBoxes.get(annotation.id)
+      : annotationBoxes.get(annotation.id)
     if (!targetBox) continue
 
-    if (annotation.anchor && !inPlace) {
+    if (annotation.anchor && !inPlace && !hiddenArticle) {
       const material = materialsById.get(annotation.anchor.materialId)
       if (material) {
         let sourceBox: Box | undefined
@@ -54,7 +61,7 @@ export const EdgesLayer = memo(function EdgesLayer({
         if (sourceBox) {
           const key = `anchor:${material.id}->${annotation.id}`
           const { d } = cubicEdgePath(sourceBox, targetBox)
-          paths.push({ key, kind: 'anchor', d, state: edgeState(key) })
+          paths.push({ key, kind: 'anchor', source: material.presentation, d, state: edgeState(key) })
         }
       }
     }
@@ -93,6 +100,7 @@ export const EdgesLayer = memo(function EdgesLayer({
           d={edge.d}
           className="rc-edge-path"
           data-kind={edge.kind}
+          data-source={edge.source}
           data-state={edge.state}
           markerEnd="url(#rc-arrow)"
         />

@@ -157,7 +157,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
           build.onLoad({ filter: /.*/, namespace: 'stub-react' }, (args) => ({
             contents: args.path === 'react'
               ? 'export const memo = (fn) => fn;'
-              : 'export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "Fragment";',
+              : 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
             loader: 'js',
           }))
         },
@@ -187,6 +187,47 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     ['dimmed', 'active'],
     'Active lineage edges must paint after non-active edges',
   )
+
+  const m1Box = { x: 0, y: 0, width: 680, height: 880 }
+  const aM1NoteBox = { x: 740, y: 120, width: 320, height: 148 }
+  const aM1ReplyBox = { x: 740, y: 320, width: 320, height: 148 }
+  const aM2Box = { x: 1200, y: 60, width: 320, height: 148 }
+  const aM2NoteBox = { x: 1580, y: 60, width: 320, height: 148 }
+  const mixedEdges = EdgesLayer({
+    annotations: [
+      { id: 'a-m1', code: 'A1', author: 'user', text: 'Summary 1', anchor: { kind: 'article', materialId: 'm1' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true } },
+      { id: 'a-m1-note', code: 'A2', author: 'user', text: 'Expanded note', anchor: { kind: 'text', materialId: 'm1', start: 0, end: 4, quote: 'word' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 2, updatedAt: 2, layout: { x: 740, y: 120, pinned: true } },
+      { id: 'a-m1-reply', code: 'A3', author: 'model', text: 'Reply to article', anchor: null, replyTo: ['a-m1'], revision: 1, pendingDeletion: false, createdAt: 3, updatedAt: 3, layout: { x: 740, y: 320, pinned: true } },
+      { id: 'a-m2', code: 'A4', author: 'user', text: 'Summary 2', anchor: { kind: 'article', materialId: 'm2' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 4, updatedAt: 4, layout: { x: 1200, y: 60, pinned: true } },
+      { id: 'a-m2-note', code: 'A5', author: 'user', text: 'Collapsed note', anchor: { kind: 'text', materialId: 'm2', start: 0, end: 4, quote: 'word' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 5, updatedAt: 5, layout: { x: 1580, y: 60, pinned: true } },
+    ],
+    materialsById: new Map([
+      ['m1', { id: 'm1', code: 'M1', name: 'expanded.md', format: 'markdown', mediaType: 'text/markdown', bytes: 10, presentation: 'expanded', articleAnnotationId: 'a-m1', layout: { ...m1Box, pinned: true } }],
+      ['m2', { id: 'm2', code: 'M2', name: 'collapsed.md', format: 'markdown', mediaType: 'text/markdown', bytes: 10, presentation: 'collapsed', articleAnnotationId: 'a-m2', layout: { x: 1200, y: 60, width: 680, height: 880, pinned: true } }],
+    ]),
+    materialBoxes: new Map([['m1', m1Box]]),
+    materialGeometries: new Map(),
+    annotationBoxes: new Map([['a-m1-note', aM1NoteBox], ['a-m1-reply', aM1ReplyBox], ['a-m2', aM2Box], ['a-m2-note', aM2NoteBox]]),
+    annotationAnchorBoxes: new Map([['a-m1', m1Box], ['a-m1-note', aM1NoteBox], ['a-m1-reply', aM1ReplyBox], ['a-m2', aM2Box], ['a-m2-note', aM2NoteBox]]),
+    lineageEdges: null,
+  })
+  const mixedPaths = mixedEdges.props.children[1] as any[]
+  const edgeByKey = new Map(mixedPaths.map((p) => [p.key, p]))
+  assert.equal(edgeByKey.has('anchor:m1->a-m1'), false, 'Hidden expanded article card must not draw a self anchor edge')
+  assert.equal(edgeByKey.has('anchor:m2->a-m2'), false, 'Collapsed article card must not draw a self anchor edge')
+  assert.equal(edgeByKey.get('anchor:m1->a-m1-note')?.props['data-kind'], 'anchor')
+  assert.equal(edgeByKey.get('anchor:m1->a-m1-note')?.props['data-source'], 'expanded')
+  assert.equal(edgeByKey.get('anchor:m2->a-m2-note')?.props['data-kind'], 'anchor')
+  assert.equal(edgeByKey.get('anchor:m2->a-m2-note')?.props['data-source'], 'collapsed')
+  assert.equal(edgeByKey.get('reply:a-m1->a-m1-reply')?.props['data-kind'], 'reply')
+  assert.equal(edgeByKey.get('reply:a-m1->a-m1-reply')?.props['data-source'], undefined)
+
+  assert.match(
+    ruleBlock(".dsh-resonance-canvas .rc-edge-path[data-kind='anchor'][data-source='expanded']:not([data-state='active'])"),
+    /\bopacity:\s*0\s*;/,
+  )
+  assert.ok(canvasSrc.includes('hiddenExpandedArticleAnnotationIds'))
+  assert.ok(canvasSrc.includes('hiddenArticleAnnotationIdsRef.current.has(ann.id)'))
 
   const nodeBodyRule = ruleBlock('.dsh-resonance-canvas .rc-node-body')
   assert.match(nodeBodyRule, /\buser-select:\s*none\s*;/)
