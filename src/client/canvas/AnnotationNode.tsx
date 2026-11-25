@@ -3,10 +3,9 @@ import type { PointerEvent } from 'react'
 import {
   Button, FileTypeIcon, IconBranchOutlineRegular, IconCheckOutlineRegular,
   IconCloseOutlineRegular, IconEditOutlineRegular, IconLinkOutlineRegular,
-  IconThinkOutlineRegular, IconTrashOutlineRegular, MarkdownText, Tooltip,
+  IconThinkOutlineRegular, IconTrashOutlineRegular, MarkdownText,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { Anchor, Annotation, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
-import { descendantIdsOf } from '../../lib/core/geometry.js'
+import type { Anchor, Annotation, AnnotationCode, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
 import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 
@@ -15,13 +14,23 @@ type EditErrorState =
   | { readonly kind: 'error'; readonly error: unknown }
   | null
 
+export interface ReplyTargetSummary {
+  readonly id: string
+  readonly code: AnnotationCode | null
+}
+
+export interface ReplyOptionSummary {
+  readonly id: string
+  readonly code: AnnotationCode
+  readonly preview: string
+}
+
 export interface AnnotationNodeProps {
   readonly annotation: Annotation
   readonly x: number
   readonly y: number
-  readonly allAnnotations: readonly Annotation[]
-  readonly annotationsById: ReadonlyMap<string, Annotation>
-  readonly materialsById: ReadonlyMap<string, MaterialSummary>
+  readonly material: MaterialSummary | undefined
+  readonly replyTargets: readonly ReplyTargetSummary[]
   readonly selected: boolean
   readonly focused: boolean
   readonly front?: boolean
@@ -31,6 +40,7 @@ export interface AnnotationNodeProps {
   readonly inPlaceCount?: number
   readonly busy: boolean
   readonly running?: boolean
+  getReplyOptions(id: string): readonly ReplyOptionSummary[]
   onSelectToggle(id: string): void
   onFocus(id: string): void
   onJumpToAnnotation(id: string): void
@@ -47,6 +57,8 @@ export interface AnnotationNodeProps {
   t: Translate
 }
 
+const EMPTY_REPLY_OPTIONS: readonly ReplyOptionSummary[] = []
+
 function annotationKind(anchor: Anchor | null, t: Translate): string {
   switch (anchor?.kind) {
     case 'article': return t('articleAnnotation')
@@ -61,25 +73,43 @@ function annotationQuote(anchor: Anchor | null): string | null {
   return anchor?.kind === 'text' || anchor?.kind === 'pdf-text' ? anchor.quote : null
 }
 
-function annotationPreview(annotation: Annotation, materials: ReadonlyMap<string, MaterialSummary>, t: Translate): string {
+export function annotationPreview(annotation: Annotation, material: MaterialSummary | undefined, t: Translate): string {
   const { anchor } = annotation
-  const documentName = anchor && materials.get(anchor.materialId)?.name
+  const documentName = material?.name
   const subject = (anchor?.kind === 'article' && documentName) || annotation.text.trim() || annotationQuote(anchor)
     || documentName || annotationKind(anchor, t)
   const summary = subject.replace(/\s+/g, ' ').trim()
   return summary.length > 72 ? `${summary.slice(0, 71)}…` : summary
 }
 
+const AnnotationMarkdownBody = memo(function AnnotationMarkdownBody({
+  text,
+  labels,
+}: {
+  readonly text: string
+  readonly labels: ReturnType<typeof markdownLabels>
+}) {
+  return (
+    <div className="rc-node-body rc-markdown-selectable" data-no-drag="">
+      <MarkdownText
+        text={text}
+        labels={labels}
+        variant="compact"
+        omitHtml
+      />
+    </div>
+  )
+})
+
 export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNodeProps) {
   const {
-    annotation, x, y, allAnnotations, annotationsById, materialsById,
+    annotation, x, y, material, replyTargets,
     selected, focused, front, selecting, lineageState, turnBadge, inPlaceCount = 0, busy, running = false,
-    onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply, onSummonOne,
+    getReplyOptions, onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply, onSummonOne,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
   } = props
 
   const { id, code, author, anchor, text, replyTo, revision, pendingDeletion } = annotation
-  const material = anchor && materialsById.get(anchor.materialId)
   const isArticle = anchor?.kind === 'article'
   const quote = annotationQuote(anchor)
 
@@ -92,16 +122,22 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
   const cardRef = useRef<HTMLElement>(null)
+  const lastMeasuredRef = useRef(-1)
   const mdLabels = useMemo(() => markdownLabels(t), [t])
 
   useLayoutEffect(() => {
     const el = cardRef.current
     if (!el) return
-    const observer = new ResizeObserver(() => {
-      onMeasureHeight(id, Math.round(el.offsetHeight))
-    })
+    const syncHeight = () => {
+      const next = Math.round(el.offsetHeight)
+      if (lastMeasuredRef.current !== next) {
+        lastMeasuredRef.current = next
+        onMeasureHeight(id, next)
+      }
+    }
+    const observer = new ResizeObserver(syncHeight)
     observer.observe(el)
-    onMeasureHeight(id, Math.round(el.offsetHeight))
+    syncHeight()
     return () => observer.disconnect()
   }, [id, onMeasureHeight])
 
@@ -164,8 +200,10 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     }
   }
 
-  const excludedReplyIds = useMemo(() => descendantIdsOf(id, allAnnotations), [id, allAnnotations])
-  const replyOptions = allAnnotations.filter((item) => item.id !== id && !excludedReplyIds.has(item.id))
+  const replyOptions = useMemo(
+    () => (editing ? getReplyOptions(id) : EMPTY_REPLY_OPTIONS),
+    [editing, id, getReplyOptions],
+  )
   const editErrorText = editError
     ? (editError.kind === 'key' ? t(editError.key) : formatWorkbenchError(editError.error, 'annotationError', t))
     : null
@@ -176,7 +214,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       className="rc-annotation-node"
       style={{ left: x, top: y }}
       tabIndex={0}
-      aria-label={`${code} ${annotationPreview(annotation, materialsById, t)}`}
+      aria-label={`${code} ${annotationPreview(annotation, material, t)}`}
       data-annotation-id={id}
       data-annotation-code={code}
       data-author={author}
@@ -221,33 +259,44 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
         {!editing && (
           <div className="rc-node-actions" onPointerDown={(e) => e.stopPropagation()}>
             {onSummonOne && (
-              <Tooltip label={t('summon')} portal>
-                <button
-                  type="button"
-                  className="rc-icon-btn"
-                  aria-label={t('summon')}
-                  disabled={busy || running}
-                  onClick={() => onSummonOne(id)}
-                >
-                  <IconThinkOutlineRegular size={14} />
-                </button>
-              </Tooltip>
+              <button
+                type="button"
+                className="rc-icon-btn"
+                title={t('summon')}
+                aria-label={t('summon')}
+                disabled={busy || running}
+                onClick={() => onSummonOne(id)}
+              >
+                <IconThinkOutlineRegular size={14} />
+              </button>
             )}
-            <Tooltip label={t('reply')} portal>
-              <button type="button" className="rc-icon-btn" aria-label={t('reply')} onClick={() => onStartReply(annotation)}>
-                <IconBranchOutlineRegular size={14} />
-              </button>
-            </Tooltip>
-            <Tooltip label={t('edit')} portal>
-              <button type="button" className="rc-icon-btn" aria-label={t('edit')} onClick={beginEdit}>
-                <IconEditOutlineRegular size={14} />
-              </button>
-            </Tooltip>
-            <Tooltip label={t('delete')} portal>
-              <button type="button" className="rc-icon-btn rc-icon-danger" aria-label={t('delete')} onClick={() => setConfirmDelete((v) => !v)}>
-                <IconTrashOutlineRegular size={14} />
-              </button>
-            </Tooltip>
+            <button
+              type="button"
+              className="rc-icon-btn"
+              title={t('reply')}
+              aria-label={t('reply')}
+              onClick={() => onStartReply(annotation)}
+            >
+              <IconBranchOutlineRegular size={14} />
+            </button>
+            <button
+              type="button"
+              className="rc-icon-btn"
+              title={t('edit')}
+              aria-label={t('edit')}
+              onClick={beginEdit}
+            >
+              <IconEditOutlineRegular size={14} />
+            </button>
+            <button
+              type="button"
+              className="rc-icon-btn rc-icon-danger"
+              title={t('delete')}
+              aria-label={t('delete')}
+              onClick={() => setConfirmDelete((v) => !v)}
+            >
+              <IconTrashOutlineRegular size={14} />
+            </button>
           </div>
         )}
       </header>
@@ -272,20 +321,19 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
               {t('expandReader')}
             </Button>
           ) : (
-            <Tooltip label={t('showInReader')} portal>
-              <button
-                type="button"
-                className="rc-icon-btn rc-article-jump-btn"
-                aria-label={t('showInReader')}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onJumpToAnchor(annotation)
-                }}
-              >
-                <IconLinkOutlineRegular size={13} />
-              </button>
-            </Tooltip>
+            <button
+              type="button"
+              className="rc-icon-btn rc-article-jump-btn"
+              title={t('showInReader')}
+              aria-label={t('showInReader')}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                onJumpToAnchor(annotation)
+              }}
+            >
+              <IconLinkOutlineRegular size={13} />
+            </button>
           )}
         </div>
       )}
@@ -330,7 +378,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
                             setDraftReplyTo((prev) => (on ? [...prev, item.id] : prev.filter((x) => x !== item.id)))
                           }}
                         />
-                        <span>{item.code} · {annotationPreview(item, materialsById, t)}</span>
+                        <span>{item.code} · {item.preview}</span>
                       </label>
                     </li>
                   )
@@ -367,18 +415,11 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
         </div>
       ) : (
         text && (!isArticle || text !== material?.name) && (
-          <div className="rc-node-body rc-markdown-selectable" data-no-drag="">
-            <MarkdownText
-              text={text}
-              labels={mdLabels}
-              variant="compact"
-              omitHtml
-            />
-          </div>
+          <AnnotationMarkdownBody text={text} labels={mdLabels} />
         )
       )}
 
-      {(anchor && !isArticle && material) || replyTo.length > 0 ? (
+      {(anchor && !isArticle && material) || replyTargets.length > 0 ? (
         <footer className="rc-node-links" onPointerDown={(e) => e.stopPropagation()}>
           {anchor && !isArticle && material && (
             <button
@@ -392,22 +433,21 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
               <span>{material.code}{'page' in anchor ? ` · ${t('pageShort', { page: anchor.page })}` : ''}</span>
             </button>
           )}
-          {replyTo.map((targetId) => {
-            const target = annotationsById.get(targetId)
-            return target ? (
+          {replyTargets.map((target) => (
+            target.code ? (
               <button
-                key={targetId}
+                key={target.id}
                 type="button"
                 className="rc-link-chip"
                 aria-label={`${t('inReplyTo')} ${target.code}`}
-                onClick={() => onJumpToAnnotation(targetId)}
+                onClick={() => onJumpToAnnotation(target.id)}
               >
                 <span>↩ {target.code}</span>
               </button>
             ) : (
-              <span key={targetId} className="rc-muted">{t('deletedAnnotation')}</span>
+              <span key={target.id} className="rc-muted">{t('deletedAnnotation')}</span>
             )
-          })}
+          ))}
         </footer>
       ) : null}
 

@@ -91,6 +91,16 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     false,
     'PdfViewer must not call React hooks after conditional early returns (Rules of Hooks #310)',
   )
+  assert.match(pdfViewerSrc, /export const ReaderFrame = memo\(/, 'ReaderFrame must remain memoized')
+  const annotationNodeSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/AnnotationNode.tsx'), 'utf8')
+  assert.equal(annotationNodeSrc.includes('allAnnotations'), false, 'AnnotationNode must not depend on the full annotations list')
+  assert.equal(annotationNodeSrc.includes('<Tooltip'), false, 'AnnotationNode must use native title instead of Tooltip portals per card')
+  const canvasSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/ResonanceCanvas.tsx'), 'utf8')
+  const readerStart = canvasSrc.indexOf('<ReaderFrame')
+  const readerEnd = canvasSrc.indexOf('/>', readerStart)
+  assert.ok(readerStart > 0 && readerEnd > readerStart)
+  const readerJsx = canvasSrc.slice(readerStart, readerEnd)
+  assert.equal(/\bon[A-Z]\w*=\{(?:async )?\(/.test(readerJsx), false, 'ReaderFrame must receive stable memoized callbacks')
   assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
   assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')

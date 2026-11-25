@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, type CSSProperties } from 'react'
 import { isInPlaceAnchorAnnotation, type Annotation, type MaterialSummary } from '../../lib/core/contract.js'
 import { anchorWorldRect, cubicEdgePath, type MaterialAnchorGeometry } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
@@ -12,11 +12,12 @@ export interface EdgesLayerProps {
   readonly annotationAnchorBoxes: ReadonlyMap<string, Box>
   readonly lineageEdges: ReadonlySet<string> | null
   readonly dimUnrelated?: boolean
+  readonly strokeWidth?: number
 }
 
 export const EdgesLayer = memo(function EdgesLayer({
   annotations, materialsById, materialBoxes, materialGeometries,
-  annotationBoxes, annotationAnchorBoxes, lineageEdges, dimUnrelated = true,
+  annotationBoxes, annotationAnchorBoxes, lineageEdges, dimUnrelated = true, strokeWidth = 1.6,
 }: EdgesLayerProps) {
   const paths: {
     readonly key: string
@@ -69,7 +70,11 @@ export const EdgesLayer = memo(function EdgesLayer({
   }
 
   return (
-    <svg className="rc-edges-layer" aria-hidden="true">
+    <svg
+      className="rc-edges-layer"
+      aria-hidden="true"
+      style={{ '--rc-edge-width': `${strokeWidth}px` } as CSSProperties}
+    >
       <defs>
         <marker id="rc-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path d="M 1 1.5 L 7 4 L 1 6.5 z" fill="currentColor" />

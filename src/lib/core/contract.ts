@@ -91,6 +91,43 @@ export function sameAnchor(a: Anchor | null, b: Anchor | null): boolean {
   }
 }
 
+export function sameAnnotation(a: Annotation, b: Annotation): boolean {
+  if (a === b) return true
+  return a.id === b.id
+    && a.code === b.code
+    && a.author === b.author
+    && a.text === b.text
+    && a.revision === b.revision
+    && a.pendingDeletion === b.pendingDeletion
+    && a.createdAt === b.createdAt
+    && a.updatedAt === b.updatedAt
+    && a.turn === b.turn
+    && a.layout.x === b.layout.x
+    && a.layout.y === b.layout.y
+    && a.layout.pinned === b.layout.pinned
+    && a.replyTo.length === b.replyTo.length
+    && a.replyTo.every((id, index) => id === b.replyTo[index])
+    && sameAnchor(a.anchor, b.anchor)
+}
+
+export function sameMaterialSummary(a: MaterialSummary, b: MaterialSummary): boolean {
+  if (a === b) return true
+  return a.id === b.id
+    && a.code === b.code
+    && a.name === b.name
+    && a.format === b.format
+    && a.mediaType === b.mediaType
+    && a.bytes === b.bytes
+    && a.presentation === b.presentation
+    && a.articleAnnotationId === b.articleAnnotationId
+    && a.backupState === b.backupState
+    && a.layout.x === b.layout.x
+    && a.layout.y === b.layout.y
+    && a.layout.width === b.layout.width
+    && a.layout.height === b.layout.height
+    && a.layout.pinned === b.layout.pinned
+}
+
 export type MaterialFormat = 'pdf' | 'markdown' | 'text' | 'image' | 'file'
 export type MaterialPresentation = 'expanded' | 'collapsed'
 export type MaterialBackupState = 'workspace' | 'global' | 'missing'

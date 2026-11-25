@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { ANNOTATION_CARD_WIDTH, isInPlaceAnchorAnnotation, READER_MAX_SIZE, READER_MIN_SIZE } from '../lib/core/contract.js'
+import {
+  ANNOTATION_CARD_WIDTH, isInPlaceAnchorAnnotation, READER_MAX_SIZE, READER_MIN_SIZE,
+  sameAnnotation, sameMaterialSummary,
+} from '../lib/core/contract.js'
 import { buildSummonPrompt } from '../lib/core/context.js'
 import {
   addAnnotation, addMaterial, deleteAnnotation, editAnnotation, emptyRecord,
@@ -533,4 +536,55 @@ test('in-place anchor annotations, unrolled PDF geometry, readable top focus, an
   assert.equal(shouldRenderPdfTextLayer(0.35, false), false)
   assert.equal(shouldRenderPdfTextLayer(0.35, true), true)
   assert.equal(shouldRenderPdfTextLayer(0.5, false), true)
+})
+
+test('snapshot equality helpers detect all field mutations and match cloned identical snapshots', () => {
+  const baseMaterial = {
+    id: 'm1',
+    code: 'M1' as const,
+    name: 'paper.pdf',
+    format: 'pdf' as const,
+    mediaType: 'application/pdf',
+    bytes: 1024,
+    presentation: 'expanded' as const,
+    articleAnnotationId: 'a0',
+    layout: { x: 40, y: 80, width: 680, height: 880, pinned: true },
+    backupState: 'workspace' as const,
+  }
+  const clonedMaterial = { ...baseMaterial, layout: { ...baseMaterial.layout } }
+  assert.equal(sameMaterialSummary(baseMaterial, clonedMaterial), true)
+  assert.equal(sameMaterialSummary(baseMaterial, { ...clonedMaterial, presentation: 'collapsed' }), false)
+  assert.equal(sameMaterialSummary(baseMaterial, { ...clonedMaterial, backupState: 'missing' }), false)
+  assert.equal(sameMaterialSummary(baseMaterial, { ...clonedMaterial, articleAnnotationId: 'a1' }), false)
+  assert.equal(sameMaterialSummary(baseMaterial, { ...clonedMaterial, layout: { ...clonedMaterial.layout, width: 780 } }), false)
+  assert.equal(sameMaterialSummary(baseMaterial, { ...clonedMaterial, layout: { ...clonedMaterial.layout, pinned: false } }), false)
+
+  const baseAnn = {
+    id: 'a1',
+    code: 'A1' as const,
+    author: 'user' as const,
+    text: 'Key lemma',
+    replyTo: ['a0'],
+    anchor: { kind: 'text' as const, materialId: 'm1', start: 10, end: 20, quote: 'some quote' },
+    revision: 2,
+    pendingDeletion: false,
+    createdAt: 100,
+    updatedAt: 200,
+    turn: 1,
+    layout: { x: 500, y: 120, pinned: true },
+  }
+  const clonedAnn = {
+    ...baseAnn,
+    replyTo: [...baseAnn.replyTo],
+    anchor: { ...baseAnn.anchor },
+    layout: { ...baseAnn.layout },
+  }
+  assert.equal(sameAnnotation(baseAnn, clonedAnn), true)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, text: 'Updated lemma' }), false)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, replyTo: ['a0', 'a2'] }), false)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, anchor: { ...clonedAnn.anchor, end: 21 } }), false)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, pendingDeletion: true }), false)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, revision: 3 }), false)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, turn: 2 }), false)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, layout: { ...clonedAnn.layout, x: 510 } }), false)
 })

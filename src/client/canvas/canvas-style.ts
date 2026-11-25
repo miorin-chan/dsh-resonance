@@ -63,8 +63,7 @@ export const canvasStyles = `
 .dsh-resonance-canvas .rc-edge-path {
   fill: none;
   stroke: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l1, var(--dsw-alias-border-l2)));
-  stroke-width: 1.6px;
-  vector-effect: non-scaling-stroke;
+  stroke-width: var(--rc-edge-width, 1.6px);
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l1, var(--dsw-alias-border-l2)));
   opacity: 0.72;
   transition: opacity 0.14s ease, stroke 0.14s ease;
@@ -77,7 +76,7 @@ export const canvasStyles = `
 .dsh-resonance-canvas .rc-edge-path[data-state='active'] {
   stroke: var(--dsw-alias-state-business-primary);
   color: var(--dsw-alias-state-business-primary);
-  stroke-width: 2.2px;
+  stroke-width: calc(var(--rc-edge-width, 1.6px) * 1.35);
   opacity: 1;
 }
 
@@ -1829,8 +1828,18 @@ export const canvasStyles = `
 .dsh-resonance-canvas[data-moving='true'] .rc-hud-group,
 .dsh-resonance-canvas[data-moving='true'] .rc-reader-toolbar,
 .dsh-resonance-canvas[data-moving='true'] .rc-toolbar-popover,
+.dsh-resonance-canvas[data-moving='true'] .rc-banner,
 .dsh-resonance-canvas[data-moving='true'] .rc-selection-bar,
-.dsh-resonance-canvas[data-moving='true'] .rc-activity-drawer {
+.dsh-resonance-canvas[data-moving='true'] .rc-selection-reply-popover,
+.dsh-resonance-canvas[data-moving='true'] .rc-activity-drawer,
+.dsh-resonance-canvas[data-moving='true'] .rc-index-panel,
+.dsh-resonance-canvas[data-moving='true'] .rc-composer-hint {
   backdrop-filter: none;
+}
+
+.dsh-resonance-canvas[data-moving='true'] .rc-annotation-node,
+.dsh-resonance-canvas[data-moving='true'] .rc-reader-frame,
+.dsh-resonance-canvas[data-moving='true'] .rc-edge-path {
+  transition: none;
 }
 `
