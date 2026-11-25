@@ -4,7 +4,7 @@ export const canvasStyles = `
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-block-size: 420px;
+  min-block-size: 0;
   min-inline-size: 0;
   block-size: 100%;
   overflow: hidden;
@@ -820,7 +820,7 @@ export const canvasStyles = `
 
 .dsh-resonance-canvas .rc-empty-state {
   position: absolute;
-  inset-block-start: 50%;
+  inset-block-start: calc(50% - var(--dsh-composer-height, 0px) / 2);
   inset-inline-start: 50%;
   transform: translate(-50%, -50%);
   text-align: center;
@@ -840,7 +840,7 @@ export const canvasStyles = `
 
 .dsh-resonance-canvas .rc-bottom-dock {
   position: absolute;
-  inset-block-end: 12px;
+  inset-block-end: calc(var(--dsh-composer-height, 0px) + 12px);
   inset-inline: 14px;
   display: flex;
   flex-direction: row;
@@ -1004,34 +1004,8 @@ export const canvasStyles = `
   cursor: pointer;
 }
 
-.dsh-resonance-canvas .rc-btn[data-variant='primary'] {
-  border-color: transparent;
-  background: var(--dsw-alias-button-primary-fill);
-  color: var(--dsw-alias-label-primary-foreground);
-}
-
 .dsh-resonance-canvas .rc-btn-danger {
   color: var(--dsw-alias-state-error-primary);
-}
-
-.dsh-resonance-canvas .rc-dot-fallback {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--dsw-alias-label-secondary);
-}
-
-.dsh-resonance-canvas .rc-dot-fallback[data-state='ongoing'] {
-  background: var(--dsw-alias-state-business-primary);
-}
-
-.dsh-resonance-canvas .rc-dot-fallback[data-state='done'] {
-  background: var(--dsw-alias-state-success-primary, #16a34a);
-}
-
-.dsh-resonance-canvas .rc-dot-fallback[data-state='error'] {
-  background: var(--dsw-alias-state-error-primary);
 }
 
 .dsh-resonance-canvas .rc-sr-only {

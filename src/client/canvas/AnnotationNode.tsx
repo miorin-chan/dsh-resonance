@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
-import type { Anchor, Annotation, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
-import { formatWorkbenchError, type Translate } from '../format.js'
-import type { WorkbenchKey } from '../labels.js'
 import {
-  IconCheck, IconClose, IconEdit, IconLink, IconReply, IconTrash,
-  UiButton, UiFileIcon, UiMarkdown, UiTooltip,
-} from '../primitives.js'
+  Button, FileTypeIcon, IconBranchOutlineRegular, IconCheckOutlineRegular,
+  IconCloseOutlineRegular, IconEditOutlineRegular, IconLinkOutlineRegular,
+  IconTrashOutlineRegular, MarkdownText, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { Anchor, Annotation, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
+import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
+import type { WorkbenchKey } from '../labels.js'
 
 type EditErrorState =
   | { readonly kind: 'key'; readonly key: WorkbenchKey }
@@ -84,6 +85,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
   const cardRef = useRef<HTMLElement>(null)
+  const mdLabels = useMemo(() => markdownLabels(t), [t])
 
   useLayoutEffect(() => {
     const el = cardRef.current
@@ -208,31 +210,31 @@ export function AnnotationNode(props: AnnotationNodeProps) {
         </div>
         {!editing && (
           <div className="rc-node-actions" onPointerDown={(e) => e.stopPropagation()}>
-            <UiTooltip label={t('reply')}>
+            <Tooltip label={t('reply')} portal>
               <button type="button" className="rc-icon-btn" aria-label={t('reply')} onClick={() => onStartReply(annotation)}>
-                <IconReply />
+                <IconBranchOutlineRegular size={14} />
               </button>
-            </UiTooltip>
-            <UiTooltip label={t('edit')}>
+            </Tooltip>
+            <Tooltip label={t('edit')} portal>
               <button type="button" className="rc-icon-btn" aria-label={t('edit')} onClick={beginEdit}>
-                <IconEdit />
+                <IconEditOutlineRegular size={14} />
               </button>
-            </UiTooltip>
-            <UiTooltip label={t('delete')}>
+            </Tooltip>
+            <Tooltip label={t('delete')} portal>
               <button type="button" className="rc-icon-btn rc-icon-danger" aria-label={t('delete')} onClick={() => setConfirmDelete((v) => !v)}>
-                <IconTrash />
+                <IconTrashOutlineRegular size={14} />
               </button>
-            </UiTooltip>
+            </Tooltip>
           </div>
         )}
       </header>
 
       {isArticle && material && (
         <div className="rc-article-head">
-          <UiFileIcon path={material.name} size={15} />
+          <FileTypeIcon path={material.name} size={15} />
           <span className="rc-article-name" title={material.name}>{material.name}</span>
           {material.presentation === 'collapsed' && (
-            <UiButton
+            <Button
               variant="outline"
               size="sm"
               onClick={(e) => {
@@ -241,7 +243,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
               }}
             >
               {t('expandReader')}
-            </UiButton>
+            </Button>
           )}
         </div>
       )}
@@ -297,7 +299,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
           {conflict && (
             <div className="rc-conflict-box">
               <span>{t('editConflict')}</span>
-              <UiButton
+              <Button
                 variant="outline"
                 size="sm"
                 onClick={() => {
@@ -308,28 +310,27 @@ export function AnnotationNode(props: AnnotationNodeProps) {
                 }}
               >
                 {t('loadCurrent')}
-              </UiButton>
+              </Button>
             </div>
           )}
           {editErrorText && <p className="rc-error-text" role="alert">{editErrorText}</p>}
           <div className="rc-popover-actions">
-            <UiButton variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={saving}>
+            <Button variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={saving}>
               {t('cancel')}
-            </UiButton>
-            <UiButton variant="primary" size="sm" onClick={() => void saveEdit()} disabled={saving || conflict}>
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => void saveEdit()} disabled={saving || conflict}>
               {t('save')}
-            </UiButton>
+            </Button>
           </div>
         </div>
       ) : (
         text && (!isArticle || text !== material?.name) && (
           <div className="rc-node-body rc-markdown-selectable">
-            <UiMarkdown
+            <MarkdownText
               text={text}
+              labels={mdLabels}
               variant="compact"
-              copyLabel={t('copy')}
-              copiedLabel={t('copied')}
-              footnotesLabel={t('footnotes')}
+              omitHtml
             />
           </div>
         )
@@ -345,7 +346,7 @@ export function AnnotationNode(props: AnnotationNodeProps) {
               aria-label={`${t('showInReader')} (${material.code}${'page' in anchor ? ` · ${t('pageShort', { page: anchor.page })}` : ''})`}
               onClick={() => onJumpToAnchor(annotation)}
             >
-              <IconLink />
+              <IconLinkOutlineRegular size={13} />
               <span>{material.code}{'page' in anchor ? ` · ${t('pageShort', { page: anchor.page })}` : ''}</span>
             </button>
           )}
@@ -372,14 +373,14 @@ export function AnnotationNode(props: AnnotationNodeProps) {
         <div className="rc-pending-deletion" onPointerDown={(e) => e.stopPropagation()}>
           <span>{t('pendingDeletion')}</span>
           <div className="rc-popover-actions">
-            <UiButton variant="outline" size="sm" disabled={actionBusy || busy} onClick={() => void handleKeep()}>
-              <IconCheck />
+            <Button variant="outline" size="sm" disabled={actionBusy || busy} onClick={() => void handleKeep()}>
+              <IconCheckOutlineRegular size={14} />
               <span>{t('keep')}</span>
-            </UiButton>
-            <UiButton variant="outline" size="sm" className="rc-btn-danger" disabled={actionBusy || busy} onClick={() => void handleDelete()}>
-              <IconClose />
+            </Button>
+            <Button variant="outline" size="sm" className="rc-btn-danger" disabled={actionBusy || busy} onClick={() => void handleDelete()}>
+              <IconCloseOutlineRegular size={14} />
               <span>{t('delete')}</span>
-            </UiButton>
+            </Button>
           </div>
         </div>
       )}
@@ -388,12 +389,12 @@ export function AnnotationNode(props: AnnotationNodeProps) {
         <div className="rc-delete-confirm" role="group" aria-label={t('confirmDelete')} onPointerDown={(e) => e.stopPropagation()}>
           <span>{t('confirmDelete')}</span>
           <div className="rc-popover-actions">
-            <UiButton variant="ghost" size="sm" onClick={() => setConfirmDelete(false)} disabled={actionBusy}>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)} disabled={actionBusy}>
               {t('cancel')}
-            </UiButton>
-            <UiButton variant="outline" size="sm" className="rc-btn-danger" onClick={() => void handleDelete()} disabled={actionBusy}>
+            </Button>
+            <Button variant="outline" size="sm" className="rc-btn-danger" onClick={() => void handleDelete()} disabled={actionBusy}>
               {t('delete')}
-            </UiButton>
+            </Button>
           </div>
         </div>
       )}

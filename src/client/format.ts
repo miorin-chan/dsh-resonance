@@ -4,6 +4,13 @@ import type { WorkbenchKey } from './labels.js'
 
 export type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
 
+export function markdownLabels(t: Translate) {
+  return {
+    code: { copyLabel: t('copy'), copiedLabel: t('copied') },
+    footnotes: t('footnotes'),
+  }
+}
+
 const ERROR_KEY_BY_CODE: Readonly<Record<WorkbenchErrorCode, WorkbenchKey>> = {
   'workbench-unavailable': 'errWorkbenchUnavailable',
   'owner-only': 'errOwnerOnly',

@@ -2,8 +2,7 @@ export const NS = 'dsh-resonance'
 
 const en = {
   summary: 'Resonance mode',
-  unfinishedSessions: 'Sessions before their first turn',
-  composerHint: 'Send text to drop an insight on the canvas, or attach files as materials.',
+  tab: 'Resonance',
   emptyCanvasTitle: 'Resonance Canvas',
   emptyCanvasHint: 'Send a note or attach a PDF, Markdown file, or image below to start co-reading.',
   zoomIn: 'Zoom in',
@@ -142,8 +141,7 @@ export const LABELS: Record<WorkbenchLocales, Record<WorkbenchKey, string>> = {
   en,
   zh: {
     summary: '共振模式',
-    unfinishedSessions: '尚未开始首轮的会话',
-    composerHint: '用下方输入框发送：文字落为画布见解，附件存为阅读材料。',
+    tab: '共振',
     emptyCanvasTitle: '共振画布',
     emptyCanvasHint: '在下方发送文字见解，或上传 PDF、Markdown、图片开始共同阅读。',
     zoomIn: '放大',
@@ -276,8 +274,7 @@ export const LABELS: Record<WorkbenchLocales, Record<WorkbenchKey, string>> = {
   },
   ja: {
     summary: '共鳴モード',
-    unfinishedSessions: '初回ターン前のセッション',
-    composerHint: '下の入力欄から送信すると、テキストは洞察、添付は資料としてキャンバスに保存されます。',
+    tab: '共鳴',
     emptyCanvasTitle: '共鳴キャンバス',
     emptyCanvasHint: '下にメモを送信するか、PDF・Markdown・画像を添付して共同読解を始めましょう。',
     zoomIn: '拡大',
@@ -410,8 +407,7 @@ export const LABELS: Record<WorkbenchLocales, Record<WorkbenchKey, string>> = {
   },
   de: {
     summary: 'Resonanzmodus',
-    unfinishedSessions: 'Sitzungen vor der ersten Runde',
-    composerHint: 'Text als Einsicht und Anhänge als Material auf der Arbeitsfläche speichern.',
+    tab: 'Resonanz',
     emptyCanvasTitle: 'Resonanz-Arbeitsfläche',
     emptyCanvasHint: 'Sende unten eine Notiz oder hänge eine PDF-, Markdown- oder Bilddatei an.',
     zoomIn: 'Vergrößern',
@@ -544,8 +540,7 @@ export const LABELS: Record<WorkbenchLocales, Record<WorkbenchKey, string>> = {
   },
   es: {
     summary: 'Modo Resonancia',
-    unfinishedSessions: 'Sesiones antes del primer turno',
-    composerHint: 'Envía texto para guardar una idea en el lienzo o adjunta archivos como material.',
+    tab: 'Resonancia',
     emptyCanvasTitle: 'Lienzo de Resonancia',
     emptyCanvasHint: 'Envía una nota o adjunta un PDF, Markdown o imagen abajo para comenzar.',
     zoomIn: 'Acercar',
@@ -678,8 +673,7 @@ export const LABELS: Record<WorkbenchLocales, Record<WorkbenchKey, string>> = {
   },
   fr: {
     summary: 'Mode Résonance',
-    unfinishedSessions: 'Sessions avant le premier tour',
-    composerHint: 'Envoyez du texte comme idée sur le canevas, ou joignez des fichiers comme matériaux.',
+    tab: 'Résonance',
     emptyCanvasTitle: 'Canevas Résonance',
     emptyCanvasHint: 'Envoyez une note ou joignez un PDF, Markdown ou image ci-dessous pour commencer.',
     zoomIn: 'Zoomer',
@@ -812,8 +806,7 @@ export const LABELS: Record<WorkbenchLocales, Record<WorkbenchKey, string>> = {
   },
   pt: {
     summary: 'Modo Ressonância',
-    unfinishedSessions: 'Sessões antes do primeiro turno',
-    composerHint: 'Envie texto como ideia na tela ou anexe arquivos como materiais.',
+    tab: 'Ressonância',
     emptyCanvasTitle: 'Tela de Ressonância',
     emptyCanvasHint: 'Envie uma nota ou anexe um PDF, Markdown ou imagem abaixo para começar.',
     zoomIn: 'Ampliar',
@@ -946,8 +939,7 @@ export const LABELS: Record<WorkbenchLocales, Record<WorkbenchKey, string>> = {
   },
   ru: {
     summary: 'Режим резонанса',
-    unfinishedSessions: 'Сеансы до первого ответа',
-    composerHint: 'Отправьте текст как заметку на холст или прикрепите файлы как материалы.',
+    tab: 'Резонанс',
     emptyCanvasTitle: 'Холст резонанса',
     emptyCanvasHint: 'Отправьте заметку или прикрепите PDF, Markdown или изображение ниже.',
     zoomIn: 'Увеличить',

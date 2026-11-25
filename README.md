@@ -9,8 +9,9 @@ In DeepSeek Harness `0.2.2-rc.5`, open **Plugins → Add plugin** and choose thi
 The bundle is listed as **Resonance mode**.
 
 1. In a new session, choose **共振模式 · Resonance** in the Agent preset picker.
-   The spatial canvas appears above the native bottom composer.
-2. Use **Send** in the native composer to drop free-standing text insights onto the canvas or attach files
+   The new-session screen stays unchanged until you send your first message.
+2. Once the session starts, open the **Resonance** tab next to **Chat** (the **Chat** tab stays untouched).
+   Use **Send** in the native bottom composer to drop free-standing text insights onto the canvas or attach files
    as readable materials.
 3. Read materials directly in movable, resizable frames: drag blank canvas to pan, scroll inside readers,
    zoom with Ctrl/Cmd + wheel, highlight Markdown or PDF text and regions in place, edit or reply inline on cards,
@@ -20,8 +21,7 @@ The bundle is listed as **Resonance mode**.
    A live focus indicator and expandable activity drawer stream model reasoning and tool steps
    as response annotations appear on the canvas.
 
-Open a Resonance session from its workspace and select **Chat** if the view tabs are visible.
-To reopen a workbench before its first turn, select it in the **Resonance mode** plugin details.
+Open a Resonance session from its workspace and select the **Resonance** tab to return to the canvas.
 Materials and annotations are saved on the Host under the session's identity,
 using monotonic short codes (`M1`, `A1`, ...) alongside stable UUIDs.
 Native session forks do not copy the workbench.

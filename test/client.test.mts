@@ -6,6 +6,8 @@ import { buildSync } from 'esbuild'
 import * as zod from 'zod'
 import { WORKBENCH_ERROR_CODES, WorkbenchError } from '../lib/core/errors.js'
 
+let activeEffectSink: (() => void)[] | null = null
+
 let moduleEntry: any
 const previousWindow = (globalThis as any).window
 ;(globalThis as any).window = { __ModuleLoader__: { load(entry: unknown) { moduleEntry = entry } } }
@@ -19,12 +21,36 @@ try {
 assert.equal(moduleEntry.id, '@miorin/dsh-resonance')
 const plugin = moduleEntry.factory((id: string) => {
   if (id === 'zod') return zod
+  if (id === 'react') {
+    return {
+      useLayoutEffect(fn: () => void | (() => void)) {
+        const cleanup = fn()
+        if (typeof cleanup === 'function' && activeEffectSink) activeEffectSink.push(cleanup)
+      },
+      useMemo<T>(fn: () => T): T { return fn() },
+    }
+  }
   if (id === 'react/jsx-runtime') {
     const create = (type: unknown, props: unknown) => ({ type, props })
     return { jsx: create, jsxs: create, Fragment: 'Fragment' }
   }
   return {}
 })
+
+function mount(component: (props: any) => any, props: any) {
+  const cleanups: (() => void)[] = []
+  activeEffectSink = cleanups
+  try {
+    component(props)
+  } finally {
+    activeEffectSink = null
+  }
+  return () => {
+    for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+  }
+}
+
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 function placeholdersOf(text: string): string[] {
   return [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
@@ -38,7 +64,7 @@ function makeTranslator(dict: Record<string, string>) {
   }
 }
 
-test('mounts thin spatial canvas adapter cleanly without CommandClaim or PDF bundle bloat', async () => {
+test('mounts Resonance tab in conversation.view only after leaving blank new session', async () => {
   const clientPath = resolve(import.meta.dirname, '../client.js')
   const clientSize = statSync(clientPath).size
   assert.ok(clientSize < 300 * 1024, `client.js should stay lean (<300 KiB), got ${clientSize} bytes`)
@@ -49,14 +75,15 @@ test('mounts thin spatial canvas adapter cleanly without CommandClaim or PDF bun
     assert.ok(occurrences <= 1, `Unexpected extra occurrence of "${leaked}" in client.js (${occurrences})`)
   }
 
-  assert.equal(plugin.inject.includes('inputTriggers'), false)
-  assert.equal(plugin.inject.includes('conversation'), false)
+  assert.deepEqual(plugin.inject, ['locale', 'slots', 'remote'])
 
   const registrations = new Map<string, any>()
   const components = new Map<string, (...args: any[]) => any>()
   const labels = new Map<string, any>()
   const effects: Promise<any>[] = []
+  let activeLocale: 'zh' | 'en' = 'zh'
   let remoteMounted = false
+  let viewUnregisterCount = 0
 
   const ctx = {
     effect(install: () => unknown) {
@@ -66,6 +93,12 @@ test('mounts thin spatial canvas adapter cleanly without CommandClaim or PDF bun
       register(namespace: string, dictionaries: unknown) {
         labels.set(namespace, dictionaries)
         return () => { labels.delete(namespace) }
+      },
+      bind(namespace: string) {
+        return (key: string, vars?: Record<string, string | number>) => {
+          const dict = labels.get(namespace)?.[activeLocale] ?? {}
+          return makeTranslator(dict)(key, vars)
+        }
       },
     },
     remote: {
@@ -79,35 +112,34 @@ test('mounts thin spatial canvas adapter cleanly without CommandClaim or PDF bun
       },
     },
     slots: {
-      inject(_slot: string, register: () => unknown) { return register() },
+      inject(_slot: string, register: () => unknown) {
+        const dispose = register()
+        ctx.effect(() => dispose)
+        return dispose
+      },
       register(options: { name: string }, component: (...args: any[]) => any) {
         assert.equal(typeof component, 'function')
         registrations.set(options.name, options)
         components.set(options.name, component)
-        const dispose = () => {
-          registrations.delete(options.name)
-          components.delete(options.name)
+        let active = true
+        return () => {
+          if (!active) return
+          active = false
+          if (options.name === 'conversation.view') viewUnregisterCount++
+          if (components.get(options.name) === component) {
+            registrations.delete(options.name)
+            components.delete(options.name)
+          }
         }
-        ctx.effect(() => dispose)
-        return dispose
       },
     },
   }
 
   plugin.apply(ctx)
   const disposers = await Promise.all(effects)
-  assert.deepEqual([...registrations.keys()].sort(), [
-    'conversation.hero.frame',
-    'conversation.input.dock',
-    'conversation.resonance.workbench',
-    'plugins.detail.section',
-  ])
-  assert.deepEqual(registrations.get('conversation.hero.frame').children, {
-    'conversation.resonance.workbench': { kind: 'single', scope: 'session-maybe' },
-  })
+  assert.deepEqual([...registrations.keys()], ['conversation.session.header.utilities'])
 
-  const renderWorkbench = components.get('conversation.resonance.workbench')!
-  const renderHint = components.get('conversation.input.dock')!
+  const renderGate = components.get('conversation.session.header.utilities')!
   const props = {
     sessionId: 'test-session',
     useSession: (select: (s: any) => unknown) => select({ subagent: null, removed: false }),
@@ -116,16 +148,47 @@ test('mounts thin spatial canvas adapter cleanly without CommandClaim or PDF bun
     t: (key: string) => key,
   }
 
+  // Non-Resonance preset keeps conversation.view unregistered
+  const unmountStandard = mount(renderGate, { ...props, useProjection: () => 'standard' })
+  await tick()
+  assert.equal(registrations.has('conversation.view'), false)
+  unmountStandard()
+
+  // Active Resonance session registers conversation.view right after chat (order: 5)
+  const unmountSessionA = mount(renderGate, props)
+  await tick()
+  assert.equal(registrations.has('conversation.view'), true)
+  const viewOptions = registrations.get('conversation.view')
+  assert.equal(viewOptions.id, 'resonance')
+  assert.equal(viewOptions.order, 5)
+  assert.equal(viewOptions.locale, 'dsh-resonance')
+  assert.equal(viewOptions.label(), '共振')
+  activeLocale = 'en'
+  assert.equal(viewOptions.label(), 'Resonance')
+
+  const renderWorkbench = components.get('conversation.view')!
   assert.equal(renderWorkbench({ ...props, useProjection: () => 'standard' }), null)
   assert.equal(renderWorkbench({ ...props, useRemoteAccess: () => false }), null)
   assert.equal(renderWorkbench({ ...props, useSession: (select: any) => select({ subagent: {} }) }), null)
   assert.notEqual(renderWorkbench(props), null)
-  assert.equal(renderHint({ ...props, useProjection: () => 'standard' }), null)
-  assert.notEqual(renderHint(props), null)
+
+  // Switching directly to another Resonance session keeps conversation.view mounted without flicker
+  const unmountSessionB = mount(renderGate, { ...props, sessionId: 'test-session-2' })
+  unmountSessionA()
+  await tick()
+  assert.equal(registrations.has('conversation.view'), true)
+  assert.equal(viewUnregisterCount, 0)
+
+  // Leaving Resonance sessions unregisters conversation.view
+  unmountSessionB()
+  await tick()
   assert.equal(registrations.has('conversation.view'), false)
+  assert.equal(viewUnregisterCount, 1)
 
   const dictionaries = labels.get('dsh-resonance')
   assert.equal(dictionaries.zh.summary, '共振模式')
+  assert.equal(dictionaries.zh.tab, '共振')
+  assert.equal(dictionaries.en.tab, 'Resonance')
   assert.deepEqual(Object.keys(dictionaries).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
   const keys = Object.keys(dictionaries.en).sort()
   for (const [locale, dictionary] of Object.entries(dictionaries) as [string, Record<string, string>][]) {
@@ -160,7 +223,10 @@ test('client formatters localize every activity state, run failure, and domain e
   const labels: Record<string, any> = {}
   const captureCtx = {
     effect(fn: () => unknown) { fn() },
-    locale: { register(ns: string, dict: unknown) { labels[ns] = dict } },
+    locale: {
+      register(ns: string, dict: unknown) { labels[ns] = dict },
+      bind() { return (key: string) => key },
+    },
     remote: { $mount() { return async () => {} } },
     slots: { inject() { return () => {} }, register() { return () => {} } },
   }

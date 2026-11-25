@@ -3,8 +3,12 @@ import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode, RefObject }
 import type { PageViewport, PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask, TextLayer } from 'pdfjs-dist'
 import { MAX_QUOTE, type Anchor, type Annotation, type MaterialSummary, type Rect, type WorkbenchApi } from '../../lib/core/contract.js'
 import type { Box } from '../../lib/core/layout.js'
-import type { Translate } from '../format.js'
-import { formatFileSize, IconChevron, IconClose, IconDownload, IconFullscreen, UiButton, UiFileIcon, UiLightbox, UiMarkdown, UiTooltip } from '../primitives.js'
+import {
+  Button, FileTypeIcon, fileSizeText, IconChevronUpOutlineRegular,
+  IconCloseOutlineRegular, IconDownloadOutlineRegular, IconFullscreenOutlineRegular,
+  ImageLightbox, MarkdownText, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import { markdownLabels, type Translate } from '../format.js'
 import { createPdfDataFactory, loadPdfRuntime, type PdfJsModule } from './pdf-runtime.js'
 
 export interface ReaderFrameProps {
@@ -186,20 +190,20 @@ export function ReaderFrame(props: ReaderFrameProps) {
       >
         <div className="rc-reader-identity">
           <span className="rc-code-pill">{material.code}</span>
-          <UiFileIcon path={material.name} size={15} />
+          <FileTypeIcon path={material.name} size={15} />
           <span className="rc-reader-title" title={material.name}>{material.name}</span>
-          <span className="rc-muted rc-reader-size">{formatFileSize(material.bytes)}</span>
+          <span className="rc-muted rc-reader-size">{fileSizeText(material.bytes)}</span>
         </div>
         <div className="rc-reader-actions" onPointerDown={(e) => e.stopPropagation()}>
           {toolbarControls}
           {content?.url && (
-            <UiTooltip label={t('downloadOriginal')}>
+            <Tooltip label={t('downloadOriginal')} portal>
               <a className="rc-icon-btn" href={content.url} download={material.name} aria-label={t('downloadOriginal')}>
-                <IconDownload />
+                <IconDownloadOutlineRegular size={14} />
               </a>
-            </UiTooltip>
+            </Tooltip>
           )}
-          <UiTooltip label={t('collapseMaterial')}>
+          <Tooltip label={t('collapseMaterial')} portal>
             <button
               type="button"
               className="rc-icon-btn"
@@ -210,9 +214,9 @@ export function ReaderFrame(props: ReaderFrameProps) {
                 setCollapsing((open) => !open)
               }}
             >
-              <IconChevron up />
+              <IconChevronUpOutlineRegular size={14} />
             </button>
-          </UiTooltip>
+          </Tooltip>
         </div>
       </header>
 
@@ -235,19 +239,19 @@ export function ReaderFrame(props: ReaderFrameProps) {
             }}
           />
           <div className="rc-popover-actions">
-            <UiButton variant="ghost" size="sm" onClick={() => setCollapsing(false)} disabled={collapseBusy}>
+            <Button variant="ghost" size="sm" onClick={() => setCollapsing(false)} disabled={collapseBusy}>
               {t('cancel')}
-            </UiButton>
-            <UiButton variant="primary" size="sm" onClick={() => void submitCollapse()} disabled={collapseBusy}>
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => void submitCollapse()} disabled={collapseBusy}>
               {t('collapseMaterial')}
-            </UiButton>
+            </Button>
           </div>
         </div>
       )}
 
       <div className="rc-reader-body" data-reader-scroll="true">
         {content === null && <p className="rc-reader-status" role="status">{t('readerLoading')}</p>}
-        {content?.kind === 'error' && <p className="rc-reader-status rc-error" role="alert">{t('readerError')}</p>}
+        {content?.kind === 'error' && <p className="rc-reader-status rc-error-text" role="alert">{t('readerError')}</p>}
         {content?.kind === 'unsupported' && (
           <div className="rc-reader-unsupported">
             <p className="rc-reader-status">{t('readerUnsupported')}</p>
@@ -340,6 +344,7 @@ function TextAndMarkdownViewer({
   const targetRef = useRef<HTMLElement>(null)
   const activeContainer = mode === 'source' ? sourceRef : containerRef
   const hasSelection = useSelection(activeContainer, true)
+  const mdLabels = useMemo(() => markdownLabels(t), [t])
 
   const textHighlights = useMemo(
     () => annotations.filter(
@@ -470,12 +475,11 @@ function TextAndMarkdownViewer({
               ))}
             </div>
           )}
-          <UiMarkdown
+          <MarkdownText
             text={text}
+            labels={mdLabels}
             variant="body"
-            copyLabel={t('copy')}
-            copiedLabel={t('copied')}
-            footnotesLabel={t('footnotes')}
+            omitHtml
           />
         </div>
       ) : (
@@ -714,7 +718,7 @@ function PdfViewer({
   }, [pdf, readerZoom, selectedPageInfo, regionMode, t, setToolbar])
 
   if (!pdf) return <p className="rc-reader-status" role="status">{t('readerLoading')}</p>
-  if (pdf === 'error') return <p className="rc-reader-status rc-error" role="alert">{t('readerError')}</p>
+  if (pdf === 'error') return <p className="rc-reader-status rc-error-text" role="alert">{t('readerError')}</p>
 
   return (
     <div className="rc-pdf-continuous" ref={wellRef}>
@@ -960,6 +964,7 @@ function ImageViewer({
   const [lightbox, setLightbox] = useState(false)
   const surfaceRef = useRef<HTMLDivElement>(null)
   const instructionsId = useId()
+  const lightboxLabels = useMemo(() => ({ dialog: material.name, close: t('closeLightbox') }), [material.name, t])
 
   useEffect(() => {
     setToolbar(
@@ -979,7 +984,7 @@ function ImageViewer({
           disabled={!loaded}
           onClick={() => setLightbox(true)}
         >
-          <IconFullscreen />
+          <IconFullscreenOutlineRegular size={14} />
           <span>{t('viewFullImage')}</span>
         </button>
       </>,
@@ -1022,11 +1027,10 @@ function ImageViewer({
         )}
       </div>
       {lightbox && (
-        <UiLightbox
+        <ImageLightbox
           src={url}
           alt={material.name}
-          dialogLabel={material.name}
-          closeLabel={t('closeLightbox')}
+          labels={lightboxLabels}
           onClose={() => setLightbox(false)}
         />
       )}
@@ -1219,7 +1223,7 @@ function RegionCapture({
         style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
       />
       <button type="button" className="rc-region-cancel" onClick={(e) => { e.stopPropagation(); cancel() }} aria-label={t('cancelRegion')}>
-        <IconClose />
+        <IconCloseOutlineRegular size={14} />
       </button>
     </div>
   )

@@ -12,7 +12,7 @@ import {
 import type { Box } from '../../lib/core/layout.js'
 import { formatInputError, formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
-import { IconClose, IconLayers, UiButton, UiTooltip } from '../primitives.js'
+import { Button, IconCloseOutlineRegular, IconLayersOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AnnotationNode } from './AnnotationNode.js'
 import { canvasStyles } from './canvas-style.js'
 import { EdgesLayer } from './EdgesLayer.js'
@@ -584,10 +584,13 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
   const updatedTurnSet = useMemo(() => new Set(activity.turnUpdatedIds), [activity.turnUpdatedIds])
   const isEmpty = ready && materials.length === 0 && annotations.length === 0
 
+  // @deepseek-ai/dsh-client-ui-conversation 0.2.2-rc.5, ConversationRoot.module.css:
+  // opts this view into full-bleed viewport sizing with the native composer overlaid at bottom.
   return (
     <section
       className="dsh-resonance-canvas"
       aria-label={t('summary')}
+      data-conversation-composer-overlay=""
       data-selecting={selecting || undefined}
       data-panning={spaceHeld || undefined}
     >
@@ -750,7 +753,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                     : `${t('reply')} → ${inlineComposer.parent.code}`}
                 </strong>
                 <button type="button" className="rc-icon-btn" aria-label={t('cancel')} onClick={() => setInlineComposer(null)}>
-                  <IconClose />
+                  <IconCloseOutlineRegular size={14} />
                 </button>
               </div>
               {inlineComposer.kind === 'anchor' && inlineComposer.quote && (
@@ -780,12 +783,12 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                 </p>
               )}
               <div className="rc-popover-actions">
-                <UiButton variant="ghost" size="sm" onClick={() => setInlineComposer(null)} disabled={inlineBusy}>
+                <Button variant="ghost" size="sm" onClick={() => setInlineComposer(null)} disabled={inlineBusy}>
                   {t('cancel')}
-                </UiButton>
-                <UiButton variant="primary" size="sm" onClick={() => void submitInlineComposer()} disabled={inlineBusy}>
+                </Button>
+                <Button variant="primary" size="sm" onClick={() => void submitInlineComposer()} disabled={inlineBusy}>
                   {t('save')}
-                </UiButton>
+                </Button>
               </div>
             </div>
           )}
@@ -829,7 +832,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
         </div>
 
         <div className="rc-hud rc-hud-top-right" onPointerDown={(e) => e.stopPropagation()}>
-          <UiTooltip label={t('selectModeHint')} shortcutKeys={['Shift']}>
+          <Tooltip label={t('selectModeHint')} shortcutKeys={['Shift']} portal>
             <button
               type="button"
               className="rc-hud-btn"
@@ -837,10 +840,10 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
               aria-pressed={selectMode}
               onClick={() => setSelectMode((v) => !v)}
             >
-              <IconLayers />
+              <IconLayersOutlineRegular size={14} />
               <span>{t(selecting ? 'selectModeActive' : 'selectMode')}</span>
             </button>
-          </UiTooltip>
+          </Tooltip>
           <div className="rc-hud-group">
             <button
               type="button"
@@ -889,7 +892,7 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                 <span className="rc-error-text">
                   {connection.error !== undefined ? formatWorkbenchError(connection.error, 'watchError', t) : t('watchError')}
                 </span>
-                <UiButton variant="outline" size="sm" onClick={retry}>{t('retry')}</UiButton>
+                <Button variant="outline" size="sm" onClick={retry}>{t('retry')}</Button>
               </>
             )}
           </div>
@@ -905,12 +908,12 @@ export function ResonanceCanvas({ api, t }: ResonanceCanvasProps) {
                   : ''}
             </span>
             {snapshot?.inputError ? (
-              <UiButton variant="outline" size="sm" onClick={() => void runMutation({ kind: 'retryInput' })}>
+              <Button variant="outline" size="sm" onClick={() => void runMutation({ kind: 'retryInput' })}>
                 {t('retry')}
-              </UiButton>
+              </Button>
             ) : (
               <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => setMutationError(null)}>
-                <IconClose />
+                <IconCloseOutlineRegular size={14} />
               </button>
             )}
           </div>

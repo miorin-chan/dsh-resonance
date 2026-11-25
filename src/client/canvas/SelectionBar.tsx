@@ -1,8 +1,8 @@
 import { useState } from 'react'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Annotation } from '../../lib/core/contract.js'
 import { formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
-import { UiButton } from '../primitives.js'
 
 type ReplyErrorState =
   | { readonly kind: 'key'; readonly key: WorkbenchKey }
@@ -96,12 +96,12 @@ export function SelectionBar({
           />
           {replyErrorText && <p className="rc-error-text" role="alert">{replyErrorText}</p>}
           <div className="rc-popover-actions">
-            <UiButton variant="ghost" size="sm" onClick={() => setReplyOpen(false)} disabled={replyBusy}>
+            <Button variant="ghost" size="sm" onClick={() => setReplyOpen(false)} disabled={replyBusy}>
               {t('cancel')}
-            </UiButton>
-            <UiButton variant="primary" size="sm" onClick={() => void submitReply()} disabled={replyBusy}>
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => void submitReply()} disabled={replyBusy}>
               {t('save')}
-            </UiButton>
+            </Button>
           </div>
         </div>
       )}
@@ -117,7 +117,7 @@ export function SelectionBar({
             <span className="rc-muted">{codeSummary}</span>
           </div>
           <div className="rc-selection-actions">
-            <UiButton
+            <Button
               variant="outline"
               size="sm"
               onClick={() => {
@@ -126,18 +126,18 @@ export function SelectionBar({
               }}
             >
               {t('replyToSelection')}
-            </UiButton>
-            <UiButton
+            </Button>
+            <Button
               variant="primary"
               size="sm"
               disabled={running || summonBusy}
               onClick={() => void triggerSummon()}
             >
               {t('summon')}
-            </UiButton>
-            <UiButton variant="ghost" size="sm" onClick={() => { setReplyOpen(false); onClear() }}>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => { setReplyOpen(false); onClear() }}>
               {t('clearSelection')}
-            </UiButton>
+            </Button>
           </div>
           {summonError && <p className="rc-error-text" role="alert">{summonError}</p>}
         </div>

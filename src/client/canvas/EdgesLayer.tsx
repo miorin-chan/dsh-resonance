@@ -57,10 +57,7 @@ export function EdgesLayer({
   return (
     <svg className="rc-edges-layer" aria-hidden="true">
       <defs>
-        <marker id="rc-arrow-anchor" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 1 1.5 L 7 4 L 1 6.5 z" fill="currentColor" />
-        </marker>
-        <marker id="rc-arrow-reply" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <marker id="rc-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path d="M 1 1.5 L 7 4 L 1 6.5 z" fill="currentColor" />
         </marker>
       </defs>
@@ -71,7 +68,7 @@ export function EdgesLayer({
           className="rc-edge-path"
           data-kind={edge.kind}
           data-state={edge.state}
-          markerEnd={edge.kind === 'anchor' ? 'url(#rc-arrow-anchor)' : 'url(#rc-arrow-reply)'}
+          markerEnd="url(#rc-arrow)"
         />
       ))}
     </svg>

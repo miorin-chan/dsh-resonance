@@ -1,10 +1,14 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import {
+  Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
+  IconCloseOutlineRegular, IconStopFillRegular, IconThinkOutlineRegular,
+  MarkdownText, StateDot, TextShimmer,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { LiveActivity } from '../../lib/core/contract.js'
 import { cubicEdgePath } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
-import { formatFocus, formatRunFailure, formatStep, type Translate } from '../format.js'
+import { formatFocus, formatRunFailure, formatStep, markdownLabels, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
-import { IconChevron, IconClose, IconStop, IconThink, UiButton, UiMarkdown, UiStateDot, UiTextShimmer } from '../primitives.js'
 
 export function ModelFocusNode({
   activity, materialBoxes, annotationBoxes, t,
@@ -55,10 +59,10 @@ export function ModelFocusNode({
         role="status"
         aria-label={t('modelFocus')}
       >
-        <UiStateDot state="ongoing" size={12} />
-        <UiTextShimmer active className="rc-focus-label">
+        <StateDot state="ongoing" size={12} />
+        <TextShimmer active className="rc-focus-label">
           {formatFocus(focus, t)}
-        </UiTextShimmer>
+        </TextShimmer>
       </div>
     </>
   )
@@ -83,6 +87,7 @@ export function ActivityDrawer({
 }) {
   const [expanded, setExpanded] = useState(false)
   const [stopBusy, setStopBusy] = useState(false)
+  const mdLabels = useMemo(() => markdownLabels(t), [t])
   const { run, reasoning, focus, steps } = activity
 
   if (run.kind === 'idle') return null
@@ -121,31 +126,31 @@ export function ActivityDrawer({
     <section className="rc-activity-drawer" aria-label={t('activityDrawer')} onPointerDown={(e) => e.stopPropagation()}>
       <div className="rc-activity-bar">
         <div className="rc-activity-status">
-          <UiStateDot state={dotState} size={12} />
+          <StateDot state={dotState} size={12} />
           <strong>{t(RUN_STATUS_KEY[run.kind])}</strong>
           {summaryText && <span className="rc-activity-summary">{summaryText}</span>}
         </div>
         <div className="rc-activity-controls">
           {hasDetails && (
-            <UiButton
+            <Button
               variant="ghost"
               size="sm"
               onClick={() => setExpanded((v) => !v)}
               aria-expanded={expanded}
             >
-              <IconThink />
+              <IconThinkOutlineRegular size={14} />
               <span>{t('activityDrawer')}</span>
-              <IconChevron up={!expanded} />
-            </UiButton>
+              {expanded ? <IconChevronDownOutlineRegular size={14} /> : <IconChevronUpOutlineRegular size={14} />}
+            </Button>
           )}
           {running ? (
-            <UiButton variant="outline" size="sm" disabled={stopBusy} onClick={() => void handleStop()}>
-              <IconStop />
+            <Button variant="outline" size="sm" disabled={stopBusy} onClick={() => void handleStop()}>
+              <IconStopFillRegular size={14} />
               <span>{t('stop')}</span>
-            </UiButton>
+            </Button>
           ) : (
             <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => onDismiss(run.id)}>
-              <IconClose />
+              <IconCloseOutlineRegular size={14} />
             </button>
           )}
         </div>
@@ -157,13 +162,12 @@ export function ActivityDrawer({
             <div className="rc-activity-section">
               <h4>{t('reasoningHeading')}</h4>
               <div className="rc-activity-reasoning">
-                <UiMarkdown
+                <MarkdownText
                   text={reasoning}
                   streaming={running}
+                  labels={mdLabels}
                   variant="compact"
-                  copyLabel={t('copy')}
-                  copiedLabel={t('copied')}
-                  footnotesLabel={t('footnotes')}
+                  omitHtml
                 />
               </div>
             </div>
@@ -178,7 +182,7 @@ export function ActivityDrawer({
                   const text = formatStep(step, t)
                   return (
                     <li key={step.callId}>
-                      <UiStateDot state={stepState} size={10} />
+                      <StateDot state={stepState} size={10} />
                       {canJump ? (
                         <button
                           type="button"
