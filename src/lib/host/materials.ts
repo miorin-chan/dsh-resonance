@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import type { AttachmentStore, FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { BYTE_LIMIT, type MaterialFormat } from '../core/contract.js'
 import { WorkbenchError } from '../core/errors.js'
 import { mentionFallbackPaths, type FileMentionCandidate } from '../core/mentions.js'
 import type { StoredMaterial } from '../core/schema.js'
+import { workspaceAttachmentPath } from './store.js'
 
 const markdownExtensions = new Set(['.md', '.markdown'])
 const textExtensions = new Set(['.txt', '.rst', '.tex', '.csv', '.tsv', '.json', '.xml', '.html', '.htm', '.log'])
@@ -61,7 +62,23 @@ export async function readOriginal(
   attachments: AttachmentStore,
   material: StoredMaterial,
   signal: AbortSignal,
+  workspaceCwd?: string,
 ): Promise<Uint8Array<ArrayBuffer>> {
+  const backupPath = workspaceCwd !== undefined ? workspaceAttachmentPath(workspaceCwd, material.attachmentId) : null
+  if (backupPath !== null) {
+    try {
+      const data = await readFile(backupPath, { signal })
+      signal.throwIfAborted()
+      if (data.byteLength !== material.bytes) {
+        throw new WorkbenchError('file-length-changed', 'The original file length changed.')
+      }
+      return Uint8Array.from(data)
+    } catch (error) {
+      if (signal.aborted) throw error
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+    }
+  }
   if (material.image !== undefined) {
     const { data } = await attachments.readImage({
       ...material.image,

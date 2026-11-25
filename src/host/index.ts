@@ -6,11 +6,11 @@ import { PRESET, type PdfAssetKind } from '../lib/core/contract.js'
 import { WorkbenchError } from '../lib/core/errors.js'
 import type { mutation } from '../lib/core/schema.js'
 import { modelTools } from '../lib/host/model-tools.js'
-import { spec, WorkbenchStore } from '../lib/host/store.js'
+import { WorkbenchStore } from '../lib/host/store.js'
 import { WorkbenchHost } from '../lib/host/workbench-host.js'
 import { manifest, NAMESPACE } from '../lib/rpc.js'
 
-export const inject = ['agents', 'agentPresets', 'attachments', 'fileUploads', 'llm', 'sessionController', 'sessionQuery', 'storageDomain', 'tools', 'typert']
+export const inject = ['agents', 'agentPresets', 'attachments', 'fileUploads', 'llm', 'sessionController', 'sessionQuery', 'tools', 'typert']
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -66,27 +66,15 @@ class OwnerRemote {
 }
 
 export function apply(ctx: Context): void {
-  ctx.effect(async () => {
-    const domain = await ctx.storageDomain.open(spec)
-    const host = new WorkbenchHost(ctx, new WorkbenchStore(domain.table('sessions')))
-    try {
-      host.installGuards(ctx)
-      const definitions = modelTools(host)
-      for (const definition of definitions) {
-        ctx.tools.register(definition, { when: ({ agent }) => ctx.agentPresets.presetForSession(agent.session) === PRESET })
-      }
-      ctx.provide(NAMESPACE, new OwnerRemote(ctx, definitions.map((tool) => tool.name), host))
-      ctx.effect(() => ctx.typert.register(manifest), 'resonance: remote methods')
-    } catch (error) {
-      await domain.close()
-      throw error
+  ctx.effect(() => {
+    const host = new WorkbenchHost(ctx, new WorkbenchStore())
+    host.installGuards(ctx)
+    const definitions = modelTools(host)
+    for (const definition of definitions) {
+      ctx.tools.register(definition, { when: ({ agent }) => ctx.agentPresets.presetForSession(agent.session) === PRESET })
     }
-    return async () => {
-      try {
-        await host.close()
-      } finally {
-        await domain.close()
-      }
-    }
+    ctx.provide(NAMESPACE, new OwnerRemote(ctx, definitions.map((tool) => tool.name), host))
+    ctx.effect(() => ctx.typert.register(manifest), 'resonance: remote methods')
+    return () => host.close()
   }, 'resonance: workbench storage')
 }

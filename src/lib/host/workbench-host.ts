@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -42,15 +43,28 @@ export class WorkbenchHost {
     this.activity = new ActivityTracker((id) => this.store.notify(id))
   }
 
+  workspaceOf(session: Session): string {
+    const cwd = session.header.cwd
+    if (typeof cwd !== 'string' || cwd.length === 0 || !isAbsolute(cwd)) {
+      throw new WorkbenchError('workspace-required', 'Open a Resonance session inside a workspace directory.')
+    }
+    return cwd
+  }
+
   private assertPreset(session: Session): void {
     if (this.ctx.agentPresets.presetForSession(session) !== PRESET) {
       throw new WorkbenchError('wrong-preset', 'Open a session with the Resonance preset.')
     }
   }
 
-  private async assertSession(id: SessionId, signal: AbortSignal): Promise<void> {
-    await this.ctx.sessionQuery.inspectSession(id, (session) => this.assertPreset(session), signal)
+  private async assertSession(id: SessionId, signal: AbortSignal): Promise<string> {
+    let cwd = ''
+    await this.ctx.sessionQuery.inspectSession(id, (session) => {
+      this.assertPreset(session)
+      cwd = this.workspaceOf(session)
+    }, signal)
     signal.throwIfAborted()
+    return cwd
   }
 
   private async resolveAgent(id: SessionId, signal: AbortSignal): Promise<Agent> {
@@ -62,8 +76,8 @@ export class WorkbenchHost {
   }
 
   async *watch(id: SessionId, signal: AbortSignal) {
-    await this.assertSession(id, signal)
-    yield* this.store.watch(id, () => {
+    const cwd = await this.assertSession(id, signal)
+    yield* this.store.watch(id, cwd, () => {
       const activity = this.activity.snapshot(id)
       const inputError = this.inputFailures.get(id)?.values().next().value
       return inputError === undefined ? { activity } : { activity, inputError }
@@ -71,8 +85,9 @@ export class WorkbenchHost {
   }
 
   async readMaterial(id: SessionId, materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
-    await this.assertSession(id, signal)
-    return readOriginal(this.ctx.attachments, resolveMaterial(this.store.read(id), materialId), signal)
+    const cwd = await this.assertSession(id, signal)
+    const record = await this.store.read(id, cwd, signal)
+    return readOriginal(this.ctx.attachments, resolveMaterial(record, materialId), signal, cwd)
   }
 
   async readPdfAsset(
@@ -85,12 +100,12 @@ export class WorkbenchHost {
     return readPdfAsset(kind, name, signal)
   }
 
-  async validateAnchor(record: SessionRecord, input: AnnotationInput, signal: AbortSignal): Promise<void> {
+  async validateAnchor(record: SessionRecord, input: AnnotationInput, signal: AbortSignal, cwd?: string): Promise<void> {
     checkAnnotation(record, input)
     const anchor = input.anchor
     if (anchor?.kind !== 'text') return
     const material = resolveMaterial(record, anchor.materialId)
-    const bytes = await readOriginal(this.ctx.attachments, material, signal)
+    const bytes = await readOriginal(this.ctx.attachments, material, signal, cwd)
     if (new TextDecoder().decode(bytes).slice(anchor.start, anchor.end) !== anchor.quote) {
       throw new WorkbenchError('quote-mismatch', 'The quoted text does not match the original.')
     }
@@ -104,15 +119,15 @@ export class WorkbenchHost {
       }
       return this.drainWhileIdle(agent, true)
     }
-    await this.store.update(id, signal, async (record) => {
-      await this.assertSession(id, signal)
+    const cwd = await this.assertSession(id, signal)
+    await this.store.update(id, cwd, signal, async (record) => {
       switch (operation.kind) {
         case 'add':
-          await this.validateAnchor(record, operation.annotation, signal)
+          await this.validateAnchor(record, operation.annotation, signal, cwd)
           addAnnotation(record, operation.annotation, 'user', { preferredPosition: operation.position })
           break
         case 'edit':
-          await this.validateAnchor(record, operation.annotation, signal)
+          await this.validateAnchor(record, operation.annotation, signal, cwd)
           editAnnotation(record, operation.id, operation.revision, operation.annotation)
           break
         case 'delete':
@@ -168,8 +183,11 @@ export class WorkbenchHost {
   private async saveNativeInput(agent: Agent, message: UserMessage, requestId: string): Promise<boolean> {
     const id = agent.id
     try {
-      if (!this.store.read(id).submissions.includes(message.id)) {
-        await this.store.update(id, this.inputLifetime.signal, async (record) => {
+      this.assertPreset(agent.session)
+      const cwd = this.workspaceOf(agent.session)
+      const existing = await this.store.read(id, cwd, this.inputLifetime.signal)
+      if (!existing.submissions.includes(message.id)) {
+        await this.store.update(id, cwd, this.inputLifetime.signal, async (record) => {
           this.assertPreset(agent.session)
           if (record.submissions.includes(message.id)) return
           const explicitParts = message.content.filter((part) => part.type === 'file' || part.type === 'image')
@@ -316,9 +334,9 @@ export class WorkbenchHost {
 
   async summon(id: SessionId, refs: readonly string[], signal: AbortSignal): Promise<void> {
     await this.store.serial(id, signal, async () => {
-      await this.assertSession(id, signal)
+      const cwd = await this.assertSession(id, signal)
       if (!refs.length) throw new WorkbenchError('empty-selection', 'Select at least one annotation.')
-      const record = this.store.read(id)
+      const record = await this.store.read(id, cwd, signal)
       const canonicalIds = refs.map((ref) => resolveAnnotation(record, ref).id)
       if (new Set(canonicalIds).size !== canonicalIds.length) throw new WorkbenchError('duplicate-ids', 'IDs must be distinct.')
       const agent = await this.resolveAgent(id, signal)

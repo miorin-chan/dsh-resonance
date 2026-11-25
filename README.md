@@ -22,9 +22,12 @@ The bundle is listed as **Resonance mode**.
    as response annotations appear on the canvas.
 
 Open a Resonance session from its workspace and select the **Resonance** tab to return to the canvas.
-Materials and annotations are saved on the Host under the session's identity,
+Canvas state and annotations are saved per session in `<workspace>/.dsh/resonance/sessions/<sessionId>.json`,
 using monotonic short codes (`M1`, `A1`, ...) alongside stable UUIDs.
 Native session forks do not copy the workbench.
+Uploaded originals are stored in DSH's global attachment store (`~/.dsh/attachments/v1/objects/...`) by default,
+while reads check `<workspace>/.dsh/resonance/attachments/<attachmentId>` first and fall back
+to the global store when absent.
 
 The reader previews PDF (loaded on demand), Markdown (rendered and source modes),
 UTF-8 text, PNG, JPEG, WebP and GIF; other formats offer a download.

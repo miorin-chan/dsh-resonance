@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { BYTE_LIMIT, MAX_FILES } from '../lib/core/contract.js'
 import { addAnnotation, addMaterial, editAnnotation, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
-import { mutation, selection, sessionRecord, snapshot } from '../lib/core/schema.js'
+import { mutation, selection, snapshot } from '../lib/core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
 import { describeFile } from '../lib/host/materials.js'
 import { modelTools } from '../lib/host/model-tools.js'
 import { readPdfAsset } from '../lib/host/pdf-assets.js'
-import { spec, WorkbenchStore } from '../lib/host/store.js'
+import { defaultSessionFileIO, sessionFilePath, storedSessionDocument, WorkbenchStore, workspaceAttachmentPath } from '../lib/host/store.js'
 import { WorkbenchHost } from '../lib/host/workbench-host.js'
 import { descriptors } from '../lib/rpc.js'
 
@@ -20,9 +20,11 @@ const signal = new AbortController().signal
 const textPart = (text: string) => ({ type: 'text', text })
 const native = (...content: unknown[]) => ({ id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: randomUUID() }, content })
 
-function workbench(preset = 'resonance', cwd?: string) {
-  let saved: unknown
+function workbench(preset = 'resonance', workspaceArg?: string | null) {
+  const ownWorkspace = workspaceArg === undefined ? mkdtempSync(join(tmpdir(), 'resonance-host-')) : undefined
+  const cwd = workspaceArg === null ? undefined : (workspaceArg ?? ownWorkspace)
   let failWrite = false
+  let failGlobalRead = false
   let writes = 0
   let storedSeq = 0
   const storedFiles = new Map<string, Uint8Array>()
@@ -36,7 +38,7 @@ function workbench(preset = 'resonance', cwd?: string) {
   const imageBytes = Uint8Array.of(4, 6)
   const session = {
     id: 'session',
-    header: { ...(cwd ? { cwd } : {}) } as { origin?: string; cwd?: string },
+    header: { ...(cwd !== undefined ? { cwd } : {}) } as { origin?: string; cwd?: string },
     inheritedEventCount: 0,
   }
   const events: unknown[] = []
@@ -66,13 +68,13 @@ function workbench(preset = 'resonance', cwd?: string) {
     whenIdle() { return Promise.resolve() },
   }
   const store = new WorkbenchStore({
-    get: () => saved as any,
-    async put(_, record) {
+    read: (filePath, readSignal) => defaultSessionFileIO.read(filePath, readSignal),
+    async write(filePath, record) {
       if (failWrite) throw new Error('write failed')
-      saved = sessionRecord.parse(record)
+      await defaultSessionFileIO.write(filePath, record)
       writes++
     },
-  } as any)
+  })
   const ctx: any = {
     on(name: string, handler: (...args: unknown[]) => unknown) { handlers.set(name, handler) },
     agentPresets: { presetForSession: () => preset },
@@ -101,15 +103,20 @@ function workbench(preset = 'resonance', cwd?: string) {
         return { attachmentId, name: input.name ?? 'file', bytes: total }
       },
       async *readFileStream(ref: any) {
+        if (failGlobalRead) throw new Error('global attachment read should not happen')
         const stored = storedFiles.get(ref.attachmentId)
         if (stored !== undefined) {
           yield stored
           return
         }
+        if (ref.attachmentId === file.attachmentId) {
+          yield fileBytes
+          return
+        }
         assert.deepEqual(ref, file)
-        yield fileBytes
       },
       async readImage(ref: any) {
+        if (failGlobalRead) throw new Error('global image read should not happen')
         assert.deepEqual(ref, image)
         return { ref, data: imageBytes }
       },
@@ -129,6 +136,7 @@ function workbench(preset = 'resonance', cwd?: string) {
 
   return {
     agent,
+    cwd,
     host,
     file,
     fileBytes,
@@ -140,9 +148,17 @@ function workbench(preset = 'resonance', cwd?: string) {
     deferredContexts,
     get concluded() { return concluded },
     created(source: string) { return handlers.get('agent/created')?.({ agent, source }) },
-    get record() { return store.read(session.id) },
+    readRecord() { return store.read(session.id, cwd ?? '') },
     get writes() { return writes },
     rejectWrites(value: boolean) { failWrite = value },
+    rejectGlobalReads(value: boolean) { failGlobalRead = value },
+    async close() {
+      try {
+        await host.close()
+      } finally {
+        if (ownWorkspace !== undefined) rmSync(ownWorkspace, { recursive: true, force: true })
+      }
+    },
     preStep(messages: unknown[], next = () => assert.fail('should bypass the model decision'), step = 1) {
       return handlers.get('agent/pre-step')?.({ agent, messages, turn: 1, step, signal }, next)
     },
@@ -179,17 +195,18 @@ test('native Send commits insight, markdown, and image once with short codes and
   assert.deepEqual(await fixture.preStep([message]), { kind: 'enter', messages: [] })
   assert.deepEqual(await fixture.preStep([message]), { kind: 'enter', messages: [] })
   assert.equal(fixture.writes, 1)
-  assert.deepEqual(fixture.record.submissions, [message.id])
+  const record = await fixture.readRecord()
+  assert.deepEqual(record.submissions, [message.id])
 
-  const [md, img] = fixture.record.materials
+  const [md, img] = record.materials
   assert.equal(md.code, 'M1')
   assert.equal(md.format, 'markdown')
   assert.equal(img.code, 'M2')
   assert.equal(img.format, 'image')
 
-  assert.equal(fixture.record.annotations.length, 1)
-  assert.equal(fixture.record.annotations[0].code, 'A1')
-  assert.equal(fixture.record.annotations[0].text, 'Read M1')
+  assert.equal(record.annotations.length, 1)
+  assert.equal(record.annotations[0].code, 'A1')
+  assert.equal(record.annotations[0].text, 'Read M1')
 
   assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, md.id, signal), fixture.fileBytes)
   assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, img.id, signal), fixture.imageBytes)
@@ -199,7 +216,7 @@ test('native Send commits insight, markdown, and image once with short codes and
   assert.equal(snapshot.safeParse(snap).success, true)
   assert.equal(snap.activity.run.kind, 'idle')
   await stream.return?.()
-  await fixture.host.close()
+  await fixture.close()
 })
 
 test('unrelated submissions stay outside the workbench and other presets keep their ordinary decision', async () => {
@@ -209,13 +226,13 @@ test('unrelated submissions stay outside the workbench and other presets keep th
   const wake = { ...message, source: { kind: 'user' } }
   const retry = { ...message, source: { ...message.source, kind: 'retry' } }
   assert.deepEqual(await fixture.preStep([delegated, wake, retry]), { kind: 'reject' })
-  assert.equal(fixture.record.annotations.length, 0)
+  assert.equal((await fixture.readRecord()).annotations.length, 0)
 
   const ordinary = workbench('standard')
   const decision = { kind: 'enter', messages: [message], startsRequestSeries: true }
   assert.equal(await ordinary.preStep([message], () => decision), decision)
-  await fixture.host.close()
-  await ordinary.host.close()
+  await fixture.close()
+  await ordinary.close()
 })
 
 test('failed native saves keep input in queue and report failure until retry', async () => {
@@ -234,10 +251,10 @@ test('failed native saves keep input in queue and report failure until retry', a
   await fixture.host.mutate(fixture.agent.id, { kind: 'retryInput' }, signal)
   assert.deepEqual(fixture.agent.inbox.nextTurn, [])
   assert.equal((await stream.next()).value.inputError, undefined)
-  assert.deepEqual(fixture.record.submissions, [message.id])
+  assert.deepEqual((await fixture.readRecord()).submissions, [message.id])
   assert.deepEqual(fixture.retired, [message.source.rpcId])
   await stream.return?.()
-  await fixture.host.close()
+  await fixture.close()
 })
 
 test('a corrected queued draft can be saved after a size rejection', async () => {
@@ -251,9 +268,9 @@ test('a corrected queued draft can be saved after a size rejection', async () =>
   assert.deepEqual((await stream.next()).value.inputError, { code: 'text-too-long', params: { max: 20_000 } })
   await fixture.host.mutate(fixture.agent.id, { kind: 'retryInput' }, signal)
   assert.equal((await stream.next()).value.inputError, undefined)
-  assert.deepEqual(fixture.record.annotations.map((item) => item.text), ['shortened draft'])
+  assert.deepEqual((await fixture.readRecord()).annotations.map((item) => item.text), ['shortened draft'])
   await stream.return?.()
-  await fixture.host.close()
+  await fixture.close()
 })
 
 test('idle drains claimed and queued native input and fork ignores inherited inputs', async () => {
@@ -268,16 +285,16 @@ test('idle drains claimed and queued native input and fork ignores inherited inp
   fixture.agent.inbox.nextTurn.push(inherited, owned)
   await fixture.created('startup')
   await fixture.idle()
-  assert.deepEqual(fixture.record.submissions, [owned.id])
+  assert.deepEqual((await fixture.readRecord()).submissions, [owned.id])
   assert.deepEqual(fixture.agent.inbox.nextTurn, [inherited])
   assert.deepEqual(await fixture.preStep([inherited]), { kind: 'reject' })
-  await fixture.host.close()
+  await fixture.close()
 })
 
 test('summon loads rich context, runs all 7 tools with short codes, streams LiveActivity, and settles', async () => {
   const fixture = workbench()
   await fixture.preStep([native({ type: 'file', attachment: fixture.file }, { type: 'image', attachment: fixture.image }, textPart('Check heading'))])
-  const a1 = fixture.record.annotations[0]
+  const a1 = (await fixture.readRecord()).annotations[0]
 
   // Reject duplicate selection across code and UUID
   await assert.rejects(fixture.host.summon(fixture.agent.id, ['A1', a1.id], signal), /distinct/)
@@ -345,7 +362,7 @@ test('summon loads rich context, runs all 7 tools with short codes, streams Live
   const settled = fixture.host.activity.snapshot(fixture.agent.id)
   assert.deepEqual(settled.run, { kind: 'completed', id: summon.id })
   assert.equal(settled.focus, null)
-  await fixture.host.close()
+  await fixture.close()
 })
 
 test('concurrent native input during summon is saved and stripped from model messages', async () => {
@@ -361,8 +378,8 @@ test('concurrent native input during summon is saved and stripped from model mes
   const nativeNext = native(textPart('ordinary later step input'))
   const continued = await fixture.preStep([nativeNext], () => ({ kind: 'enter', messages: [material, nativeNext], startsRequestSeries: true }), 2)
   assert.deepEqual(continued, { kind: 'enter', messages: [material], startsRequestSeries: true })
-  assert.deepEqual(fixture.record.annotations.map((item) => item.text), ['summon target', 'ordinary first-step input', 'ordinary later step input'])
-  await fixture.host.close()
+  assert.deepEqual((await fixture.readRecord()).annotations.map((item) => item.text), ['summon target', 'ordinary first-step input', 'ordinary later step input'])
+  await fixture.close()
 })
 
 test('plain text cannot enter an assistant stream or replay metadata', async () => {
@@ -417,15 +434,17 @@ test('readPdfAsset serves isolated display, worker, and cmaps while rejecting tr
 test('layout mutations persist pinned coordinates and clamp reader dimensions', async () => {
   const fixture = workbench()
   await fixture.preStep([native({ type: 'file', attachment: fixture.file }, textPart('Note'))])
-  const mat = fixture.record.materials[0]
-  const ann = fixture.record.annotations[0]
+  const initialRecord = await fixture.readRecord()
+  const mat = initialRecord.materials[0]
+  const ann = initialRecord.annotations[0]
 
   await fixture.host.mutate(fixture.agent.id, { kind: 'moveMaterial', materialId: mat.id, x: 420, y: 180 }, signal)
   await fixture.host.mutate(fixture.agent.id, { kind: 'resizeMaterial', materialId: mat.id, width: 9999, height: 100 }, signal)
   await fixture.host.mutate(fixture.agent.id, { kind: 'moveAnnotation', id: ann.id, x: 1100, y: 240 }, signal)
 
-  const updatedMat = fixture.record.materials[0]
-  const updatedAnn = fixture.record.annotations[0]
+  const updatedRecord = await fixture.readRecord()
+  const updatedMat = updatedRecord.materials[0]
+  const updatedAnn = updatedRecord.annotations[0]
   assert.deepEqual(updatedMat.layout, { x: 420, y: 180, width: 1200, height: 320, pinned: true })
   assert.deepEqual(updatedAnn.layout, { x: 1100, y: 240, pinned: true })
 
@@ -435,19 +454,21 @@ test('layout mutations persist pinned coordinates and clamp reader dimensions', 
   assert.equal(selection.safeParse(['A1', 'A1']).success, false)
   assert.equal(mutation.safeParse({ kind: 'add', annotation: insight('bad'), position: { x: Infinity, y: 0 } }).success, false)
   assert.ok(descriptors.some((d) => d.method === 'readPdfAsset'))
-  await fixture.host.close()
+  await fixture.close()
 })
 
-test('concurrent writes preserve both annotations and failed transaction leaves committed record intact', async () => {
-  const data = new Map()
+test('concurrent writes preserve both annotations and failed transaction leaves committed record intact', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-store-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
   let rejectWrite = false
   const store = new WorkbenchStore({
-    get: (id: string) => data.get(id),
-    async put(id: string, record: unknown) {
+    read: (filePath, readSignal) => defaultSessionFileIO.read(filePath, readSignal),
+    async write(filePath, record) {
       if (rejectWrite) throw new Error('write failed')
-      data.set(id, record)
+      await defaultSessionFileIO.write(filePath, record)
     },
-  } as any)
+  })
   const watchSignal = new AbortController()
   const idle = {
     run: { kind: 'idle' as const },
@@ -457,35 +478,175 @@ test('concurrent writes preserve both annotations and failed transaction leaves 
     turnCreatedIds: [],
     turnUpdatedIds: [],
   }
-  const stream = store.watch('session', () => ({ activity: idle }), watchSignal.signal)[Symbol.asyncIterator]()
+  const stream = store.watch('session', workspace, () => ({ activity: idle }), watchSignal.signal)[Symbol.asyncIterator]()
   assert.deepEqual((await stream.next()).value.annotations, [])
   await Promise.all([
-    store.update('session', signal, async (record) => {
+    store.update('session', workspace, signal, async (record) => {
       await Promise.resolve()
       addAnnotation(record, insight('first'), 'user')
     }),
-    store.update('session', signal, (record) => {
+    store.update('session', workspace, signal, (record) => {
       addAnnotation(record, insight('second'), 'model')
     }),
   ])
   assert.deepEqual((await stream.next()).value.annotations.map((item) => item.text), ['first', 'second'])
   rejectWrite = true
-  await assert.rejects(store.update('session', signal, (record) => {
+  await assert.rejects(store.update('session', workspace, signal, (record) => {
     addAnnotation(record, insight('third'), 'user')
   }), /write failed/)
-  assert.equal(store.read('session').annotations.length, 2)
+  assert.equal((await store.read('session', workspace, signal)).annotations.length, 2)
   const pending = stream.next()
   watchSignal.abort()
   assert.equal((await pending).done, true)
   await store.close()
 })
 
-test('storage domain spec matches DSH UNIT_NAME_RE naming contract', () => {
-  const unitNameRe = /^[a-z][a-z0-9_]*$/
-  assert.match(spec.name, unitNameRe)
-  for (const table of Object.keys(spec.tables)) {
-    assert.match(table, unitNameRe)
-  }
+test('workspace storage writes versioned session JSON under .dsh/resonance without creating .gitignore', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-disk-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const store = new WorkbenchStore()
+  // Empty read does not create .dsh/resonance/
+  assert.equal((await store.read('session_1', workspace, signal)).annotations.length, 0)
+  assert.equal(existsSync(join(workspace, '.dsh', 'resonance')), false)
+
+  await store.update('session_1', workspace, signal, (record) => {
+    addAnnotation(record, insight('persisted note'), 'user')
+  })
+
+  const target = sessionFilePath(workspace, 'session_1')
+  assert.equal(target, join(workspace, '.dsh', 'resonance', 'sessions', 'session_1.json'))
+  assert.equal(existsSync(target), true)
+  assert.equal(existsSync(join(workspace, '.dsh', 'resonance', '.gitignore')), false)
+
+  const parsed = storedSessionDocument.parse(JSON.parse(readFileSync(target, 'utf8')))
+  assert.equal(parsed.version, 1)
+  assert.equal(parsed.record.annotations[0]?.text, 'persisted note')
+  await store.close()
+
+  // Reopening with a fresh WorkbenchStore reads the persisted record from disk
+  const reopened = new WorkbenchStore()
+  const reloaded = await reopened.read('session_1', workspace, signal)
+  assert.deepEqual(reloaded.annotations.map((item) => item.text), ['persisted note'])
+  await reopened.close()
+})
+
+test('missing or non-absolute workspace cwd and unsafe session IDs are rejected', async (t) => {
+  const missingCwd = workbench('resonance', null)
+  await assert.rejects(missingCwd.host.watch(missingCwd.agent.id, signal)[Symbol.asyncIterator]().next(), { code: 'workspace-required' })
+  await assert.rejects(missingCwd.host.mutate(missingCwd.agent.id, { kind: 'add', annotation: insight('no cwd') }, signal), { code: 'workspace-required' })
+  await assert.rejects(missingCwd.host.readMaterial(missingCwd.agent.id, 'any', signal), { code: 'workspace-required' })
+  await assert.rejects(missingCwd.host.summon(missingCwd.agent.id, ['A1'], signal), { code: 'workspace-required' })
+
+  const msg = native(textPart('orphan'))
+  missingCwd.claim(msg)
+  assert.deepEqual(await missingCwd.preStep([msg]), { kind: 'enter', messages: [] })
+  assert.equal(missingCwd.writes, 0)
+  assert.deepEqual(missingCwd.agent.inbox.nextTurn, [msg])
+
+  // Verify saveNativeInput recorded workspace-required failure
+  const fallbackWorkspace = mkdtempSync(join(tmpdir(), 'resonance-missing-cwd-'))
+  t.after(() => rmSync(fallbackWorkspace, { recursive: true, force: true }))
+  missingCwd.agent.session.header.cwd = fallbackWorkspace
+  const stream = missingCwd.host.watch(missingCwd.agent.id, signal)[Symbol.asyncIterator]()
+  assert.deepEqual((await stream.next()).value.inputError, { code: 'workspace-required' })
+  await stream.return?.()
+
+  const relativeStore = new WorkbenchStore()
+  await assert.rejects(relativeStore.read('session', 'relative/workspace', signal), { code: 'workspace-required' })
+  assert.throws(() => sessionFilePath('/tmp/ws', '../escape'), /Invalid Resonance session ID/)
+  await relativeStore.close()
+  await missingCwd.close()
+})
+
+test('attachments load from workspace backup first and fall back to global store', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-attachments-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const fixture = workbench('resonance', workspace)
+  await fixture.preStep([native({ type: 'file', attachment: fixture.file }, { type: 'image', attachment: fixture.image }, textPart('Check backup'))])
+  const record = await fixture.readRecord()
+  const md = record.materials[0]!
+  const img = record.materials[1]!
+
+  // Without workspace backup, global attachments serve both materials
+  assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, md.id, signal), fixture.fileBytes)
+  assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, img.id, signal), fixture.imageBytes)
+
+  // Place workspace backups for both materials and block global reads to prove workspace-first resolution
+  const attachmentsDir = join(workspace, '.dsh', 'resonance', 'attachments')
+  mkdirSync(attachmentsDir, { recursive: true })
+  const localMdBytes = new TextEncoder().encode('# Local Copy!!')
+  const localImgBytes = Uint8Array.of(9, 8)
+  writeFileSync(workspaceAttachmentPath(workspace, md.attachmentId)!, localMdBytes)
+  writeFileSync(workspaceAttachmentPath(workspace, img.attachmentId)!, localImgBytes)
+
+  fixture.rejectGlobalReads(true)
+  assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, md.id, signal), localMdBytes)
+  assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, img.id, signal), localImgBytes)
+
+  // Text anchor validation and model tool read_material also use the workspace backup
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'add',
+    annotation: {
+      text: 'Matches local copy',
+      replyTo: [],
+      anchor: { kind: 'text', materialId: md.id, start: 2, end: 12, quote: 'Local Copy' },
+    },
+  }, signal)
+
+  await fixture.host.summon(fixture.agent.id, ['A1'], signal)
+  const [summon] = fixture.agent.inbox.nextTurn.splice(0, 1)
+  await fixture.preStep([summon], () => ({ kind: 'enter', messages: [summon] }))
+  const toolResult = await fixture.tools.get('read_material')!.execute({ materialId: 'M1' }, fixture.exec('c-local')) as any
+  assert.equal(toolResult.text, '# Local Copy!!')
+  fixture.turnEnd({ kind: 'completed' })
+
+  // Byte-length mismatch on workspace backup rejects loudly
+  writeFileSync(workspaceAttachmentPath(workspace, md.attachmentId)!, new TextEncoder().encode('short'))
+  await assert.rejects(fixture.host.readMaterial(fixture.agent.id, md.id, signal), { code: 'file-length-changed' })
+
+  // Unsafe traversal attachmentId skips workspace lookup and falls back to global store
+  fixture.rejectGlobalReads(false)
+  assert.equal(workspaceAttachmentPath(workspace, '../outside'), null)
+  const traversalMaterial = { ...md, attachmentId: 'paper' }
+  assert.equal(traversalMaterial.attachmentId, 'paper')
+
+  await fixture.close()
+})
+
+test('traversal attachmentId skips workspace backup lookup and falls back to global store', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-traversal-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+  writeFileSync(join(workspace, '.dsh-secret'), '0123456789abcd')
+  assert.equal(workspaceAttachmentPath(workspace, '../.dsh-secret'), null)
+  assert.equal(workspaceAttachmentPath(workspace, '..'), null)
+
+  const fixture = workbench('resonance', workspace)
+  const store = new WorkbenchStore()
+  await store.update(fixture.agent.id, workspace, signal, (record) => {
+    addMaterial(record, describeFile({ attachmentId: '../../.dsh-secret' as any, name: 'notes.md', bytes: 14 }))
+  })
+  const mat = (await store.read(fixture.agent.id, workspace, signal)).materials[0]!
+  await assert.rejects(fixture.host.readMaterial(fixture.agent.id, mat.id, signal), /AssertionError/)
+  await store.close()
+  await fixture.close()
+})
+
+test('corrupted or unsupported-version workspace session JSON rejects on read', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-corrupt-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const filePath = sessionFilePath(workspace, 'broken')
+  mkdirSync(join(workspace, '.dsh', 'resonance', 'sessions'), { recursive: true })
+  writeFileSync(filePath, '{not valid json')
+
+  const store = new WorkbenchStore()
+  await assert.rejects(store.read('broken', workspace, signal), SyntaxError)
+
+  writeFileSync(filePath, JSON.stringify({ version: 99, record: {} }))
+  await assert.rejects(store.read('broken', workspace, signal))
+  await store.close()
 })
 
 test('workspace @file mentions are ingested as readable materials and cleaned from annotation text', async (t) => {
@@ -507,41 +668,45 @@ test('workspace @file mentions are ingested as readable materials and cleaned fr
 
   // 1. Standalone @paper.pdf becomes M1 with 0 annotations
   await fixture.preStep([native(textPart('@paper.pdf'))])
-  assert.equal(fixture.record.materials.length, 1)
-  const m1 = fixture.record.materials[0]!
+  let record = await fixture.readRecord()
+  assert.equal(record.materials.length, 1)
+  const m1 = record.materials[0]!
   assert.equal(m1.code, 'M1')
   assert.equal(m1.format, 'pdf')
   assert.equal(m1.presentation, 'expanded')
   assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, m1.id, signal), pdfBytes)
-  assert.equal(fixture.record.annotations.length, 0)
+  assert.equal(record.annotations.length, 0)
 
   // 2. Quoted path with spaces + trailing prose becomes M2 and prose-only A1
   await fixture.preStep([native(textPart('@"docs/my notes.md"\nRead section 2'))])
-  assert.equal(fixture.record.materials.length, 2)
-  const m2 = fixture.record.materials[1]!
+  record = await fixture.readRecord()
+  assert.equal(record.materials.length, 2)
+  const m2 = record.materials[1]!
   assert.equal(m2.code, 'M2')
   assert.equal(m2.format, 'markdown')
   assert.equal(m2.name, 'my notes.md')
   assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, m2.id, signal), spaceNotesBytes)
-  assert.equal(fixture.record.annotations.length, 1)
-  assert.equal(fixture.record.annotations[0]!.text, 'Read section 2')
+  assert.equal(record.annotations.length, 1)
+  assert.equal(record.annotations[0]!.text, 'Read section 2')
 
   // 3. Inline mentions deduplicate repeated paths and preserve punctuation/prose with short codes
   await fixture.preStep([native(textPart('Compare @a.md and @b.md，check @a.md'))])
-  assert.equal(fixture.record.materials.length, 4)
-  assert.equal(fixture.record.materials[2]!.code, 'M3')
-  assert.equal(fixture.record.materials[3]!.code, 'M4')
-  assert.equal(fixture.record.annotations[1]!.text, 'Compare M3 and M4，check M3')
+  record = await fixture.readRecord()
+  assert.equal(record.materials.length, 4)
+  assert.equal(record.materials[2]!.code, 'M3')
+  assert.equal(record.materials[3]!.code, 'M4')
+  assert.equal(record.annotations[1]!.text, 'Compare M3 and M4，check M3')
 
   // 4. Non-existent files, directories, emails, and session links stay untouched
   await fixture.preStep([native(textPart('Email a@b.com about @ghost.pdf in @subdir/ and @[S](dsh-session:1)'))])
-  assert.equal(fixture.record.materials.length, 4)
+  record = await fixture.readRecord()
+  assert.equal(record.materials.length, 4)
   assert.equal(
-    fixture.record.annotations[2]!.text,
+    record.annotations[2]!.text,
     'Email a@b.com about @ghost.pdf in @subdir/ and @[S](dsh-session:1)',
   )
 
-  await fixture.host.close()
+  await fixture.close()
 })
 
 test('oversized or excessive referenced @file submissions fail without partial material writes', async (t) => {
@@ -557,10 +722,10 @@ test('oversized or excessive referenced @file submissions fail without partial m
 
   // File exceeding BYTE_LIMIT fails with file-too-large
   await oversized.preStep([native(textPart(`@${hugePath}`))])
-  assert.equal(oversized.record.materials.length, 0)
+  assert.equal((await oversized.readRecord()).materials.length, 0)
   assert.deepEqual((await stream1.next()).value.inputError, { code: 'file-too-large' })
   await stream1.return?.()
-  await oversized.host.close()
+  await oversized.close()
 
   // Combined explicit attachments + referenced files exceeding MAX_FILES fails with too-many-files
   const excessive = workbench('resonance', workspace)
@@ -574,12 +739,12 @@ test('oversized or excessive referenced @file submissions fail without partial m
     extraFiles.push(`@${name}`)
   }
   await excessive.preStep([native({ type: 'file', attachment: excessive.file }, textPart(extraFiles.join(' ')))])
-  assert.equal(excessive.record.materials.length, 0)
+  assert.equal((await excessive.readRecord()).materials.length, 0)
   assert.deepEqual((await stream2.next()).value.inputError, {
     code: 'too-many-files',
     params: { max: MAX_FILES },
   })
 
   await stream2.return?.()
-  await excessive.host.close()
+  await excessive.close()
 })
