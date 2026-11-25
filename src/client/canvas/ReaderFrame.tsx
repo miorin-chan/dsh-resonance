@@ -434,10 +434,18 @@ export function ReaderFrame(props: ReaderFrameProps) {
   const requestCollapseRef = useRef(requestCollapse)
   requestCollapseRef.current = requestCollapse
 
+  const onToolbarStateRef = useRef(onToolbarState)
+  onToolbarStateRef.current = onToolbarState
+
+  const handleChildToolbarState = useCallback(
+    (state: ReaderToolbarState | null) => onToolbarStateRef.current(material.id, state),
+    [material.id],
+  )
+
   useEffect(() => {
     if (content === null || content.kind === 'unsupported' || content.kind === 'error' || content.kind === 'missing'
       || (content.kind === 'text' && material.format !== 'markdown')) {
-      onToolbarState(material.id, {
+      onToolbarStateRef.current(material.id, {
         kind: 'basic',
         materialId: material.id,
         code: material.code,
@@ -445,9 +453,9 @@ export function ReaderFrame(props: ReaderFrameProps) {
         requestCollapse: () => requestCollapseRef.current(),
       })
     }
-  }, [content, material.id, material.code, material.name, material.format, onToolbarState])
+  }, [content, material.id, material.code, material.name, material.format])
 
-  useEffect(() => () => onToolbarState(material.id, null), [material.id, onToolbarState])
+  useEffect(() => () => onToolbarStateRef.current(material.id, null), [material.id])
 
   async function handleReuploadFile(file: File | null | undefined) {
     if (!file || reuploadBusy) return
@@ -679,9 +687,9 @@ export function ReaderFrame(props: ReaderFrameProps) {
             onSummonOne={onSummonOne}
             onKeepAnnotation={onKeepAnnotation}
             onDeleteAnnotation={onDeleteAnnotation}
-            onReportBodyGeometry={(geom) => reportGeometry(geom)}
+            onReportBodyGeometry={reportGeometry}
             onPanToWorldRect={onPanToWorldRect}
-            onToolbarState={(state) => onToolbarState(material.id, state)}
+            onToolbarState={handleChildToolbarState}
             requestCollapse={() => requestCollapseRef.current()}
             t={t}
           />
@@ -712,9 +720,9 @@ export function ReaderFrame(props: ReaderFrameProps) {
             onSummonOne={onSummonOne}
             onKeepAnnotation={onKeepAnnotation}
             onDeleteAnnotation={onDeleteAnnotation}
-            onReportBodyGeometry={(geom) => reportGeometry(geom)}
+            onReportBodyGeometry={reportGeometry}
             onPanToWorldRect={onPanToWorldRect}
-            onToolbarState={(state) => onToolbarState(material.id, state)}
+            onToolbarState={handleChildToolbarState}
             requestCollapse={() => requestCollapseRef.current()}
             t={t}
           />
@@ -742,9 +750,9 @@ export function ReaderFrame(props: ReaderFrameProps) {
             onSummonOne={onSummonOne}
             onKeepAnnotation={onKeepAnnotation}
             onDeleteAnnotation={onDeleteAnnotation}
-            onReportBodyGeometry={(geom) => reportGeometry(geom)}
+            onReportBodyGeometry={reportGeometry}
             onPanToWorldRect={onPanToWorldRect}
-            onToolbarState={(state) => onToolbarState(material.id, state)}
+            onToolbarState={handleChildToolbarState}
             requestCollapse={() => requestCollapseRef.current()}
             t={t}
           />
@@ -1103,9 +1111,12 @@ function TextAndMarkdownViewer({
   const requestCollapseRef = useRef(requestCollapse)
   requestCollapseRef.current = requestCollapse
 
+  const onToolbarStateRef = useRef(onToolbarState)
+  onToolbarStateRef.current = onToolbarState
+
   useEffect(() => {
     if (!isMarkdown) return
-    onToolbarState({
+    onToolbarStateRef.current({
       kind: 'markdown',
       materialId: material.id,
       code: material.code,
@@ -1114,7 +1125,7 @@ function TextAndMarkdownViewer({
       setMode,
       requestCollapse: () => requestCollapseRef.current(),
     })
-  }, [isMarkdown, material.id, material.code, material.name, mode, onToolbarState])
+  }, [isMarkdown, material.id, material.code, material.name, mode])
 
   const fallbackChips = useMemo(
     () => textHighlights.filter((item) => unmatchedIds.has(item.id)),
@@ -1772,11 +1783,13 @@ function PdfViewer({
   jumpToMatchRef.current = jumpToMatch
   const requestCollapseRef = useRef(requestCollapse)
   requestCollapseRef.current = requestCollapse
+  const onToolbarStateRef = useRef(onToolbarState)
+  onToolbarStateRef.current = onToolbarState
 
   useEffect(() => {
     const ready = pdf !== null && pdf !== 'error'
     const totalPages = ready ? pdf.document.numPages : 0
-    onToolbarState({
+    onToolbarStateRef.current({
       kind: 'pdf',
       materialId: material.id,
       code: material.code,
@@ -1806,19 +1819,8 @@ function PdfViewer({
     })
   }, [
     pdf, material.id, material.code, material.name, currentPage, outline, outlineOpen,
-    searchOpen, searchQuery, searchMatches, activeMatchIdx, searchIndexing, regionMode, onToolbarState,
+    searchOpen, searchQuery, searchMatches, activeMatchIdx, searchIndexing, regionMode,
   ])
-
-  if (!pdf || !layout) return <p className="rc-reader-status" role="status">{t('readerLoading')}</p>
-  if (pdf === 'error') return <p className="rc-reader-status rc-error-text" role="alert">{t('readerError')}</p>
-
-  const activeMatch = searchOpen && searchMatches.length > 0 ? searchMatches[activeMatchIdx] : undefined
-  const activeQuery = searchOpen ? searchQuery.trim() : ''
-  const enableTextLayer = shouldRenderPdfTextLayer(renderZoom, activeQuery.length > 0)
-  const padScreen = camera.zoom < 0.5 ? 120 : 420
-  const paddedVisibleWorld = viewportSize.width > 0 && viewportSize.height > 0
-    ? visibleWorldRect(viewportSize.width, viewportSize.height, camera, padScreen)
-    : null
 
   const renderQueue = useMemo(() => createRenderQueue(2), [pdf])
 
@@ -1860,7 +1862,7 @@ function PdfViewer({
   const handleCancelRegion = useCallback(() => setRegionMode(false), [])
 
   const handlePanToMatchHit = useCallback((page: number, rect: Rect) => {
-    const slot = layout.pages[page - 1]
+    const slot = layout?.pages[page - 1]
     if (!slot) return
     panRef.current({
       x: readerOrigin.x + slot.x + rect.x * slot.width,
@@ -1869,6 +1871,17 @@ function PdfViewer({
       height: Math.max(18, rect.height * slot.height),
     }, false)
   }, [layout, readerOrigin.x, readerOrigin.y, headerHeight])
+
+  if (!pdf || !layout) return <p className="rc-reader-status" role="status">{t('readerLoading')}</p>
+  if (pdf === 'error') return <p className="rc-reader-status rc-error-text" role="alert">{t('readerError')}</p>
+
+  const activeMatch = searchOpen && searchMatches.length > 0 ? searchMatches[activeMatchIdx] : undefined
+  const activeQuery = searchOpen ? searchQuery.trim() : ''
+  const enableTextLayer = shouldRenderPdfTextLayer(renderZoom, activeQuery.length > 0)
+  const padScreen = camera.zoom < 0.5 ? 120 : 420
+  const paddedVisibleWorld = viewportSize.width > 0 && viewportSize.height > 0
+    ? visibleWorldRect(viewportSize.width, viewportSize.height, camera, padScreen)
+    : null
 
   return (
     <div className="rc-pdf-continuous" ref={wellRef} style={{ height: layout.totalHeight }}>
@@ -2295,9 +2308,11 @@ function ImageViewer({
 
   const requestCollapseRef = useRef(requestCollapse)
   requestCollapseRef.current = requestCollapse
+  const onToolbarStateRef = useRef(onToolbarState)
+  onToolbarStateRef.current = onToolbarState
 
   useEffect(() => {
-    onToolbarState({
+    onToolbarStateRef.current({
       kind: 'image',
       materialId: material.id,
       code: material.code,
@@ -2308,7 +2323,7 @@ function ImageViewer({
       openLightbox: () => setLightbox(true),
       requestCollapse: () => requestCollapseRef.current(),
     })
-  }, [material.id, material.code, material.name, loaded, regionMode, onToolbarState])
+  }, [material.id, material.code, material.name, loaded, regionMode])
 
   return (
     <div className="rc-image-reader">

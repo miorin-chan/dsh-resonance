@@ -75,6 +75,22 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(clientSource.includes('pdfjsVersion'), false, 'PDF.js runtime must not be bundled in client.js')
   assert.equal(clientSource.includes('data-reader-scroll'), false, 'Readers must be fully unrolled without internal scroll containers')
   assert.ok(clientSource.includes('rc-reader-toolbar'), 'Contextual floating reader toolbar must be present')
+  assert.equal(
+    /onToolbarState:\s*\(\w+\)\s*=>\s*onToolbarState\(/.test(clientSource),
+    false,
+    'Sub-viewers must receive a memoized onToolbarState callback to avoid effect loops',
+  )
+  const pdfViewerSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/ReaderFrame.tsx'), 'utf8')
+  const pdfStart = pdfViewerSrc.indexOf('function PdfViewer(')
+  const pdfReturn = pdfViewerSrc.indexOf('if (!pdf || !layout) return', pdfStart)
+  const pdfReturnEnd = pdfViewerSrc.indexOf('return (', pdfReturn)
+  assert.ok(pdfStart > 0 && pdfReturn > pdfStart && pdfReturnEnd > pdfReturn)
+  const afterEarlyReturn = pdfViewerSrc.slice(pdfReturn, pdfReturnEnd)
+  assert.equal(
+    /\buse(?:State|Effect|LayoutEffect|Memo|Callback|Ref|Id)\s*\(/.test(afterEarlyReturn),
+    false,
+    'PdfViewer must not call React hooks after conditional early returns (Rules of Hooks #310)',
+  )
   assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
   assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')

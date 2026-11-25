@@ -185,6 +185,42 @@ function useWorkbenchWatch(api: WorkbenchApi) {
   return { connection, retry: () => setAttempt((n) => n + 1) }
 }
 
+function sameBoxRect(
+  a: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | undefined,
+  b: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
+function sameMaterialGeometry(a: MaterialAnchorGeometry | undefined, b: MaterialAnchorGeometry): boolean {
+  if (!a || a.kind !== b.kind || a.headerHeight !== b.headerHeight) return false
+  if (a.kind === 'pdf' && b.kind === 'pdf') {
+    if (a.pages.size !== b.pages.size) return false
+    for (const [k, v] of a.pages) {
+      if (!sameBoxRect(v, b.pages.get(k))) return false
+    }
+    return true
+  }
+  if (a.kind === 'image' && b.kind === 'image') {
+    return sameBoxRect(a.surface, b.surface)
+  }
+  if (a.kind === 'text' && b.kind === 'text') {
+    if (!sameBoxRect(a.surface, b.surface) || a.textLength !== b.textLength) return false
+    const am = a.markBoxes
+    const bm = b.markBoxes
+    if ((am?.size ?? 0) !== (bm?.size ?? 0)) return false
+    if (am && bm) {
+      for (const [k, v] of am) {
+        if (!sameBoxRect(v, bm.get(k))) return false
+      }
+    }
+    return true
+  }
+  return false
+}
+
 export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const cachedView = sessionId ? sessionViewCache.get(sessionId) : undefined
   const { connection, retry } = useWorkbenchWatch(api)
@@ -589,6 +625,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       return next
     })
     setMaterialGeometries((prev) => {
+      if (sameMaterialGeometry(prev.get(materialId), geometry)) return prev
       const next = new Map(prev)
       next.set(materialId, geometry)
       return next
