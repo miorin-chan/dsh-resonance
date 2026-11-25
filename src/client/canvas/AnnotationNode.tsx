@@ -3,7 +3,7 @@ import type { PointerEvent } from 'react'
 import {
   Button, FileTypeIcon, IconBranchOutlineRegular, IconCheckOutlineRegular,
   IconCloseOutlineRegular, IconEditOutlineRegular, IconLinkOutlineRegular,
-  IconTrashOutlineRegular, MarkdownText, Tooltip,
+  IconThinkOutlineRegular, IconTrashOutlineRegular, MarkdownText, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Anchor, Annotation, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
 import { descendantIdsOf } from '../../lib/core/geometry.js'
@@ -28,12 +28,14 @@ export interface AnnotationNodeProps {
   readonly lineageState: 'active' | 'dimmed' | 'normal'
   readonly turnBadge: 'new' | 'updated' | null
   readonly busy: boolean
+  readonly running?: boolean
   onSelectToggle(id: string): void
   onFocus(id: string): void
   onJumpToAnnotation(id: string): void
   onHover(id: string | null): void
   onStartMove(id: string, event: PointerEvent<HTMLElement>): void
   onStartReply(annotation: Annotation): void
+  onSummonOne?(id: string): void
   onJumpToAnchor(annotation: Annotation): void
   onExpandMaterial(materialId: string): Promise<void>
   onEdit(id: string, revision: number, input: AnnotationInput): Promise<void>
@@ -69,8 +71,8 @@ function annotationPreview(annotation: Annotation, materials: ReadonlyMap<string
 export function AnnotationNode(props: AnnotationNodeProps) {
   const {
     annotation, position, allAnnotations, annotationsById, materialsById,
-    selected, focused, front, selecting, lineageState, turnBadge, busy,
-    onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply,
+    selected, focused, front, selecting, lineageState, turnBadge, busy, running = false,
+    onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply, onSummonOne,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
   } = props
 
@@ -216,6 +218,19 @@ export function AnnotationNode(props: AnnotationNodeProps) {
         </div>
         {!editing && (
           <div className="rc-node-actions" onPointerDown={(e) => e.stopPropagation()}>
+            {onSummonOne && (
+              <Tooltip label={t('summon')} portal>
+                <button
+                  type="button"
+                  className="rc-icon-btn"
+                  aria-label={t('summon')}
+                  disabled={busy || running}
+                  onClick={() => onSummonOne(id)}
+                >
+                  <IconThinkOutlineRegular size={14} />
+                </button>
+              </Tooltip>
+            )}
             <Tooltip label={t('reply')} portal>
               <button type="button" className="rc-icon-btn" aria-label={t('reply')} onClick={() => onStartReply(annotation)}>
                 <IconBranchOutlineRegular size={14} />

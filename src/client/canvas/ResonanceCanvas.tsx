@@ -16,7 +16,7 @@ import { Button, IconCloseOutlineRegular, IconLayersOutlineRegular, Tooltip } fr
 import { AnnotationNode } from './AnnotationNode.js'
 import { canvasStyles } from './canvas-style.js'
 import { EdgesLayer } from './EdgesLayer.js'
-import { ReaderFrame } from './ReaderFrame.js'
+import { ReaderFrame, type ReaderFocusRequest } from './ReaderFrame.js'
 import { ActivityDrawer, ModelFocusNode } from './ResonanceOverlay.js'
 import { SelectionBar } from './SelectionBar.js'
 
@@ -168,9 +168,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const [inlineBusy, setInlineBusy] = useState(false)
   const [inlineError, setInlineError] = useState<InlineErrorState>(null)
 
-  const [focusRequest, setFocusRequest] = useState<{ readonly key: number; readonly annotation: Annotation } | null>(null)
+  const [focusRequest, setFocusRequest] = useState<ReaderFocusRequest | null>(null)
   const focusSeqRef = useRef(1)
   const [dismissedRunId, setDismissedRunId] = useState<string | null>(() => cachedView?.dismissedRunId ?? null)
+  const [lastSummonIds, setLastSummonIds] = useState<readonly string[]>([])
   const [mutationError, setMutationError] = useState<{ readonly error: unknown; readonly fallback: WorkbenchKey } | null>(null)
   const [summonError, setSummonError] = useState<{ readonly error: unknown } | null>(null)
 
@@ -699,7 +700,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       height: material.layout.height,
     }
     panToBox(targetBox)
-    setFocusRequest({ key: focusSeqRef.current++, annotation })
+    setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, annotation })
   }
 
   function openAnchorComposer(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }) {
@@ -753,11 +754,15 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
 
   async function handleSummon(ids: readonly string[]) {
     setSummonError(null)
+    setLastSummonIds(ids)
     try {
       await api.summon(ids)
       setDismissedRunId(null)
+      setSelectedIds(new Set())
+      setSelectMode(false)
     } catch (error) {
-      setSummonError({ error })
+      if (activeSelectedSet.size > 0) setSummonError({ error })
+      else setMutationError({ error, fallback: 'summonError' })
     }
   }
 
@@ -847,8 +852,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
 
           <ModelFocusNode
             activity={activity}
+            materialsById={materialsById}
             materialBoxes={materialBoxes}
             annotationBoxes={annotationBoxes}
+            fallbackAnnotationIds={lastSummonIds.length > 0 ? lastSummonIds : activeSelected.map((a) => a.id)}
             t={t}
           />
 
@@ -865,7 +872,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 focusedAnnotationId={focusedId}
                 selectedIds={activeSelectedSet}
                 lineageActiveIds={lineage?.nodes ?? null}
-                focusRequest={focusRequest?.annotation.anchor?.materialId === material.id ? focusRequest : null}
+                focusRequest={focusRequest?.materialId === material.id ? focusRequest : null}
                 dim={dimUnrelated}
                 front={frontMaterialId === material.id}
                 canvasZoom={camera.zoom}
@@ -936,6 +943,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 lineageState={lineageState}
                 turnBadge={turnBadge}
                 busy={!ready}
+                running={activity.run.kind === 'running'}
                 onSelectToggle={(id) => {
                   setFrontAnnotationId(id)
                   setSelectedIds((prev) => {
@@ -971,6 +979,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                   }
                 }}
                 onStartReply={openReplyComposer}
+                onSummonOne={(id) => { void handleSummon([id]) }}
                 onJumpToAnchor={(ann) => void handleJumpToAnchor(ann)}
                 onExpandMaterial={async (materialId) => {
                   await runMutation({ kind: 'present', materialId, presentation: 'expanded' }, 'presentError')
@@ -1218,11 +1227,24 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 setMutationError({ error, fallback: 'stopError' })
               }
             }}
+            onRetry={lastSummonIds.length > 0 ? () => handleSummon(lastSummonIds) : undefined}
             onJumpToTarget={(target) => {
-              if (target.annotationId) handleFocusAnnotation(target.annotationId)
-              else if (target.materialId) {
-                const mBox = materialBoxes.get(target.materialId)
+              if (target.annotationId) {
+                handleFocusAnnotation(target.annotationId)
+                return
+              }
+              if (!target.materialId) return
+              const material = materialsById.get(target.materialId)
+              if (!material) return
+              if (material.presentation === 'expanded') {
+                const mBox = materialBoxes.get(material.id)
                 if (mBox) panToBox(mBox)
+                setFrontMaterialId(material.id)
+                if (target.page !== undefined) {
+                  setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, page: target.page })
+                }
+              } else if (material.articleAnnotationId) {
+                handleFocusAnnotation(material.articleAnnotationId)
               }
             }}
             t={t}

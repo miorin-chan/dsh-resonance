@@ -1,29 +1,37 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
   IconCloseOutlineRegular, IconStopFillRegular, IconThinkOutlineRegular,
   MarkdownText, StateDot, TextShimmer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { LiveActivity } from '../../lib/core/contract.js'
+import type { LiveActivity, MaterialSummary } from '../../lib/core/contract.js'
 import { cubicEdgePath } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import { formatFocus, formatRunFailure, formatStep, markdownLabels, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 
 export function ModelFocusNode({
-  activity, materialBoxes, annotationBoxes, t,
+  activity, materialsById, materialBoxes, annotationBoxes, fallbackAnnotationIds = [], t,
 }: {
   readonly activity: LiveActivity
+  readonly materialsById: ReadonlyMap<string, MaterialSummary>
   readonly materialBoxes: ReadonlyMap<string, Box>
   readonly annotationBoxes: ReadonlyMap<string, Box>
+  readonly fallbackAnnotationIds?: readonly string[]
   t: Translate
 }) {
+  const lastAnchorRef = useRef<{ readonly runId: string; readonly box: Box } | null>(null)
   const { run, focus } = activity
   if (run.kind !== 'running' || !focus) return null
 
   const targets: Box[] = []
   if ('materialId' in focus) {
-    const box = materialBoxes.get(focus.materialId)
+    const material = materialsById.get(focus.materialId)
+    const box = material?.presentation === 'expanded'
+      ? materialBoxes.get(focus.materialId)
+      : material?.articleAnnotationId
+        ? annotationBoxes.get(material.articleAnnotationId)
+        : undefined
     if (box) targets.push(box)
   }
   for (const id of focus.annotationIds) {
@@ -32,10 +40,26 @@ export function ModelFocusNode({
   }
 
   let anchorBox = targets[0]
-  if (!anchorBox) {
-    const firstAnn = annotationBoxes.values().next().value
-    const firstMat = materialBoxes.values().next().value
-    anchorBox = firstAnn ?? firstMat ?? { x: 60, y: 60, width: 320, height: 148 }
+  if (anchorBox) {
+    lastAnchorRef.current = { runId: run.id, box: anchorBox }
+  } else {
+    if (lastAnchorRef.current?.runId === run.id) {
+      anchorBox = lastAnchorRef.current.box
+    }
+    if (!anchorBox) {
+      for (const id of fallbackAnnotationIds) {
+        const box = annotationBoxes.get(id)
+        if (box) {
+          anchorBox = box
+          break
+        }
+      }
+    }
+    if (!anchorBox) {
+      const firstAnn = annotationBoxes.values().next().value
+      const firstMat = materialBoxes.values().next().value
+      anchorBox = firstAnn ?? firstMat ?? { x: 60, y: 60, width: 320, height: 148 }
+    }
   }
 
   const pillBox: Box = {
@@ -76,24 +100,35 @@ const RUN_STATUS_KEY: Record<Exclude<LiveActivity['run']['kind'], 'idle'>, Workb
 }
 
 export function ActivityDrawer({
-  activity, dismissedRunId, onDismiss, onStop, onJumpToTarget, t,
+  activity, dismissedRunId, onDismiss, onStop, onRetry, onJumpToTarget, t,
 }: {
   readonly activity: LiveActivity
   readonly dismissedRunId: string | null
   onDismiss(runId: string): void
   onStop(): Promise<void>
-  onJumpToTarget(target: { readonly materialId?: string; readonly annotationId?: string }): void
+  onRetry?: () => Promise<void>
+  onJumpToTarget(target: { readonly materialId?: string; readonly page?: number; readonly annotationId?: string }): void
   t: Translate
 }) {
   const [expanded, setExpanded] = useState(false)
   const [stopBusy, setStopBusy] = useState(false)
+  const [retryBusy, setRetryBusy] = useState(false)
+  const reasoningRef = useRef<HTMLDivElement>(null)
+  const autoScrollRef = useRef(true)
   const mdLabels = useMemo(() => markdownLabels(t), [t])
   const { run, reasoning, focus, steps } = activity
+
+  const running = run.kind === 'running'
+
+  useEffect(() => {
+    const el = reasoningRef.current
+    if (!el || !expanded || !running || !autoScrollRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [reasoning, expanded, running])
 
   if (run.kind === 'idle') return null
   if (run.kind !== 'running' && dismissedRunId === run.id) return null
 
-  const running = run.kind === 'running'
   const dotState = running
     ? 'ongoing'
     : run.kind === 'completed'
@@ -119,6 +154,16 @@ export function ActivityDrawer({
       await onStop()
     } finally {
       setStopBusy(false)
+    }
+  }
+
+  async function handleRetry() {
+    if (!onRetry || retryBusy) return
+    setRetryBusy(true)
+    try {
+      await onRetry()
+    } finally {
+      setRetryBusy(false)
     }
   }
 
@@ -149,29 +194,22 @@ export function ActivityDrawer({
               <span>{t('stop')}</span>
             </Button>
           ) : (
-            <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => onDismiss(run.id)}>
-              <IconCloseOutlineRegular size={14} />
-            </button>
+            <>
+              {run.kind === 'failed' && onRetry && (
+                <Button variant="outline" size="sm" disabled={retryBusy} onClick={() => void handleRetry()}>
+                  {t('retry')}
+                </Button>
+              )}
+              <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => onDismiss(run.id)}>
+                <IconCloseOutlineRegular size={14} />
+              </button>
+            </>
           )}
         </div>
       </div>
 
       {expanded && hasDetails && (
         <div className="rc-activity-body">
-          {reasoning.trim().length > 0 && (
-            <div className="rc-activity-section">
-              <h4>{t('reasoningHeading')}</h4>
-              <div className="rc-activity-reasoning">
-                <MarkdownText
-                  text={reasoning}
-                  streaming={running}
-                  labels={mdLabels}
-                  variant="compact"
-                  omitHtml
-                />
-              </div>
-            </div>
-          )}
           {steps.length > 0 && (
             <div className="rc-activity-section">
               <h4>{t('stepsHeading')}</h4>
@@ -189,6 +227,7 @@ export function ActivityDrawer({
                           className="rc-step-jump"
                           onClick={() => onJumpToTarget({
                             materialId: step.materialId,
+                            page: step.page,
                             annotationId: step.annotationIds?.[0],
                           })}
                         >
@@ -201,6 +240,27 @@ export function ActivityDrawer({
                   )
                 })}
               </ul>
+            </div>
+          )}
+          {reasoning.trim().length > 0 && (
+            <div className="rc-activity-section">
+              <h4>{t('reasoningHeading')}</h4>
+              <div
+                className="rc-activity-reasoning"
+                ref={reasoningRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget
+                  autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+                }}
+              >
+                <MarkdownText
+                  text={reasoning}
+                  streaming={running}
+                  labels={mdLabels}
+                  variant="compact"
+                  omitHtml
+                />
+              </div>
             </div>
           )}
         </div>

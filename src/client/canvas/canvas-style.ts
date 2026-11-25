@@ -596,6 +596,11 @@ export const canvasStyles = `
   color: var(--dsw-alias-label-primary);
 }
 
+.dsh-resonance-canvas .rc-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .dsh-resonance-canvas .rc-icon-danger:hover {
   background: var(--dsw-alias-interactive-bg-hover-danger);
   color: var(--dsw-alias-state-error-primary);
@@ -1017,6 +1022,11 @@ export const canvasStyles = `
   margin: 0 0 4px;
   font-size: 0.8em;
   color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-resonance-canvas .rc-activity-reasoning {
+  max-block-size: 160px;
+  overflow-y: auto;
 }
 
 .dsh-resonance-canvas .rc-activity-steps {

@@ -12,6 +12,13 @@ import {
 import { markdownLabels, type Translate } from '../format.js'
 import { createPdfDataFactory, loadPdfRuntime, type PdfJsModule } from './pdf-runtime.js'
 
+export interface ReaderFocusRequest {
+  readonly key: number
+  readonly materialId: string
+  readonly annotation?: Annotation
+  readonly page?: number
+}
+
 export interface ReaderFrameProps {
   readonly material: MaterialSummary
   readonly box: Box
@@ -19,7 +26,7 @@ export interface ReaderFrameProps {
   readonly focusedAnnotationId: string | null
   readonly selectedIds: ReadonlySet<string>
   readonly lineageActiveIds: ReadonlySet<string> | null
-  readonly focusRequest: { readonly key: number; readonly annotation: Annotation } | null
+  readonly focusRequest: ReaderFocusRequest | null
   readonly dim: boolean
   readonly front?: boolean
   readonly canvasZoom?: number
@@ -380,7 +387,7 @@ function TextAndMarkdownViewer({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
-  focusRequest: { readonly key: number; readonly annotation: Annotation } | null
+  focusRequest: ReaderFocusRequest | null
   setToolbar(node: ReactNode): void
   onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
   onFocusAnnotation(id: string): void
@@ -426,14 +433,14 @@ function TextAndMarkdownViewer({
   const handledFocusKeyRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (!focusRequest || focusRequest.annotation.anchor?.kind !== 'text') return
+    if (!focusRequest || focusRequest.annotation?.anchor?.kind !== 'text') return
     if (handledFocusKeyRef.current === focusRequest.key) return
     handledFocusKeyRef.current = focusRequest.key
     setMode('source')
   }, [focusRequest])
 
   useLayoutEffect(() => {
-    if (mode === 'source' && focusRequest?.annotation.anchor?.kind === 'text') {
+    if (mode === 'source' && focusRequest?.annotation?.anchor?.kind === 'text') {
       scrollIntoReaderContainer(targetRef.current, 'center')
     }
   }, [mode, focusRequest?.key])
@@ -611,7 +618,7 @@ function PdfViewer({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
-  focusRequest: { readonly key: number; readonly annotation: Annotation } | null
+  focusRequest: ReaderFocusRequest | null
   canvasZoom?: number
   readPdfAsset: WorkbenchApi['readPdfAsset']
   setToolbar(node: ReactNode): void
@@ -749,9 +756,10 @@ function PdfViewer({
 
   useLayoutEffect(() => {
     if (!focusRequest || !pdf || pdf === 'error') return
-    const anchor = focusRequest.annotation.anchor
-    if (anchor?.kind !== 'pdf-text' && anchor?.kind !== 'region') return
-    const pageEl = pageRefs.current.get(anchor.page)
+    const anchor = focusRequest.annotation?.anchor
+    const page = anchor && (anchor.kind === 'pdf-text' || anchor.kind === 'region') ? anchor.page : focusRequest.page
+    if (page === undefined) return
+    const pageEl = pageRefs.current.get(page)
     scrollIntoReaderContainer(pageEl ?? null, 'center')
   }, [focusRequest?.key, pdf])
 
@@ -1072,7 +1080,7 @@ function ImageViewer({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
-  focusRequest: { readonly key: number; readonly annotation: Annotation } | null
+  focusRequest: ReaderFocusRequest | null
   setToolbar(node: ReactNode): void
   onCreateAnchor(anchor: Anchor, screenAnchor: { readonly x: number; readonly y: number }): void
   onFocusAnnotation(id: string): void
