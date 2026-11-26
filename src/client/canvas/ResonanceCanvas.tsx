@@ -338,6 +338,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   focusedIdRef.current = focusedId
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const hoverTimerRef = useRef<number | undefined>(undefined)
+  const [hoveredSourceTarget, setHoveredSourceTarget] = useState<{ readonly materialId: string; readonly annotationId: string } | null>(null)
+  const [pulsedSource, setPulsedSource] = useState<{ readonly materialId: string; readonly annotationId: string } | null>(null)
+  const sourcePulseTimerRef = useRef<number | undefined>(undefined)
   const [frontMaterialId, setFrontMaterialId] = useState<string | null>(null)
   const [frontAnnotationId, setFrontAnnotationId] = useState<string | null>(null)
   const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string, number>>(() => new Map())
@@ -868,6 +871,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     if (cameraRafRef.current) window.cancelAnimationFrame(cameraRafRef.current)
     window.clearTimeout(cameraSettleTimerRef.current)
     window.clearTimeout(hoverTimerRef.current)
+    window.clearTimeout(sourcePulseTimerRef.current)
   }, [])
 
   const getViewportInsets = useCallback((): ViewportInsets => {
@@ -1456,31 +1460,46 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     if (box) panToBox(box)
   }
 
+  const triggerSourcePulse = useCallback((materialId: string, annotationId: string) => {
+    window.clearTimeout(sourcePulseTimerRef.current)
+    setPulsedSource({ materialId, annotationId })
+    sourcePulseTimerRef.current = window.setTimeout(() => {
+      setPulsedSource(null)
+    }, 1100)
+  }, [])
+
   async function handleJumpToAnchor(annotation: Annotation) {
     const anchor = annotation.anchor
     if (!anchor) return
     const material = materialsById.get(anchor.materialId)
     if (!material) return
+    const wasCollapsed = material.presentation === 'collapsed'
+    const proxyBox = wasCollapsed && material.articleAnnotationId
+      ? annotationBoxes.get(material.articleAnnotationId)
+      : undefined
     setFocusedId(annotation.id)
     setFrontMaterialId(material.id)
-    if (material.presentation === 'collapsed') {
+    if (wasCollapsed) {
       await runMutation({ kind: 'present', materialId: material.id, presentation: 'expanded' }, 'presentError')
     }
     if (anchor.kind !== 'article') {
-      const exactBox = annotationAnchorBoxes.get(annotation.id)
-      if (exactBox) {
-        panToBox(exactBox)
+      if (!wasCollapsed) {
+        const matBox = materialBoxes.get(material.id)
+        if (matBox) {
+          panToBox(anchorWorldRect(anchor, matBox, materialGeometries.get(material.id), annotation.id))
+        }
       }
     } else {
       const targetBox = materialBoxes.get(material.id) ?? {
-        x: material.layout.x,
-        y: material.layout.y,
+        x: proxyBox?.x ?? material.layout.x,
+        y: proxyBox?.y ?? material.layout.y,
         width: material.layout.width,
         height: material.layout.height,
       }
       if (targetBox.height > 1100) focusMaterialTop(targetBox)
       else panToBox(targetBox)
     }
+    triggerSourcePulse(material.id, annotation.id)
     setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, annotation })
   }
 
@@ -1623,6 +1642,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       hoverTimerRef.current = undefined
       setHoveredId((prev) => (prev === id ? prev : id))
     }, id === null ? 60 : 45)
+  }, [])
+
+  const handleHoverSource = useCallback((target: { readonly materialId: string; readonly annotationId: string } | null) => {
+    setHoveredSourceTarget(target)
   }, [])
 
   const handleReaderInteract = useCallback((materialId: string, clearFocus: boolean) => {
@@ -1864,6 +1887,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     [lineage, annotationsByMaterial],
   )
   const focusedMaterialId = focusedId ? (annotationsById.get(focusedId)?.anchor?.materialId ?? null) : null
+  const showMaterialCode = materials.length >= 2
   const edgeStrokeWidth = Math.round(Math.min(4.5, Math.max(1.4, 1.6 / Math.max(0.35, Math.min(1, camera.zoom)))) * 10) / 10
   const liveCamera = cameraRef.current
   const gridStep = lastGridStepRef.current
@@ -1926,6 +1950,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 focusedAnnotationId={focusedMaterialId === material.id ? focusedId : null}
                 selectedIds={selectedByMaterial.get(material.id) ?? EMPTY_STRING_SET}
                 lineageActiveIds={lineageByMaterial.get(material.id) ?? null}
+                sourceHighlightAnnotationId={hoveredSourceTarget?.materialId === material.id ? hoveredSourceTarget.annotationId : null}
+                pulsedAnnotationId={pulsedSource?.materialId === material.id ? pulsedSource.annotationId : null}
                 focusRequest={focusRequest?.materialId === material.id ? focusRequest : null}
                 dim={dimUnrelated}
                 front={frontMaterialId === material.id}
@@ -1977,13 +2003,18 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             const inPlaceCount = annotation.anchor?.kind === 'article'
               ? (inPlaceCountByMaterial.get(annotation.anchor.materialId) ?? 0)
               : 0
+            const mat = annotation.anchor ? materialsById.get(annotation.anchor.materialId) : undefined
+            const isMaterialProxy = annotation.anchor?.kind === 'article' && mat?.articleAnnotationId === annotation.id
+            const sourceTargetActive = Boolean(
+              isMaterialProxy && mat && hoveredSourceTarget?.materialId === mat.id,
+            )
             return (
               <AnnotationNode
                 key={annotation.id}
                 annotation={annotation}
                 x={pos.x}
                 y={pos.y}
-                material={annotation.anchor ? materialsById.get(annotation.anchor.materialId) : undefined}
+                material={mat}
                 replyTargets={replyTargetsByAnnotationId.get(annotation.id) ?? EMPTY_REPLY_TARGETS}
                 selected={activeSelectedSet.has(annotation.id)}
                 focused={focusedId === annotation.id}
@@ -1992,6 +2023,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 lineageState={lineageState}
                 turnBadge={turnBadge}
                 inPlaceCount={inPlaceCount}
+                showMaterialCode={showMaterialCode}
+                sourceTargetActive={sourceTargetActive}
                 busy={!ready}
                 running={activity.run.kind === 'running'}
                 getReplyOptions={getReplyOptions}
@@ -1999,6 +2032,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 onFocus={handleAnnotationFocus}
                 onJumpToAnnotation={handleAnnotationJump}
                 onHover={handleHoverAnnotation}
+                onHoverSource={handleHoverSource}
                 onStartMove={handleStartMoveAnnotation}
                 onStartReply={handleOpenReply}
                 onSummonOne={handleSummonOne}
@@ -2073,10 +2107,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
 
           <EdgesLayer
             annotations={annotations}
-            materialsById={materialsById}
-            materialBoxes={materialBoxes}
-            materialGeometries={materialGeometries}
-            annotationBoxes={annotationBoxes}
             annotationAnchorBoxes={annotationAnchorBoxes}
             lineageEdges={lineage?.edges ?? null}
             dimUnrelated={dimUnrelated}

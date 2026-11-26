@@ -491,7 +491,6 @@ export function lineageOf(
     const item = byId.get(id)
     if (!item?.anchor) continue
     materialIds.add(item.anchor.materialId)
-    edges.add(`anchor:${item.anchor.materialId}->${id}`)
   }
 
   return { nodes, materialIds, edges }

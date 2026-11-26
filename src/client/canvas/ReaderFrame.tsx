@@ -38,6 +38,8 @@ export interface ReaderFrameProps {
   readonly focusedAnnotationId: string | null
   readonly selectedIds: ReadonlySet<string>
   readonly lineageActiveIds: ReadonlySet<string> | null
+  readonly sourceHighlightAnnotationId?: string | null
+  readonly pulsedAnnotationId?: string | null
   readonly focusRequest: ReaderFocusRequest | null
   readonly dim: boolean
   readonly front?: boolean
@@ -323,6 +325,7 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
   const {
     material, x, y, width, height, annotations,
     focusedAnnotationId, selectedIds, lineageActiveIds,
+    sourceHighlightAnnotationId = null, pulsedAnnotationId = null,
     focusRequest, dim, front, selecting = false, busy = false, running = false,
     camera, viewportSize, readMaterial, readPdfAsset,
     onReplaceMaterial, onInteract, onStartMove, onStartResize, onStepWidth,
@@ -487,7 +490,21 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
     }
   }
 
-  const readerHighlighted = lineageActiveIds !== null && ownAnnotations.some((item) => lineageActiveIds.has(item.id))
+  const effectiveLineageIds = useMemo(() => {
+    if (!sourceHighlightAnnotationId) return lineageActiveIds
+    const next = new Set(lineageActiveIds)
+    next.add(sourceHighlightAnnotationId)
+    return next
+  }, [lineageActiveIds, sourceHighlightAnnotationId])
+
+  const readerHighlighted = (effectiveLineageIds !== null && ownAnnotations.some((item) => effectiveLineageIds.has(item.id)))
+    || sourceHighlightAnnotationId !== null
+  const readerSourceHighlight = sourceHighlightAnnotationId !== null
+  const pulsedAnn = pulsedAnnotationId ? ownAnnotations.find((item) => item.id === pulsedAnnotationId) : undefined
+  const hasRichViewer = content?.kind === 'text' || content?.kind === 'pdf' || content?.kind === 'image'
+  const readerSourcePulse = pulsedAnnotationId !== null && (
+    !hasRichViewer || pulsedAnn?.anchor?.kind === 'article' || !pulsedAnn
+  )
 
   return (
     <section
@@ -499,6 +516,8 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
       data-front={front || undefined}
       data-missing={content?.kind === 'missing' || undefined}
       data-lineage-active={readerHighlighted ? 'true' : undefined}
+      data-source-highlight={readerSourceHighlight || undefined}
+      data-source-pulse={readerSourcePulse || undefined}
       style={{ left: x, top: y, width }}
       aria-label={material.name}
       onPointerDown={(event) => {
@@ -645,7 +664,8 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
             annotations={ownAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
-            lineageActiveIds={lineageActiveIds}
+            lineageActiveIds={effectiveLineageIds}
+            pulsedAnnotationId={pulsedAnnotationId}
             focusRequest={focusRequest}
             selecting={selecting}
             busy={busy}
@@ -678,7 +698,8 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
             annotations={ownAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
-            lineageActiveIds={lineageActiveIds}
+            lineageActiveIds={effectiveLineageIds}
+            pulsedAnnotationId={pulsedAnnotationId}
             focusRequest={focusRequest}
             selecting={selecting}
             busy={busy}
@@ -710,7 +731,8 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
             annotations={ownAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
-            lineageActiveIds={lineageActiveIds}
+            lineageActiveIds={effectiveLineageIds}
+            pulsedAnnotationId={pulsedAnnotationId}
             focusRequest={focusRequest}
             selecting={selecting}
             busy={busy}
@@ -867,7 +889,7 @@ const RenderedMarkdownContent = memo(function RenderedMarkdownContent({
 
 const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
   material, text, readerX, readerY, headerHeight, bodyRef, annotations,
-  focusedAnnotationId, selectedIds, lineageActiveIds, focusRequest,
+  focusedAnnotationId, selectedIds, lineageActiveIds, pulsedAnnotationId, focusRequest,
   selecting, busy, running,
   onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
   onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation,
@@ -883,6 +905,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
+  pulsedAnnotationId: string | null
   focusRequest: ReaderFocusRequest | null
   selecting: boolean
   busy: boolean
@@ -1190,6 +1213,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
                   type="button"
                   className="rc-anchor-chip"
                   data-active={item.id === focusedAnnotationId || selectedIds.has(item.id) || lineageActiveIds?.has(item.id) || undefined}
+                  data-pulse={item.id === pulsedAnnotationId || undefined}
                   onMouseEnter={() => onHoverAnnotation(item.id)}
                   onMouseLeave={() => onHoverAnnotation(null)}
                   onClick={(e) => handleMarkClick(e, item.id)}
@@ -1205,6 +1229,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
               const isFocused = id === focusedAnnotationId
               const isSelected = selectedIds.has(id)
               const isLineage = lineageActiveIds !== null && lineageActiveIds.has(id)
+              const isPulsed = id === pulsedAnnotationId
               const inPlace = isInPlaceAnchorAnnotation(annotation)
               const first = rects[0]
               return (
@@ -1218,6 +1243,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
                       data-focused={isFocused || undefined}
                       data-selected={isSelected || undefined}
                       data-lineage={isLineage || undefined}
+                      data-pulse={isPulsed || undefined}
                       data-pending-deletion={pendingDeletion || undefined}
                       aria-label={`${code}${annotation.text ? `: ${annotation.text}` : ''}`}
                       onMouseEnter={() => onHoverAnnotation(id)}
@@ -1265,6 +1291,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
             const isFocused = covering.some((c) => c.id === focusedAnnotationId)
             const isSelected = covering.some((c) => selectedIds.has(c.id))
             const isLineage = lineageActiveIds !== null && covering.some((c) => lineageActiveIds.has(c.id))
+            const isPulsed = pulsedAnnotationId !== null && covering.some((c) => c.id === pulsedAnnotationId)
             const pendingDel = covering.some((c) => c.pendingDeletion)
             const inPlace = isStart && isInPlaceAnchorAnnotation(primary)
             return (
@@ -1274,6 +1301,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
                 data-focused={isFocused || undefined}
                 data-selected={isSelected || undefined}
                 data-lineage={isLineage || undefined}
+                data-pulse={isPulsed || undefined}
                 data-pending-deletion={pendingDel || undefined}
                 ref={(el) => {
                   if (el && isStart) markRefs.current.set(primary.id, el)
@@ -1410,7 +1438,7 @@ function findTextLayerMatchRects(
 
 const PdfViewer = memo(function PdfViewer({
   material, bytes, readerX, readerY, readerWidth, headerHeight, camera, viewportSize,
-  annotations, focusedAnnotationId, selectedIds, lineageActiveIds, focusRequest,
+  annotations, focusedAnnotationId, selectedIds, lineageActiveIds, pulsedAnnotationId, focusRequest,
   selecting, busy, running, readPdfAsset,
   onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
   onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation,
@@ -1428,6 +1456,7 @@ const PdfViewer = memo(function PdfViewer({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
+  pulsedAnnotationId: string | null
   focusRequest: ReaderFocusRequest | null
   selecting: boolean
   busy: boolean
@@ -1958,6 +1987,7 @@ const PdfViewer = memo(function PdfViewer({
           : null
         const pageHasSelected = pageAnnotations.length > 0 && selectedIds.size > 0 && pageAnnotations.some((a) => selectedIds.has(a.id))
         const pageHasLineage = pageAnnotations.length > 0 && lineageActiveIds !== null && pageAnnotations.some((a) => lineageActiveIds.has(a.id))
+        const pageHasPulse = pageAnnotations.length > 0 && pulsedAnnotationId !== null && pageAnnotations.some((a) => a.id === pulsedAnnotationId)
         const activeOccOnPage = activeMatch?.page === pageNumber
           ? searchMatches.filter((m) => m.page === pageNumber).indexOf(activeMatch)
           : -1
@@ -1977,6 +2007,7 @@ const PdfViewer = memo(function PdfViewer({
             focusedAnnotationId={pageFocusedId}
             selectedIds={pageHasSelected ? selectedIds : EMPTY_STRING_SET}
             lineageActiveIds={pageHasLineage ? lineageActiveIds : null}
+            pulsedAnnotationId={pageHasPulse ? pulsedAnnotationId : null}
             selecting={selecting}
             busy={busy}
             running={running}
@@ -2006,7 +2037,7 @@ const PdfViewer = memo(function PdfViewer({
 
 const PdfPageItem = memo(function PdfPageItem({
   pdf, renderQueue, pageNumber, slot, inViewport, renderBitmap, renderZoom, enableTextLayer, totalPages, annotations,
-  focusedAnnotationId, selectedIds, lineageActiveIds, selecting, busy, running,
+  focusedAnnotationId, selectedIds, lineageActiveIds, pulsedAnnotationId, selecting, busy, running,
   searchQuery, activeMatchOccurrence, regionMode,
   onPageSize, registerLayer, onPagePointerEnter, onAddRegion, onCancelRegion,
   onFocusAnnotation, onSelectToggle, onHoverAnnotation,
@@ -2025,6 +2056,7 @@ const PdfPageItem = memo(function PdfPageItem({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
+  pulsedAnnotationId: string | null
   selecting: boolean
   busy: boolean
   running: boolean
@@ -2277,6 +2309,7 @@ const PdfPageItem = memo(function PdfPageItem({
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
+            pulsedAnnotationId={pulsedAnnotationId}
             selecting={selecting}
             busy={busy}
             running={running}
@@ -2321,7 +2354,7 @@ const PdfPageItem = memo(function PdfPageItem({
 
 const ImageViewer = memo(function ImageViewer({
   material, url, readerX, readerY, headerHeight, bodyRef, annotations,
-  focusedAnnotationId, selectedIds, lineageActiveIds, focusRequest,
+  focusedAnnotationId, selectedIds, lineageActiveIds, pulsedAnnotationId, focusRequest,
   selecting, busy, running,
   onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
   onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation,
@@ -2337,6 +2370,7 @@ const ImageViewer = memo(function ImageViewer({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
+  pulsedAnnotationId: string | null
   focusRequest: ReaderFocusRequest | null
   selecting: boolean
   busy: boolean
@@ -2476,6 +2510,7 @@ const ImageViewer = memo(function ImageViewer({
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
+            pulsedAnnotationId={pulsedAnnotationId}
             selecting={selecting}
             busy={busy}
             running={running}
@@ -2550,7 +2585,7 @@ function pdfSelection(layer: HTMLElement, selection: Range, bounds: DOMRectReadO
 }
 
 function PageHighlights({
-  annotations, focusedAnnotationId, selectedIds, lineageActiveIds,
+  annotations, focusedAnnotationId, selectedIds, lineageActiveIds, pulsedAnnotationId,
   selecting, busy, running,
   onFocusAnnotation, onSelectToggle, onHoverAnnotation,
   onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation, t,
@@ -2559,6 +2594,7 @@ function PageHighlights({
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
   lineageActiveIds: ReadonlySet<string> | null
+  pulsedAnnotationId: string | null
   selecting: boolean
   busy: boolean
   running: boolean
@@ -2581,6 +2617,7 @@ function PageHighlights({
         const isFocused = id === focusedAnnotationId
         const isSelected = selectedIds.has(id)
         const isLineage = lineageActiveIds !== null && lineageActiveIds.has(id)
+        const isPulsed = id === pulsedAnnotationId
         const inPlace = isInPlaceAnchorAnnotation(annotation)
         return (
           <div key={id} className="rc-highlight-group">
@@ -2594,6 +2631,7 @@ function PageHighlights({
                 data-focused={isFocused || undefined}
                 data-selected={isSelected || undefined}
                 data-lineage={isLineage || undefined}
+                data-pulse={isPulsed || undefined}
                 data-pending-deletion={pendingDeletion || undefined}
                 title={`${code}${text ? `: ${text}` : ''}`}
                 aria-label={`${code}${text ? `: ${text}` : ''}`}

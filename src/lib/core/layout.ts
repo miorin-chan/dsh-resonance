@@ -15,13 +15,16 @@ export interface Box {
 
 const DEFAULT_GAP = 28
 
-export function estimateAnnotationHeight(input: {
-  readonly text: string
-  readonly anchor: Anchor | null
-  readonly replyTo: readonly string[]
-}): number {
+export function estimateAnnotationHeight(
+  input: {
+    readonly text: string
+    readonly anchor: Anchor | null
+    readonly replyTo: readonly string[]
+  },
+  options?: { readonly isMaterialProxy?: boolean },
+): number {
   let height = 74
-  if (input.anchor?.kind === 'article') height += 28
+  if (input.anchor?.kind === 'article' && (options?.isMaterialProxy ?? true)) height += 28
   if (input.anchor?.kind === 'text' || input.anchor?.kind === 'pdf-text') height += 54
   if (input.replyTo.length > 0) height += 24 + Math.min(input.replyTo.length, 3) * 18
 
@@ -51,6 +54,11 @@ export function occupiedBoxes(
   options?: { readonly materialHeights?: ReadonlyMap<string, number> },
 ): Box[] {
   const hiddenArticles = hiddenExpandedArticleAnnotationIds(record.materials)
+  const collapsedArticleIds = new Set(
+    record.materials
+      .filter((m) => m.presentation !== 'expanded' && m.articleAnnotationId !== null)
+      .map((m) => m.articleAnnotationId!),
+  )
   const boxes: Box[] = []
   for (const material of record.materials) {
     if (material.presentation !== 'expanded' || material.id === exclude?.materialId) continue
@@ -67,7 +75,7 @@ export function occupiedBoxes(
       x: annotation.layout.x,
       y: annotation.layout.y,
       width: ANNOTATION_CARD_WIDTH,
-      height: estimateAnnotationHeight(annotation),
+      height: estimateAnnotationHeight(annotation, { isMaterialProxy: collapsedArticleIds.has(annotation.id) }),
     })
   }
   return boxes
@@ -133,7 +141,7 @@ export function placeNewAnnotation(
   input: AnnotationInput,
   preferred?: { readonly x: number; readonly y: number },
 ): CanvasPoint {
-  const size = { width: ANNOTATION_CARD_WIDTH, height: estimateAnnotationHeight(input) }
+  const size = { width: ANNOTATION_CARD_WIDTH, height: estimateAnnotationHeight(input, { isMaterialProxy: false }) }
   const occupied = occupiedBoxes(record)
 
   let target: { x: number; y: number } | undefined = preferred ? { ...preferred } : undefined
@@ -162,20 +170,6 @@ export function placeNewAnnotation(
       const x = Math.max(...parentEdges.map((edge) => edge.rightX))
       const y = parentEdges.reduce((sum, edge) => sum + edge.y, 0) / parentEdges.length
       target = { x, y }
-    }
-  }
-
-  if (!target && input.anchor) {
-    const material = record.materials.find((item) => item.id === input.anchor?.materialId)
-    if (material?.presentation === 'expanded') {
-      const siblingCount = record.annotations.filter((item) => item.anchor?.materialId === material.id).length
-      target = {
-        x: material.layout.x + material.layout.width + 48,
-        y: material.layout.y + (siblingCount % 4) * 56,
-      }
-    } else if (material?.articleAnnotationId) {
-      const article = record.annotations.find((item) => item.id === material.articleAnnotationId)
-      if (article) target = { x: article.layout.x + ANNOTATION_CARD_WIDTH + 64, y: article.layout.y }
     }
   }
 
@@ -222,20 +216,8 @@ function clampCoord(value: number): number {
   return Math.max(-COORD_LIMIT, Math.min(COORD_LIMIT, Math.round(value)))
 }
 
-function anchorOrderKey(anchor: Anchor | null): number {
-  if (!anchor) return Number.MAX_SAFE_INTEGER
-  if (anchor.kind === 'text') return anchor.start
-  if (anchor.kind === 'pdf-text' || anchor.kind === 'region') {
-    return anchor.page * 1000 + Math.round(anchor.kind === 'region' ? anchor.rect.y * 100 : (anchor.rects[0]?.y ?? 0) * 100)
-  }
-  return 0
-}
-
 function compareAnnotations(a: Annotation | undefined, b: Annotation | undefined): number {
   if (!a || !b) return 0
-  const oa = anchorOrderKey(a.anchor)
-  const ob = anchorOrderKey(b.anchor)
-  if (oa !== ob) return oa - ob
   if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt
   return a.code.localeCompare(b.code)
 }
@@ -371,16 +353,6 @@ function resolveEffectiveGraph(
     const articleOwnerMatId = collapsedArticleMatById.get(ann.id)
     if (articleOwnerMatId) {
       collapsedSet.add(articleOwnerMatId)
-    } else if (ann.anchor) {
-      const mat = matById.get(ann.anchor.materialId)
-      if (mat?.presentation === 'expanded') {
-        addExpandedAnchor(mat.id, ann.anchor, ann.id)
-      } else if (mat?.presentation === 'collapsed') {
-        collapsedSet.add(mat.id)
-        if (mat.articleAnnotationId && visibleSet.has(mat.articleAnnotationId) && mat.articleAnnotationId !== ann.id) {
-          parentSet.add(mat.articleAnnotationId)
-        }
-      }
     }
 
     const queue = [...ann.replyTo]
@@ -938,13 +910,21 @@ export function computeTidyLayout(
 
   const expandedMaterials = record.materials.filter((m) => m.presentation === 'expanded')
   const collapsedMaterials = record.materials.filter((m) => m.presentation !== 'expanded')
+  const collapsedArticleIds = new Set(
+    collapsedMaterials
+      .map((m) => m.articleAnnotationId)
+      .filter((id): id is string => id !== null),
+  )
   const matById = new Map(record.materials.map((m) => [m.id, m]))
   const anchorStats = collectMaterialAnchorStats(record.annotations)
 
   const graph = resolveEffectiveGraph(record.materials, record.annotations)
   const heightsById = new Map<string, number>()
   for (const ann of graph.visibleAnns) {
-    heightsById.set(ann.id, measuredHeights?.get(ann.id) ?? estimateAnnotationHeight(ann))
+    heightsById.set(
+      ann.id,
+      measuredHeights?.get(ann.id) ?? estimateAnnotationHeight(ann, { isMaterialProxy: collapsedArticleIds.has(ann.id) }),
+    )
   }
 
   // Zone ranking: expanded materials -> collapsed materials -> synthesis

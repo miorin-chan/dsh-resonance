@@ -201,33 +201,218 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
       { id: 'a-m2', code: 'A4', author: 'user', text: 'Summary 2', anchor: { kind: 'article', materialId: 'm2' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 4, updatedAt: 4, layout: { x: 1200, y: 60, pinned: true } },
       { id: 'a-m2-note', code: 'A5', author: 'user', text: 'Collapsed note', anchor: { kind: 'text', materialId: 'm2', start: 0, end: 4, quote: 'word' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 5, updatedAt: 5, layout: { x: 1580, y: 60, pinned: true } },
     ],
-    materialsById: new Map([
-      ['m1', { id: 'm1', code: 'M1', name: 'expanded.md', format: 'markdown', mediaType: 'text/markdown', bytes: 10, presentation: 'expanded', articleAnnotationId: 'a-m1', layout: { ...m1Box, pinned: true } }],
-      ['m2', { id: 'm2', code: 'M2', name: 'collapsed.md', format: 'markdown', mediaType: 'text/markdown', bytes: 10, presentation: 'collapsed', articleAnnotationId: 'a-m2', layout: { x: 1200, y: 60, width: 680, height: 880, pinned: true } }],
-    ]),
-    materialBoxes: new Map([['m1', m1Box]]),
-    materialGeometries: new Map(),
-    annotationBoxes: new Map([['a-m1-note', aM1NoteBox], ['a-m1-reply', aM1ReplyBox], ['a-m2', aM2Box], ['a-m2-note', aM2NoteBox]]),
     annotationAnchorBoxes: new Map([['a-m1', m1Box], ['a-m1-note', aM1NoteBox], ['a-m1-reply', aM1ReplyBox], ['a-m2', aM2Box], ['a-m2-note', aM2NoteBox]]),
     lineageEdges: null,
   })
   const mixedPaths = mixedEdges.props.children[1] as any[]
   const edgeByKey = new Map(mixedPaths.map((p) => [p.key, p]))
-  assert.equal(edgeByKey.has('anchor:m1->a-m1'), false, 'Hidden expanded article card must not draw a self anchor edge')
-  assert.equal(edgeByKey.has('anchor:m2->a-m2'), false, 'Collapsed article card must not draw a self anchor edge')
-  assert.equal(edgeByKey.get('anchor:m1->a-m1-note')?.props['data-kind'], 'anchor')
-  assert.equal(edgeByKey.get('anchor:m1->a-m1-note')?.props['data-source'], 'expanded')
-  assert.equal(edgeByKey.get('anchor:m2->a-m2-note')?.props['data-kind'], 'anchor')
-  assert.equal(edgeByKey.get('anchor:m2->a-m2-note')?.props['data-source'], 'collapsed')
+  assert.equal(mixedPaths.some((p) => String(p.key).startsWith('anchor:')), false, 'Canvas must not emit dashed anchor edges')
+  assert.equal(edgeByKey.size, 1)
   assert.equal(edgeByKey.get('reply:a-m1->a-m1-reply')?.props['data-kind'], 'reply')
   assert.equal(edgeByKey.get('reply:a-m1->a-m1-reply')?.props['data-source'], undefined)
 
-  assert.match(
-    ruleBlock(".dsh-resonance-canvas .rc-edge-path[data-kind='anchor'][data-source='expanded']:not([data-state='active'])"),
-    /\bopacity:\s*0\s*;/,
-  )
+  assert.equal(canvasStyleSrc.includes("data-kind='anchor'"), false, 'Dashed anchor edge CSS must be removed')
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-source-jump-btn'), /\bcursor:\s*pointer\s*;/)
   assert.ok(canvasSrc.includes('hiddenExpandedArticleAnnotationIds'))
   assert.ok(canvasSrc.includes('hiddenArticleAnnotationIdsRef.current.has(ann.id)'))
+
+  // AnnotationNode separates material proxy cards from ordinary anchored cards and renders compact jump trigger
+  const nodeBundle = await build({
+    entryPoints: [resolve(import.meta.dirname, '../src/client/canvas/AnnotationNode.tsx')],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+    plugins: [
+      {
+        name: 'stub-ui',
+        setup(b) {
+          b.onResolve({ filter: /^(react(\/jsx-runtime)?|@deepseek-ai\/dsh-client-ui-primitives)$/ }, (args) => ({
+            path: args.path,
+            namespace: 'stub-ui',
+          }))
+          b.onLoad({ filter: /.*/, namespace: 'stub-ui' }, (args) => {
+            if (args.path === 'react') {
+              return {
+                contents: [
+                  'export const memo = (fn) => fn;',
+                  'export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];',
+                  'export const useRef = (init) => ({ current: init });',
+                  'export const useMemo = (fn) => fn();',
+                  'export const useEffect = () => {};',
+                  'export const useLayoutEffect = () => {};',
+                ].join('\n'),
+                loader: 'js',
+              }
+            }
+            if (args.path === 'react/jsx-runtime') {
+              return {
+                contents: 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
+                loader: 'js',
+              }
+            }
+            return {
+              contents: [
+                'const Comp = (name) => (props) => ({ type: name, props });',
+                'export const Button = Comp("Button");',
+                'export const FileTypeIcon = Comp("FileTypeIcon");',
+                'export const IconBranchOutlineRegular = Comp("IconBranchOutlineRegular");',
+                'export const IconCheckOutlineRegular = Comp("IconCheckOutlineRegular");',
+                'export const IconChevronDownOutlineRegular = Comp("IconChevronDownOutlineRegular");',
+                'export const IconCloseOutlineRegular = Comp("IconCloseOutlineRegular");',
+                'export const IconEditOutlineRegular = Comp("IconEditOutlineRegular");',
+                'export const IconThinkOutlineRegular = Comp("IconThinkOutlineRegular");',
+                'export const IconTrashOutlineRegular = Comp("IconTrashOutlineRegular");',
+                'export const MarkdownText = Comp("MarkdownText");',
+              ].join('\n'),
+              loader: 'js',
+            }
+          })
+        },
+      },
+    ],
+  })
+  const { AnnotationNode } = await import(`data:text/javascript;base64,${Buffer.from(nodeBundle.outputFiles[0].text).toString('base64')}`)
+  const findElements = (root: any, pred: (el: any) => boolean, out: any[] = []): any[] => {
+    if (!root || typeof root !== 'object') return out
+    if (Array.isArray(root)) {
+      for (const item of root) findElements(item, pred, out)
+      return out
+    }
+    if (pred(root)) out.push(root)
+    if (root.props?.children !== undefined) findElements(root.props.children, pred, out)
+    return out
+  }
+  const hasClass = (cls: string) => (el: any) =>
+    typeof el?.props?.className === 'string' && el.props.className.split(/\s+/).includes(cls)
+
+  const expandedMat = {
+    id: 'm1', code: 'M1', name: 'paper.pdf', format: 'pdf', mediaType: 'application/pdf',
+    bytes: 1024, presentation: 'expanded', articleAnnotationId: 'a-proxy',
+    layout: { x: 0, y: 0, width: 680, height: 880, pinned: true },
+  }
+  const collapsedMat = { ...expandedMat, presentation: 'collapsed' }
+  const nodeT = makeTranslator({
+    you: 'You',
+    model: 'Model',
+    showInReader: 'Jump to source',
+    expandAndJumpToSource: 'Open reader and jump to source',
+    pageShort: 'p.{page}',
+    inReplyTo: 'Replying to',
+    expandReader: 'Open reader',
+    inPlaceMarksCount: '{count} marks',
+    summon: 'Summon model',
+    reply: 'Reply',
+    edit: 'Edit',
+    delete: 'Delete',
+    copy: 'Copy',
+    copied: 'Copied',
+    footnotes: 'Footnotes',
+    insight: 'Insight',
+    articleAnnotation: 'Article',
+    textHighlight: 'Text highlight',
+    regionHighlight: 'Region',
+  })
+  const baseNodeProps = {
+    x: 0,
+    y: 0,
+    selected: false,
+    focused: false,
+    selecting: false,
+    lineageState: 'normal',
+    turnBadge: null,
+    busy: false,
+    getReplyOptions: () => [],
+    onSelectToggle: () => {},
+    onFocus: () => {},
+    onJumpToAnnotation: () => {},
+    onHover: () => {},
+    onStartMove: () => {},
+    onStartReply: () => {},
+    onJumpToAnchor: () => {},
+    onExpandMaterial: async () => {},
+    onEdit: async () => {},
+    onKeep: async () => {},
+    onDelete: async () => {},
+    onMeasureHeight: () => {},
+    t: nodeT,
+  }
+
+  // 1. Non-proxy card with article anchor: pure icon when single material, no .rc-article-head / .rc-kind-label / .rc-node-links
+  const articleNote = {
+    id: 'a2', code: 'A2', author: 'model', revision: 1, pendingDeletion: false,
+    text: 'Overall argument note', replyTo: [],
+    anchor: { kind: 'article', materialId: 'm1' },
+    createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true },
+  }
+  const singleMatTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: articleNote,
+    material: expandedMat,
+    replyTargets: [],
+    showMaterialCode: false,
+  })
+  assert.equal(findElements(singleMatTree, hasClass('rc-article-head')).length, 0)
+  assert.equal(findElements(singleMatTree, hasClass('rc-kind-label')).length, 0)
+  assert.equal(findElements(singleMatTree, hasClass('rc-node-links')).length, 0)
+  const singleJumpBtns = findElements(singleMatTree, hasClass('rc-source-jump-btn'))
+  assert.equal(singleJumpBtns.length, 1)
+  assert.equal(singleJumpBtns[0].props['data-with-code'], undefined)
+  assert.equal(findElements(singleJumpBtns[0], hasClass('rc-source-jump-code')).length, 0)
+  assert.match(singleJumpBtns[0].props.title, /Jump to source · M1 paper\.pdf/)
+
+  // 2. Multi-material mode shows progressive M1 code prefix inside the compact jump button
+  const multiMatTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: articleNote,
+    material: expandedMat,
+    replyTargets: [],
+    showMaterialCode: true,
+  })
+  const multiJumpBtn = findElements(multiMatTree, hasClass('rc-source-jump-btn'))[0]
+  assert.equal(multiJumpBtn.props['data-with-code'], true)
+  const jumpCodes = findElements(multiJumpBtn, hasClass('rc-source-jump-code'))
+  assert.equal(jumpCodes.length, 1)
+  assert.equal(jumpCodes[0].props.children, 'M1')
+
+  // 3. Anchored card with replyTo keeps reply chips in footer while omitting source chip, and reflects collapsed tooltip + page
+  const pageNoteTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: {
+      id: 'a3', code: 'A3', author: 'user', revision: 1, pendingDeletion: false,
+      text: 'Check Lemma 2', replyTo: ['a1'],
+      anchor: { kind: 'pdf-text', materialId: 'm1', page: 3, quote: 'Lemma 2', rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }] },
+      createdAt: 2, updatedAt: 2, layout: { x: 0, y: 0, pinned: true },
+    },
+    material: collapsedMat,
+    replyTargets: [{ id: 'a1', code: 'A1' }],
+    showMaterialCode: true,
+  })
+  const pageJumpBtn = findElements(pageNoteTree, hasClass('rc-source-jump-btn'))[0]
+  assert.match(pageJumpBtn.props.title, /Open reader and jump to source · M1 paper\.pdf · p\.3/)
+  const footerChips = findElements(pageNoteTree, hasClass('rc-link-chip'))
+  assert.equal(footerChips.length, 1)
+  assert.deepEqual(footerChips[0].props.children.props.children, ['↩ ', 'A1'])
+
+  // 4. Collapsed material proxy card keeps .rc-article-head + expand button, omits jump arrow, and shows hover highlight
+  const proxyTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: {
+      id: 'a-proxy', code: 'A1', author: 'user', revision: 1, pendingDeletion: false,
+      text: 'Paper summary', replyTo: [],
+      anchor: { kind: 'article', materialId: 'm1' },
+      createdAt: 0, updatedAt: 0, layout: { x: 0, y: 0, pinned: true },
+    },
+    material: collapsedMat,
+    replyTargets: [],
+    inPlaceCount: 2,
+    sourceTargetActive: true,
+  })
+  assert.equal(proxyTree.props['data-article'], true)
+  assert.equal(proxyTree.props['data-source-highlight'], true)
+  assert.equal(findElements(proxyTree, hasClass('rc-article-head')).length, 1)
+  assert.equal(findElements(proxyTree, hasClass('rc-article-jump-btn')).length, 1)
+  assert.equal(findElements(proxyTree, hasClass('rc-source-jump-btn')).length, 0)
 
   const nodeBodyRule = ruleBlock('.dsh-resonance-canvas .rc-node-body')
   assert.match(nodeBodyRule, /\buser-select:\s*none\s*;/)

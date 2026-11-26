@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { PointerEvent } from 'react'
 import {
   Button, FileTypeIcon, IconBranchOutlineRegular, IconCheckOutlineRegular,
-  IconChevronDownOutlineRegular, IconCloseOutlineRegular, IconEditOutlineRegular, IconLinkOutlineRegular,
+  IconChevronDownOutlineRegular, IconCloseOutlineRegular, IconEditOutlineRegular,
   IconThinkOutlineRegular, IconTrashOutlineRegular, MarkdownText,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Anchor, Annotation, AnnotationCode, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
@@ -38,6 +38,8 @@ export interface AnnotationNodeProps {
   readonly lineageState: 'active' | 'dimmed' | 'normal'
   readonly turnBadge: 'new' | 'updated' | null
   readonly inPlaceCount?: number
+  readonly showMaterialCode?: boolean
+  readonly sourceTargetActive?: boolean
   readonly busy: boolean
   readonly running?: boolean
   getReplyOptions(id: string): readonly ReplyOptionSummary[]
@@ -45,6 +47,7 @@ export interface AnnotationNodeProps {
   onFocus(id: string): void
   onJumpToAnnotation(id: string): void
   onHover(id: string | null): void
+  onHoverSource?(target: { readonly materialId: string; readonly annotationId: string } | null): void
   onStartMove(id: string, event: PointerEvent<HTMLElement>): void
   onStartReply(annotation: Annotation): void
   onSummonOne?(id: string): void
@@ -58,6 +61,20 @@ export interface AnnotationNodeProps {
 }
 
 const EMPTY_REPLY_OPTIONS: readonly ReplyOptionSummary[] = []
+
+function SourceJumpIcon() {
+  return (
+    <svg className="rc-source-jump-icon" width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path
+        d="M3.5 8.5L8.5 3.5M4.5 3.5H8.5V7.5"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
 
 function annotationKind(anchor: Anchor | null, t: Translate): string {
   switch (anchor?.kind) {
@@ -104,14 +121,23 @@ const AnnotationMarkdownBody = memo(function AnnotationMarkdownBody({
 export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNodeProps) {
   const {
     annotation, x, y, material, replyTargets,
-    selected, focused, front, selecting, lineageState, turnBadge, inPlaceCount = 0, busy, running = false,
-    getReplyOptions, onSelectToggle, onFocus, onJumpToAnnotation, onHover, onStartMove, onStartReply, onSummonOne,
+    selected, focused, front, selecting, lineageState, turnBadge, inPlaceCount = 0,
+    showMaterialCode = false, sourceTargetActive = false, busy, running = false,
+    getReplyOptions, onSelectToggle, onFocus, onJumpToAnnotation, onHover, onHoverSource, onStartMove, onStartReply, onSummonOne,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
   } = props
 
   const { id, code, author, anchor, text, replyTo, revision, pendingDeletion } = annotation
-  const isArticle = anchor?.kind === 'article'
+  const isMaterialProxy = anchor?.kind === 'article' && material?.articleAnnotationId === id
+  const hasSourceAnchor = anchor !== null && !isMaterialProxy && material !== undefined
   const quote = annotationQuote(anchor)
+  const sourceTooltip = hasSourceAnchor
+    ? [
+        material.presentation === 'collapsed' ? t('expandAndJumpToSource') : t('showInReader'),
+        `${material.code} ${material.name}`,
+        'page' in anchor ? t('pageShort', { page: anchor.page }) : null,
+      ].filter(Boolean).join(' · ')
+    : undefined
 
   const [editing, setEditing] = useState(false)
   const [draftText, setDraftText] = useState(text)
@@ -235,7 +261,8 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       data-lineage={lineageState}
       data-turn-badge={turnBadge ?? undefined}
       data-pending-deletion={pendingDeletion || undefined}
-      data-article={isArticle || undefined}
+      data-article={isMaterialProxy || undefined}
+      data-source-highlight={sourceTargetActive || undefined}
       onMouseEnter={() => onHover(id)}
       onMouseLeave={() => onHover(null)}
       onPointerDown={(event) => {
@@ -258,10 +285,35 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       <header className="rc-node-header">
         <div className="rc-node-badges">
           <span className="rc-code-pill">{code}</span>
-          {isArticle && material && <span className="rc-code-pill rc-code-pill-material">{material.code}</span>}
-          <span className="rc-author-badge" data-author={author}>{t(author === 'user' ? 'you' : 'model')}</span>
-          <span className="rc-kind-label">{annotationKind(anchor, t)}</span>
-          {anchor && 'page' in anchor && <span className="rc-kind-label">{t('pageShort', { page: anchor.page })}</span>}
+          {isMaterialProxy ? (
+            material && <span className="rc-code-pill rc-code-pill-material">{material.code}</span>
+          ) : (
+            <>
+              <span className="rc-author-badge" data-author={author}>{t(author === 'user' ? 'you' : 'model')}</span>
+              {hasSourceAnchor && sourceTooltip && (
+                <button
+                  type="button"
+                  className="rc-source-jump-btn"
+                  data-with-code={showMaterialCode || undefined}
+                  title={sourceTooltip}
+                  aria-label={sourceTooltip}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onMouseEnter={() => onHoverSource?.({ materialId: material.id, annotationId: id })}
+                  onMouseLeave={() => onHoverSource?.(null)}
+                  onFocus={() => onHoverSource?.({ materialId: material.id, annotationId: id })}
+                  onBlur={() => onHoverSource?.(null)}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onHoverSource?.(null)
+                    onJumpToAnchor(annotation)
+                  }}
+                >
+                  {showMaterialCode && <span className="rc-source-jump-code">{material.code}</span>}
+                  <SourceJumpIcon />
+                </button>
+              )}
+            </>
+          )}
           {turnBadge && (
             <span className="rc-turn-badge" data-kind={turnBadge}>
               {t(turnBadge === 'new' ? 'newInTurn' : 'updatedInTurn')}
@@ -313,43 +365,27 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
         )}
       </header>
 
-      {isArticle && material && (
+      {isMaterialProxy && material && (
         <div className="rc-article-head">
           <FileTypeIcon path={material.name} size={15} />
           <span className="rc-article-name" title={material.name}>{material.name}</span>
           {material.presentation === 'collapsed' && inPlaceCount > 0 && (
             <span className="rc-kind-label">{t('inPlaceMarksCount', { count: inPlaceCount })}</span>
           )}
-          {material.presentation === 'collapsed' ? (
-            <button
-              type="button"
-              className="rc-icon-btn rc-article-jump-btn"
-              title={t('expandReader')}
-              aria-label={t('expandReader')}
-              disabled={busy}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                void onExpandMaterial(material.id)
-              }}
-            >
-              <IconChevronDownOutlineRegular size={14} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="rc-icon-btn rc-article-jump-btn"
-              title={t('showInReader')}
-              aria-label={t('showInReader')}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onJumpToAnchor(annotation)
-              }}
-            >
-              <IconLinkOutlineRegular size={13} />
-            </button>
-          )}
+          <button
+            type="button"
+            className="rc-icon-btn rc-article-jump-btn"
+            title={t('expandReader')}
+            aria-label={t('expandReader')}
+            disabled={busy}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              void onExpandMaterial(material.id)
+            }}
+          >
+            <IconChevronDownOutlineRegular size={14} />
+          </button>
         </div>
       )}
 
@@ -429,25 +465,13 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
           </div>
         </div>
       ) : (
-        text && (!isArticle || text !== material?.name) && (
+        text && (!isMaterialProxy || text !== material?.name) && (
           <AnnotationMarkdownBody text={text} labels={mdLabels} />
         )
       )}
 
-      {(anchor && !isArticle && material) || replyTargets.length > 0 ? (
+      {replyTargets.length > 0 && (
         <footer className="rc-node-links" onPointerDown={(e) => e.stopPropagation()}>
-          {anchor && !isArticle && material && (
-            <button
-              type="button"
-              className="rc-link-chip"
-              title={t('showInReader')}
-              aria-label={`${t('showInReader')} (${material.code}${'page' in anchor ? ` · ${t('pageShort', { page: anchor.page })}` : ''})`}
-              onClick={() => onJumpToAnchor(annotation)}
-            >
-              <IconLinkOutlineRegular size={13} />
-              <span>{material.code}{'page' in anchor ? ` · ${t('pageShort', { page: anchor.page })}` : ''}</span>
-            </button>
-          )}
           {replyTargets.map((target) => (
             target.code ? (
               <button
@@ -464,7 +488,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
             )
           ))}
         </footer>
-      ) : null}
+      )}
 
       {pendingDeletion && (
         <div className="rc-pending-deletion" onPointerDown={(e) => e.stopPropagation()}>
@@ -483,8 +507,8 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       )}
 
       {confirmDelete && !pendingDeletion && (
-        <div className="rc-delete-confirm" role="group" aria-label={t(isArticle ? 'confirmDeleteArticle' : 'confirmDelete')} onPointerDown={(e) => e.stopPropagation()}>
-          <span>{t(isArticle ? 'confirmDeleteArticle' : 'confirmDelete')}</span>
+        <div className="rc-delete-confirm" role="group" aria-label={t(isMaterialProxy ? 'confirmDeleteArticle' : 'confirmDelete')} onPointerDown={(e) => e.stopPropagation()}>
+          <span>{t(isMaterialProxy ? 'confirmDeleteArticle' : 'confirmDelete')}</span>
           <div className="rc-popover-actions">
             <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)} disabled={actionBusy}>
               {t('cancel')}
