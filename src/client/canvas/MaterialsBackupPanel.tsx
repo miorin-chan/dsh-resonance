@@ -1,7 +1,8 @@
 import {
-  Button, FileTypeIcon, fileSizeText, IconCloseOutlineRegular, StateDot,
+  Button, FileTypeIcon, fileSizeText, IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular, IconCloseOutlineRegular, StateDot, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MaterialBackupState, MaterialSummary } from '../../lib/core/contract.js'
+import type { MaterialBackupState, MaterialPresentation, MaterialSummary } from '../../lib/core/contract.js'
 import { formatWorkbenchError, type Translate } from '../format.js'
 
 export interface MaterialsBackupPanelProps {
@@ -10,6 +11,7 @@ export interface MaterialsBackupPanelProps {
   readonly error: unknown
   onBackup(materialId?: string): Promise<void>
   onRemoveBackup(materialId?: string): Promise<void>
+  onTogglePresent?(materialId: string, next: MaterialPresentation): void
   onJump(materialId: string): void
   onClose(): void
   t: Translate
@@ -20,7 +22,7 @@ function statusOf(material: MaterialSummary): MaterialBackupState {
 }
 
 export function MaterialsBackupPanel({
-  materials, busy, error, onBackup, onRemoveBackup, onJump, onClose, t,
+  materials, busy, error, onBackup, onRemoveBackup, onTogglePresent, onJump, onClose, t,
 }: MaterialsBackupPanelProps) {
   const backedCount = materials.filter((item) => statusOf(item) === 'workspace').length
   const globalCount = materials.filter((item) => statusOf(item) === 'global').length
@@ -38,38 +40,14 @@ export function MaterialsBackupPanel({
       }}
     >
       <header className="rc-index-head">
-        <strong>{t('workspaceBackupsTitle')}</strong>
+        <span className="rc-panel-title">
+          <strong>{t('materialsPanelTitle')}</strong>
+          <span className="rc-panel-count">{backedCount}/{materials.length}</span>
+        </span>
         <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={onClose}>
           <IconCloseOutlineRegular size={14} />
         </button>
       </header>
-
-      <p className="rc-backup-hint">{t('workspaceBackupsHint')}</p>
-
-      <div className="rc-backup-actions">
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy || globalCount === 0}
-          onClick={() => void onBackup()}
-        >
-          {t('backupAllToWorkspace')}
-        </Button>
-        {backedCount > 0 && (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={() => void onRemoveBackup()}
-          >
-            {t('removeAllBackups')}
-          </Button>
-        )}
-      </div>
-
-      {error !== null && (
-        <p className="rc-error-text" role="alert">{formatWorkbenchError(error, 'backupActionError', t)}</p>
-      )}
 
       <ul className="rc-index-list">
         {materials.map((material) => {
@@ -80,12 +58,14 @@ export function MaterialsBackupPanel({
             : status === 'missing'
               ? t('materialMissingBadge')
               : t('backupStatusGlobal')
+          const isExpanded = material.presentation === 'expanded'
+          const presentLabel = t(isExpanded ? 'collapseMaterial' : 'expandReader')
 
           return (
             <li key={material.id} className="rc-index-row rc-backup-row">
               <button type="button" className="rc-index-jump" onClick={() => onJump(material.id)}>
                 <span className="rc-index-meta">
-                  <span className="rc-code-pill">{material.code}</span>
+                  <span className="rc-code-pill rc-code-pill-material">{material.code}</span>
                   <FileTypeIcon path={material.name} size={14} />
                   <span className="rc-backup-name" title={material.name}>{material.name}</span>
                 </span>
@@ -97,6 +77,19 @@ export function MaterialsBackupPanel({
                 </span>
               </button>
               <div className="rc-backup-row-action">
+                {onTogglePresent && (
+                  <Tooltip label={presentLabel} portal>
+                    <button
+                      type="button"
+                      className="rc-icon-btn"
+                      aria-label={presentLabel}
+                      disabled={busy}
+                      onClick={() => onTogglePresent(material.id, isExpanded ? 'collapsed' : 'expanded')}
+                    >
+                      {isExpanded ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
+                    </button>
+                  </Tooltip>
+                )}
                 {status === 'global' && (
                   <Button
                     variant="outline"
@@ -122,6 +115,33 @@ export function MaterialsBackupPanel({
           )
         })}
       </ul>
+
+      <footer className="rc-backup-footer">
+        <p className="rc-backup-hint">{t('workspaceBackupsHint')}</p>
+        {error !== null && (
+          <p className="rc-error-text" role="alert">{formatWorkbenchError(error, 'backupActionError', t)}</p>
+        )}
+        <div className="rc-backup-actions">
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busy || globalCount === 0}
+            onClick={() => void onBackup()}
+          >
+            {t('backupAllToWorkspace')}
+          </Button>
+          {backedCount > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => void onRemoveBackup()}
+            >
+              {t('removeAllBackups')}
+            </Button>
+          )}
+        </div>
+      </footer>
     </section>
   )
 }

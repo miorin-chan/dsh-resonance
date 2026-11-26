@@ -186,6 +186,7 @@ export function ActivityDrawer({
     <section
       className="rc-activity-drawer"
       data-expanded={expanded && hasDetails ? 'true' : undefined}
+      data-compact={!expanded || !hasDetails ? 'true' : undefined}
       aria-label={t('activityDrawer')}
       onPointerDown={(e) => e.stopPropagation()}
     >

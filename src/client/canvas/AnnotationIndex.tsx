@@ -56,7 +56,10 @@ export function AnnotationIndex({
       onPointerDown={(e) => e.stopPropagation()}
     >
       <header className="rc-index-head">
-        <strong>{t('annotationsIndex', { count: annotations.length })}</strong>
+        <span className="rc-panel-title">
+          <strong>{t('annotationsNav')}</strong>
+          <span className="rc-panel-count">{annotations.length}</span>
+        </span>
         <button type="button" className="rc-icon-btn" aria-label={t('cancel')} onClick={onClose}>
           <IconCloseOutlineRegular size={14} />
         </button>

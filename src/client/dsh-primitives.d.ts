@@ -95,8 +95,11 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
   export const IconLinkOutlineRegular: (props: IconProps) => import('react').JSX.Element
   export const IconThinkOutlineRegular: (props: IconProps) => import('react').JSX.Element
   export const IconDatabaseOutlineRegular: (props: IconProps) => import('react').JSX.Element
+  export const IconDeliverDocRegular: (props: IconProps) => import('react').JSX.Element
+  export const IconDragHandleOutlineRegular: (props: IconProps) => import('react').JSX.Element
   export const IconFlatListOutlineRegular: (props: IconProps) => import('react').JSX.Element
   export const IconGoalOutlineRegular: (props: IconProps) => import('react').JSX.Element
   export const IconListPenOutlineRegular: (props: IconProps) => import('react').JSX.Element
   export const IconSearchOutlineRegular: (props: IconProps) => import('react').JSX.Element
+  export const IconSparkleRegular: (props: IconProps) => import('react').JSX.Element
 }

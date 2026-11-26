@@ -55,8 +55,8 @@ export const EdgesLayer = memo(function EdgesLayer({
       style={{ '--rc-edge-width': `${strokeWidth}px` } as CSSProperties}
     >
       <defs>
-        <marker id="rc-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 1 1.5 L 7 4 L 1 6.5 z" fill="currentColor" />
+        <marker id="rc-arrow" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 1.5 1.8 L 6.8 4 L 1.5 6.2 L 2.7 4 z" fill="currentColor" />
         </marker>
       </defs>
       {orderedPaths.map((edge) => (

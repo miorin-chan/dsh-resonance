@@ -15,7 +15,8 @@ import type { Box } from '../../lib/core/layout.js'
 import {
   Button, FileTypeIcon, fileSizeText, IconBranchOutlineRegular, IconCheckOutlineRegular,
   IconChevronUpOutlineRegular, IconCloseOutlineRegular, IconDownloadOutlineRegular,
-  IconThinkOutlineRegular, IconTrashOutlineRegular, ImageLightbox, MarkdownText, Tooltip,
+  IconDragHandleOutlineRegular, IconThinkOutlineRegular, IconTrashOutlineRegular,
+  ImageLightbox, MarkdownText, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
 import { createPdfDataFactory, loadPdfRuntime, type PdfJsModule } from './pdf-runtime.js'
@@ -223,6 +224,34 @@ function elementRelativeBox(el: HTMLElement, ancestor: HTMLElement): { readonly 
   }
 }
 
+function NarrowWidthIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.25 8H6M4.25 6L6.25 8L4.25 10M13.75 8H10M11.75 6L9.75 8L11.75 10M8 3V13"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function WiderWidthIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6.25 8H2.25M4.25 6L2.25 8L4.25 10M9.75 8H13.75M11.75 6L13.75 8L11.75 10M8 3V13"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
 function InPlaceMicroBar({
   annotation, style, busy, running, onSummonOne, onStartReply, onKeep, onDelete, t,
 }: {
@@ -248,6 +277,7 @@ function InPlaceMicroBar({
       onClick={(e) => e.stopPropagation()}
     >
       <span className="rc-code-pill">{code}</span>
+      <span className="rc-hud-sep" aria-hidden="true" />
       <Tooltip label={t('summon')} portal>
         <button
           type="button"
@@ -535,7 +565,8 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
         }}
       >
         <div className="rc-reader-identity">
-          <span className="rc-code-pill">{material.code}</span>
+          <IconDragHandleOutlineRegular size={13} className="rc-reader-grip" />
+          <span className="rc-code-pill rc-code-pill-material">{material.code}</span>
           <FileTypeIcon path={material.name} size={15} />
           <span className="rc-reader-title" title={material.name}>{material.name}</span>
           <span className="rc-muted rc-reader-size">{fileSizeText(material.bytes)}</span>
@@ -544,28 +575,28 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
           )}
         </div>
         <div className="rc-reader-actions" onPointerDown={(e) => e.stopPropagation()}>
-          <div className="rc-segmented rc-reader-width-step">
-            <Tooltip label={t('narrowerReader')} portal>
-              <button
-                type="button"
-                aria-label={t('narrowerReader')}
-                disabled={width <= READER_MIN_SIZE.width}
-                onClick={() => onStepWidth(material.id, -100)}
-              >
-                −
-              </button>
-            </Tooltip>
-            <Tooltip label={t('widerReader')} portal>
-              <button
-                type="button"
-                aria-label={t('widerReader')}
-                disabled={width >= READER_MAX_SIZE.width}
-                onClick={() => onStepWidth(material.id, 100)}
-              >
-                +
-              </button>
-            </Tooltip>
-          </div>
+          <Tooltip label={t('narrowerReader')} portal>
+            <button
+              type="button"
+              className="rc-icon-btn"
+              aria-label={t('narrowerReader')}
+              disabled={width <= READER_MIN_SIZE.width}
+              onClick={() => onStepWidth(material.id, -100)}
+            >
+              <NarrowWidthIcon />
+            </button>
+          </Tooltip>
+          <Tooltip label={t('widerReader')} portal>
+            <button
+              type="button"
+              className="rc-icon-btn"
+              aria-label={t('widerReader')}
+              disabled={width >= READER_MAX_SIZE.width}
+              onClick={() => onStepWidth(material.id, 100)}
+            >
+              <WiderWidthIcon />
+            </button>
+          </Tooltip>
           {content?.url && (
             <Tooltip label={t('downloadOriginal')} portal>
               <a className="rc-icon-btn" href={content.url} download={material.name} aria-label={t('downloadOriginal')}>
@@ -1254,7 +1285,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
                   {inPlace && first && (
                     <span
                       className="rc-inplace-badge"
-                      style={{ left: first.x, top: Math.max(2, first.y - 14) }}
+                      style={{ left: first.x, top: first.y }}
                       data-focused={isFocused || undefined}
                       data-selected={isSelected || undefined}
                       data-pending-deletion={pendingDeletion || undefined}
@@ -2255,7 +2286,9 @@ const PdfPageItem = memo(function PdfPageItem({
       className="rc-pdf-page-wrap"
       style={{ top: slot.y, left: slot.x, width }}
     >
-      <div className="rc-pdf-page-label">{t('pageOf', { page: pageNumber, total: totalPages })}</div>
+      <div className="rc-pdf-page-label" aria-label={t('pageOf', { page: pageNumber, total: totalPages })}>
+        {pageNumber} / {totalPages}
+      </div>
       <div
         className="rc-pdf-surface"
         ref={surfaceRef}
@@ -2648,6 +2681,7 @@ function PageHighlights({
               <span
                 className="rc-inplace-badge"
                 style={{ left: `${first.x * 100}%`, top: `${first.y * 100}%` }}
+                data-region={anchor.kind === 'region' || undefined}
                 data-focused={isFocused || undefined}
                 data-selected={isSelected || undefined}
                 data-pending-deletion={pendingDeletion || undefined}

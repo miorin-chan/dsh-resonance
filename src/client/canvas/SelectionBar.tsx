@@ -1,5 +1,8 @@
 import { useState } from 'react'
-import { Button, IconCloseOutlineRegular, IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button, IconBranchOutlineRegular, IconCloseOutlineRegular,
+  IconLayersOutlineRegular, IconSparkleRegular, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Annotation } from '../../lib/core/contract.js'
 import { formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
@@ -120,16 +123,18 @@ export function SelectionBar({
             <strong>{t('selectedCount', { count: selected.length })}</strong>
             <span className="rc-muted">{codeSummary}</span>
           </div>
+          <span className="rc-hud-sep" aria-hidden="true" />
           <div className="rc-selection-actions">
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               onClick={() => {
                 setReplyError(null)
                 setReplyOpen((open) => !open)
               }}
             >
-              {t('replyToSelection')}
+              <IconBranchOutlineRegular size={13} />
+              <span>{t('replyToSelection')}</span>
             </Button>
             <Button
               variant="primary"
@@ -137,11 +142,19 @@ export function SelectionBar({
               disabled={running || summonBusy}
               onClick={() => void triggerSummon()}
             >
-              {t('summon')}
+              <IconSparkleRegular size={13} />
+              <span>{t('summon')}</span>
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => { setReplyOpen(false); onClear() }}>
-              {t('clearSelection')}
-            </Button>
+            <Tooltip label={t('clearSelection')} portal>
+              <button
+                type="button"
+                className="rc-icon-btn"
+                aria-label={t('clearSelection')}
+                onClick={() => { setReplyOpen(false); onClear() }}
+              >
+                <IconCloseOutlineRegular size={14} />
+              </button>
+            </Tooltip>
           </div>
           {summonError && <p className="rc-error-text" role="alert">{summonError}</p>}
         </div>

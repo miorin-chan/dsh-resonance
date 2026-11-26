@@ -15,8 +15,8 @@ import { computeTidyLayout, type Box, type TidyLayoutPlan } from '../../lib/core
 import { formatInputError, formatWorkbenchError, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
 import {
-  Button, IconCloseOutlineRegular, IconDatabaseOutlineRegular, IconFullscreenOutlineRegular,
-  IconGoalOutlineRegular, IconLayersOutlineRegular, IconListPenOutlineRegular, Tooltip,
+  Button, IconCloseOutlineRegular, IconDeliverDocRegular, IconFullscreenOutlineRegular,
+  IconGoalOutlineRegular, IconLayersOutlineRegular, IconListPenOutlineRegular, StateDot, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AnnotationIndex } from './AnnotationIndex.js'
 import { annotationPreview, AnnotationNode, type ReplyOptionSummary, type ReplyTargetSummary } from './AnnotationNode.js'
@@ -170,6 +170,17 @@ function RedoIcon() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </svg>
+  )
+}
+
+function TidyLayoutIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="9.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="2" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="9.5" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
     </svg>
   )
 }
@@ -389,8 +400,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     [annotations, selectedIds],
   )
   const activeSelectedSet = useMemo(() => new Set(activeSelected.map((a) => a.id)), [activeSelected])
-  const backedMaterialsCount = useMemo(
-    () => materials.filter((m) => m.backupState === 'workspace').length,
+  const hasMissingMaterial = useMemo(
+    () => materials.some((m) => m.backupState === 'missing'),
     [materials],
   )
 
@@ -877,7 +888,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const getViewportInsets = useCallback((): ViewportInsets => {
     const el = sectionRef.current
     const composerH = el ? parseFloat(getComputedStyle(el).getPropertyValue('--dsh-composer-height')) || 0 : 0
-    return { top: 108, right: 48, bottom: Math.round(composerH + 68), left: 48 }
+    return { top: 68, right: 40, bottom: Math.round(composerH + 64), left: 40 }
   }, [])
 
   const panToBox = useCallback((box: Box) => {
@@ -943,6 +954,17 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const boxes = [...materialBoxes.values(), ...annotationBoxes.values()]
     updateCamera(fitBoundsCamera(boxes, width, height, getViewportInsets()), 'immediate')
   }, [materialBoxes, annotationBoxes, getViewportInsets, updateCamera])
+
+  const zoomViewport = useCallback((factor: number | 'reset') => {
+    const rect = viewportRef.current?.getBoundingClientRect()
+    if (!rect) {
+      if (factor === 'reset') updateCamera((c) => ({ ...c, zoom: clampZoom(1) }), 'immediate')
+      return
+    }
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    updateCamera((c) => zoomAtPoint(c, factor === 'reset' ? 1 / c.zoom : factor, cx, cy, rect), 'immediate')
+  }, [updateCamera])
 
   useEffect(() => {
     const el = viewportRef.current
@@ -1056,6 +1078,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       } else if (event.key === 'Escape' && !isEditableTarget(event.target)) {
         setInlineComposer(null)
         setIndexOpen(false)
+        setBackupPanelOpen(false)
         setSelectMode(false)
         setSelectedIds(new Set())
         setFocusedId(null)
@@ -1398,7 +1421,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     if (event.button !== 0) return
     const target = event.target as HTMLElement
     if (selecting) {
-      if (target.closest('button, a, input, textarea, select, .rc-hud-cluster, .rc-reader-toolbar-dock, .rc-index-panel, .rc-selection-dock, .rc-activity-drawer, .rc-composer-hint, .rc-inline-composer, .rc-banner')) {
+      if (target.closest('button, a, input, textarea, select, .rc-hud-cluster, .rc-viewport-dock, .rc-reader-toolbar-dock, .rc-index-panel, .rc-selection-dock, .rc-activity-drawer, .rc-composer-hint, .rc-inline-composer, .rc-banner')) {
         return
       }
       const rect = viewportRef.current?.getBoundingClientRect()
@@ -1413,10 +1436,12 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       }
       return
     }
-    if (target.closest('.rc-reader-frame, .rc-annotation-node, .rc-hud-cluster, .rc-reader-toolbar-dock, .rc-index-panel, .rc-selection-dock, .rc-activity-drawer, .rc-composer-hint, .rc-inline-composer, .rc-banner')) {
+    if (target.closest('.rc-reader-frame, .rc-annotation-node, .rc-hud-cluster, .rc-viewport-dock, .rc-reader-toolbar-dock, .rc-index-panel, .rc-selection-dock, .rc-activity-drawer, .rc-composer-hint, .rc-inline-composer, .rc-banner')) {
       return
     }
     setFocusedId(null)
+    setIndexOpen(false)
+    setBackupPanelOpen(false)
     gestureRef.current = {
       kind: 'pan',
       startX: event.clientX,
@@ -1749,6 +1774,19 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     setFrontMaterialId(materialId)
     pushUndoRef.current({ kind: 'presentMaterial', materialId, before: 'collapsed', after: 'expanded', excerpt })
   }, [])
+
+  const handleToggleMaterialPresent = useCallback((materialId: string, next: MaterialPresentation) => {
+    if (next === 'collapsed') void handleCollapseMaterial(materialId)
+    else void handleExpandMaterial(materialId)
+  }, [handleCollapseMaterial, handleExpandMaterial])
+
+  const handleFocusPaper = useCallback((materialId: string) => {
+    const mBox = materialBoxesRef.current.get(materialId)
+    if (!mBox) return
+    setFrontMaterialId(materialId)
+    if (mBox.height > 1100) focusMaterialTop(mBox)
+    else panToBox(mBox)
+  }, [focusMaterialTop, panToBox])
 
   const handleEditAnnotation = useCallback(async (id: string, revision: number, input: AnnotationInput) => {
     const prevAnn = annotationsByIdRef.current.get(id)
@@ -2116,179 +2154,153 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
 
         <div className="rc-hud-bar">
           <div className="rc-hud-cluster rc-hud-left" onPointerDown={(e) => e.stopPropagation()}>
-            {annotations.length > 0 && (
-              <button
-                type="button"
-                className="rc-hud-btn"
-                data-active={indexOpen || undefined}
-                aria-expanded={indexOpen}
-                onClick={() => {
-                  setBackupPanelOpen(false)
-                  setIndexOpen((v) => !v)
-                }}
-              >
-                <IconListPenOutlineRegular size={14} />
-                <span>{t('annotationsIndex', { count: annotations.length })}</span>
-              </button>
-            )}
-            {materials.length > 0 && (
-              <button
-                type="button"
-                className="rc-hud-btn"
-                data-active={backupPanelOpen || undefined}
-                aria-expanded={backupPanelOpen}
-                onClick={() => {
-                  setIndexOpen(false)
-                  setBackupError(null)
-                  setBackupPanelOpen((v) => !v)
-                }}
-              >
-                <IconDatabaseOutlineRegular size={14} />
-                <span>{t('workspaceBackupsButton', { backed: backedMaterialsCount, total: materials.length })}</span>
-              </button>
-            )}
-            {materials.length > 0 && (
-              <div className="rc-material-pills">
-                {materials.map((m: MaterialSummary) => {
-                  const targetBox = m.presentation === 'expanded'
-                    ? materialBoxes.get(m.id)
-                    : m.articleAnnotationId ? annotationBoxes.get(m.articleAnnotationId) : undefined
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      className="rc-material-pill"
-                      data-collapsed={m.presentation === 'collapsed' || undefined}
-                      onClick={() => {
-                        if (!targetBox) return
-                        if (m.presentation === 'expanded') {
-                          setFrontMaterialId(m.id)
-                          if (targetBox.height > 1100) focusMaterialTop(targetBox)
-                          else panToBox(targetBox)
-                        } else {
-                          panToBox(targetBox)
-                        }
-                      }}
-                      title={m.name}
-                    >
-                      <span className="rc-code-pill">{m.code}</span>
-                      <span>{m.name}</span>
-                    </button>
-                  )
-                })}
+            {(annotations.length > 0 || materials.length > 0) && (
+              <div className="rc-hud-island">
+                {annotations.length > 0 && (
+                  <button
+                    type="button"
+                    className="rc-hud-btn"
+                    data-active={indexOpen || undefined}
+                    aria-expanded={indexOpen}
+                    aria-label={t('annotationsIndex', { count: annotations.length })}
+                    onClick={() => {
+                      setBackupPanelOpen(false)
+                      setIndexOpen((v) => !v)
+                    }}
+                  >
+                    <IconListPenOutlineRegular size={14} />
+                    <span>{t('annotationsNav')}</span>
+                    <span className="rc-hud-count">{annotations.length}</span>
+                  </button>
+                )}
+                {annotations.length > 0 && materials.length > 0 && (
+                  <span className="rc-hud-sep" aria-hidden="true" />
+                )}
+                {materials.length > 0 && (
+                  <button
+                    type="button"
+                    className="rc-hud-btn"
+                    data-active={backupPanelOpen || undefined}
+                    aria-expanded={backupPanelOpen}
+                    aria-label={t('materialsPanelTitle')}
+                    onClick={() => {
+                      setIndexOpen(false)
+                      setBackupError(null)
+                      setBackupPanelOpen((v) => !v)
+                    }}
+                  >
+                    <IconDeliverDocRegular size={14} />
+                    <span>{t('materialsNav')}</span>
+                    <span className="rc-hud-count">{materials.length}</span>
+                    {hasMissingMaterial && <StateDot state="error" size={6} />}
+                  </button>
+                )}
               </div>
             )}
           </div>
 
+          <div className="rc-hud-cluster rc-hud-center" onPointerDown={(e) => e.stopPropagation()}>
+            <ReaderToolbar
+              state={activeToolbar}
+              showMaterialName={showMaterialCode}
+              onFocusPaper={handleFocusPaper}
+              t={t}
+            />
+          </div>
+
           <div className="rc-hud-cluster rc-hud-right" onPointerDown={(e) => e.stopPropagation()}>
-            <div className="rc-hud-group">
-              <button
-                type="button"
-                className="rc-hud-btn rc-hud-icon-btn"
-                aria-label={t('undo')}
-                title={t('undo')}
-                disabled={!ready || undoBusy || undoStack.length === 0}
-                onClick={() => void handleUndo()}
-              >
-                <UndoIcon />
-              </button>
-              <button
-                type="button"
-                className="rc-hud-btn rc-hud-icon-btn"
-                aria-label={t('redo')}
-                title={t('redo')}
-                disabled={!ready || undoBusy || redoStack.length === 0}
-                onClick={() => void handleRedo()}
-              >
-                <RedoIcon />
-              </button>
-              <button
-                type="button"
-                className="rc-hud-btn"
-                disabled={!ready || (materials.length === 0 && annotations.length === 0)}
-                onClick={() => void handleTidyLayout()}
-              >
-                {t('tidyLayout')}
-              </button>
+            <div className="rc-hud-island">
+              <Tooltip label={t('selectModeHint')} shortcutKeys={['Shift']} portal>
+                <button
+                  type="button"
+                  className="rc-hud-btn"
+                  data-active={selecting || undefined}
+                  aria-pressed={selectMode}
+                  aria-label={t(selecting ? 'selectModeActive' : 'selectMode')}
+                  onClick={() => setSelectMode((v) => !v)}
+                >
+                  <IconLayersOutlineRegular size={14} />
+                  <span className="rc-hud-label">{t('selectMode')}</span>
+                </button>
+              </Tooltip>
+              <span className="rc-hud-sep" aria-hidden="true" />
+              <Tooltip label={t('tidyLayout')} portal>
+                <button
+                  type="button"
+                  className="rc-hud-btn"
+                  aria-label={t('tidyLayout')}
+                  disabled={!ready || (materials.length === 0 && annotations.length === 0)}
+                  onClick={() => void handleTidyLayout()}
+                >
+                  <TidyLayoutIcon />
+                  <span className="rc-hud-label">{t('tidyLayout')}</span>
+                </button>
+              </Tooltip>
+              <span className="rc-hud-sep" aria-hidden="true" />
+              <Tooltip label={t('undo')} portal>
+                <button
+                  type="button"
+                  className="rc-hud-btn rc-hud-icon-btn"
+                  aria-label={t('undo')}
+                  disabled={!ready || undoBusy || undoStack.length === 0}
+                  onClick={() => void handleUndo()}
+                >
+                  <UndoIcon />
+                </button>
+              </Tooltip>
+              <Tooltip label={t('redo')} portal>
+                <button
+                  type="button"
+                  className="rc-hud-btn rc-hud-icon-btn"
+                  aria-label={t('redo')}
+                  disabled={!ready || undoBusy || redoStack.length === 0}
+                  onClick={() => void handleRedo()}
+                >
+                  <RedoIcon />
+                </button>
+              </Tooltip>
             </div>
-            <Tooltip label={t('selectModeHint')} shortcutKeys={['Shift']} portal>
-              <button
-                type="button"
-                className="rc-hud-btn"
-                data-active={selecting || undefined}
-                aria-pressed={selectMode}
-                aria-label={t(selecting ? 'selectModeActive' : 'selectMode')}
-                onClick={() => setSelectMode((v) => !v)}
-              >
-                <IconLayersOutlineRegular size={14} />
-                <span>{t('selectMode')}</span>
-              </button>
-            </Tooltip>
-            <div className="rc-hud-group">
-              <button
-                type="button"
-                className="rc-hud-btn rc-hud-icon-btn"
-                aria-label={t('zoomOut')}
-                onClick={() => {
-                  const rect = viewportRef.current?.getBoundingClientRect()
-                  if (!rect) return
-                  updateCamera((c) => zoomAtPoint(c, 1 / 1.2, rect.left + rect.width / 2, rect.top + rect.height / 2, rect), 'immediate')
-                }}
-              >
+          </div>
+        </div>
+
+        <div className="rc-viewport-dock" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="rc-hud-island">
+            <Tooltip label={t('zoomOut')} portal>
+              <button type="button" className="rc-hud-btn rc-hud-icon-btn" aria-label={t('zoomOut')} onClick={() => zoomViewport(1 / 1.2)}>
                 −
               </button>
+            </Tooltip>
+            <Tooltip label={t('resetZoom')} portal>
               <button
                 ref={zoomReadoutRef}
                 type="button"
                 className="rc-hud-btn rc-zoom-btn"
                 aria-label={t('resetZoom')}
-                onClick={() => {
-                  const rect = viewportRef.current?.getBoundingClientRect()
-                  updateCamera((c) => (rect
-                    ? zoomAtPoint(c, 1 / c.zoom, rect.left + rect.width / 2, rect.top + rect.height / 2, rect)
-                    : { ...c, zoom: clampZoom(1) }), 'immediate')
-                }}
+                onClick={() => zoomViewport('reset')}
               >
                 {Math.round(liveCamera.zoom * 100)}%
               </button>
-              <button
-                type="button"
-                className="rc-hud-btn rc-hud-icon-btn"
-                aria-label={t('zoomIn')}
-                onClick={() => {
-                  const rect = viewportRef.current?.getBoundingClientRect()
-                  if (!rect) return
-                  updateCamera((c) => zoomAtPoint(c, 1.2, rect.left + rect.width / 2, rect.top + rect.height / 2, rect), 'immediate')
-                }}
-              >
+            </Tooltip>
+            <Tooltip label={t('zoomIn')} portal>
+              <button type="button" className="rc-hud-btn rc-hud-icon-btn" aria-label={t('zoomIn')} onClick={() => zoomViewport(1.2)}>
                 +
               </button>
-              <button type="button" className="rc-hud-btn" onClick={fitCanvas}>
-                <IconFullscreenOutlineRegular size={13} />
-                <span>{t('fitView')}</span>
+            </Tooltip>
+            <span className="rc-hud-sep" aria-hidden="true" />
+            <Tooltip label={t('fitView')} portal>
+              <button type="button" className="rc-hud-btn rc-hud-icon-btn" aria-label={t('fitView')} onClick={fitCanvas}>
+                <IconFullscreenOutlineRegular size={14} />
               </button>
-              {activeFocusBoxes.length > 0 && (
-                <button type="button" className="rc-hud-btn" onClick={focusActive}>
+            </Tooltip>
+            {activeFocusBoxes.length > 0 && (
+              <Tooltip label={t('focusActive')} portal>
+                <button type="button" className="rc-hud-btn rc-hud-icon-btn" aria-label={t('focusActive')} onClick={focusActive}>
                   <IconGoalOutlineRegular size={14} />
-                  <span>{t('focusActive')}</span>
                 </button>
-              )}
-            </div>
+              </Tooltip>
+            )}
           </div>
         </div>
-
-        <ReaderToolbar
-          state={activeToolbar}
-          onFocusPaper={(materialId) => {
-            const mBox = materialBoxes.get(materialId)
-            if (mBox) {
-              setFrontMaterialId(materialId)
-              if (mBox.height > 1100) focusMaterialTop(mBox)
-              else panToBox(mBox)
-            }
-          }}
-          t={t}
-        />
 
         {indexOpen && annotations.length > 0 && (
           <AnnotationIndex
@@ -2333,6 +2345,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             materials={materials}
             busy={backupBusy}
             error={backupError}
+            onTogglePresent={handleToggleMaterialPresent}
             onBackup={async (materialId) => {
               if (backupBusy) return
               setBackupBusy(true)
