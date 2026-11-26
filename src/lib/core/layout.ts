@@ -3,6 +3,7 @@ import {
   READER_DEFAULT_SIZE, type Anchor, type Annotation, type AnnotationInput, type CanvasPoint, type MaterialLayout,
   type MaterialSummary,
 } from './contract.js'
+import { anchorWorldRect, type MaterialAnchorGeometry } from './geometry.js'
 import type { SessionRecord } from './schema.js'
 
 export interface Box {
@@ -144,10 +145,16 @@ export function placeNewAnnotation(
       .filter((item): item is SessionRecord['annotations'][number] => item !== undefined)
     if (parents.length > 0) {
       const parentEdges = parents.map((parent) => {
-        if (hiddenArticles.has(parent.id) && parent.anchor) {
+        if ((hiddenArticles.has(parent.id) || isInPlaceAnchorAnnotation(parent)) && parent.anchor) {
           const material = record.materials.find((item) => item.id === parent.anchor?.materialId)
           if (material?.presentation === 'expanded') {
-            return { rightX: material.layout.x + material.layout.width + 48, y: material.layout.y }
+            return { rightX: material.layout.x + material.layout.width + 52, y: material.layout.y }
+          }
+          if (material?.articleAnnotationId) {
+            const article = record.annotations.find((item) => item.id === material.articleAnnotationId)
+            if (article) {
+              return { rightX: article.layout.x + ANNOTATION_CARD_WIDTH + 64, y: article.layout.y }
+            }
           }
         }
         return { rightX: parent.layout.x + ANNOTATION_CARD_WIDTH + 64, y: parent.layout.y }
@@ -199,139 +206,1096 @@ export interface TidyLayoutPlan {
   readonly annotations: readonly { readonly id: string; readonly x: number; readonly y: number; readonly pinned: boolean }[]
 }
 
+const ORIGIN_X = 60
+const ORIGIN_Y = 60
+const READER_MARGIN_X = 52
+const COL_GAP_X = 64
+const CARD_GAP_Y = 24
+const ZONE_GAP_X = 96
+const CLUSTER_GAP_Y = 48
+const SINGLETON_GAP_X = 28
+const SINGLETON_MAX_COLS = 3
+const SYNTHESIS_GAP_X = 84
+const COORD_LIMIT = 100_000
+
+function clampCoord(value: number): number {
+  return Math.max(-COORD_LIMIT, Math.min(COORD_LIMIT, Math.round(value)))
+}
+
 function anchorOrderKey(anchor: Anchor | null): number {
   if (!anchor) return Number.MAX_SAFE_INTEGER
   if (anchor.kind === 'text') return anchor.start
-  if (anchor.kind === 'pdf-text' || anchor.kind === 'region') return anchor.page * 1000 + Math.round(anchor.kind === 'region' ? anchor.rect.y * 100 : (anchor.rects[0]?.y ?? 0) * 100)
+  if (anchor.kind === 'pdf-text' || anchor.kind === 'region') {
+    return anchor.page * 1000 + Math.round(anchor.kind === 'region' ? anchor.rect.y * 100 : (anchor.rects[0]?.y ?? 0) * 100)
+  }
   return 0
+}
+
+function compareAnnotations(a: Annotation | undefined, b: Annotation | undefined): number {
+  if (!a || !b) return 0
+  const oa = anchorOrderKey(a.anchor)
+  const ob = anchorOrderKey(b.anchor)
+  if (oa !== ob) return oa - ob
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt
+  return a.code.localeCompare(b.code)
+}
+
+interface PavaItem {
+  readonly id: string
+  readonly height: number
+  readonly targetCenter: number
+  readonly weight: number
+}
+
+interface PavaBlock {
+  sumWeightedA: number
+  sumWeight: number
+  count: number
+  mean: number
+}
+
+/** Exact 1D weighted isotonic (PAVA) solver preserving item order and minimum gap. */
+function solveColumnPava(items: readonly PavaItem[], gap: number, minTop: number): Map<string, number> {
+  const result = new Map<string, number>()
+  if (items.length === 0) return result
+
+  const shifts: number[] = [0]
+  for (let i = 1; i < items.length; i++) {
+    shifts.push(shifts[i - 1]! + (items[i - 1]!.height + items[i]!.height) / 2 + gap)
+  }
+
+  const blocks: PavaBlock[] = []
+  for (let i = 0; i < items.length; i++) {
+    const w = Math.max(0.01, items[i]!.weight)
+    const a = items[i]!.targetCenter - shifts[i]!
+    blocks.push({ sumWeightedA: w * a, sumWeight: w, count: 1, mean: a })
+    while (blocks.length >= 2) {
+      const top = blocks[blocks.length - 1]!
+      const prev = blocks[blocks.length - 2]!
+      if (prev.mean <= top.mean) break
+      blocks.pop()
+      prev.sumWeightedA += top.sumWeightedA
+      prev.sumWeight += top.sumWeight
+      prev.count += top.count
+      prev.mean = prev.sumWeightedA / prev.sumWeight
+    }
+  }
+
+  const zMin = minTop + items[0]!.height / 2
+  const rawTops: number[] = []
+  let idx = 0
+  for (const block of blocks) {
+    const z = Math.max(zMin, block.mean)
+    for (let k = 0; k < block.count; k++) {
+      const item = items[idx]!
+      rawTops.push(Math.round(z + shifts[idx]! - item.height / 2))
+      idx++
+    }
+  }
+
+  let prevBottom = -Infinity
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    let top = rawTops[i]!
+    if (i === 0) top = Math.max(minTop, top)
+    else if (top < prevBottom + gap) top = prevBottom + gap
+    result.set(item.id, top)
+    prevBottom = top + item.height
+  }
+  return result
+}
+
+interface ExpandedAnchorRef {
+  readonly materialId: string
+  readonly anchor: Anchor
+  readonly annotationId: string
+}
+
+interface EffectiveGraph {
+  readonly visibleAnns: readonly Annotation[]
+  readonly annById: ReadonlyMap<string, Annotation>
+  readonly parentsById: ReadonlyMap<string, readonly string[]>
+  readonly childrenById: ReadonlyMap<string, readonly string[]>
+  readonly topoOrder: readonly string[]
+  readonly expandedAnchorsById: ReadonlyMap<string, readonly ExpandedAnchorRef[]>
+  readonly directCollapsedById: ReadonlyMap<string, ReadonlySet<string>>
+  readonly collapsedArticleAnnByMat: ReadonlyMap<string, string>
+}
+
+function resolveEffectiveGraph(
+  materials: readonly MaterialSummary[],
+  annotations: readonly Annotation[],
+): EffectiveGraph {
+  const matById = new Map(materials.map((m) => [m.id, m]))
+  const annById = new Map(annotations.map((a) => [a.id, a]))
+  const hiddenArticles = hiddenExpandedArticleAnnotationIds(materials)
+
+  const hiddenArticleMatById = new Map<string, string>()
+  const collapsedArticleMatById = new Map<string, string>()
+  const collapsedArticleAnnByMat = new Map<string, string>()
+  for (const mat of materials) {
+    if (!mat.articleAnnotationId) continue
+    if (mat.presentation === 'expanded') {
+      hiddenArticleMatById.set(mat.articleAnnotationId, mat.id)
+    } else {
+      collapsedArticleMatById.set(mat.articleAnnotationId, mat.id)
+      collapsedArticleAnnByMat.set(mat.id, mat.articleAnnotationId)
+    }
+  }
+
+  const inPlaceIds = new Set<string>()
+  for (const ann of annotations) {
+    if (isInPlaceAnchorAnnotation(ann)) inPlaceIds.add(ann.id)
+  }
+
+  const visibleAnns = annotations.filter((ann) => !hiddenArticles.has(ann.id) && !inPlaceIds.has(ann.id))
+  const visibleSet = new Set(visibleAnns.map((ann) => ann.id))
+
+  const rawParentsById = new Map<string, string[]>()
+  const expandedAnchorsById = new Map<string, ExpandedAnchorRef[]>()
+  const directCollapsedById = new Map<string, Set<string>>()
+
+  for (const ann of visibleAnns) {
+    const parentSet = new Set<string>()
+    const expAnchors: ExpandedAnchorRef[] = []
+    const expSeen = new Set<string>()
+    const collapsedSet = new Set<string>()
+
+    const addExpandedAnchor = (materialId: string, anchor: Anchor, annotationId: string) => {
+      const key = `${materialId}:${annotationId}:${anchor.kind}`
+      if (expSeen.has(key)) return
+      expSeen.add(key)
+      expAnchors.push({ materialId, anchor, annotationId })
+    }
+
+    const articleOwnerMatId = collapsedArticleMatById.get(ann.id)
+    if (articleOwnerMatId) {
+      collapsedSet.add(articleOwnerMatId)
+    } else if (ann.anchor) {
+      const mat = matById.get(ann.anchor.materialId)
+      if (mat?.presentation === 'expanded') {
+        addExpandedAnchor(mat.id, ann.anchor, ann.id)
+      } else if (mat?.presentation === 'collapsed') {
+        collapsedSet.add(mat.id)
+        if (mat.articleAnnotationId && visibleSet.has(mat.articleAnnotationId) && mat.articleAnnotationId !== ann.id) {
+          parentSet.add(mat.articleAnnotationId)
+        }
+      }
+    }
+
+    const queue = [...ann.replyTo]
+    const visited = new Set<string>([ann.id])
+    while (queue.length > 0) {
+      const pid = queue.shift()!
+      if (visited.has(pid)) continue
+      visited.add(pid)
+      const target = annById.get(pid)
+      if (!target) continue
+
+      if (visibleSet.has(pid)) {
+        parentSet.add(pid)
+        continue
+      }
+
+      const hiddenMatId = hiddenArticleMatById.get(pid)
+      if (hiddenMatId) {
+        addExpandedAnchor(hiddenMatId, { kind: 'article', materialId: hiddenMatId }, pid)
+        for (const gp of target.replyTo) {
+          if (!visited.has(gp)) queue.push(gp)
+        }
+        continue
+      }
+
+      if (inPlaceIds.has(pid)) {
+        if (target.anchor) {
+          const mat = matById.get(target.anchor.materialId)
+          if (mat?.presentation === 'expanded') {
+            addExpandedAnchor(mat.id, target.anchor, target.id)
+          } else if (mat?.presentation === 'collapsed') {
+            collapsedSet.add(mat.id)
+            if (mat.articleAnnotationId && visibleSet.has(mat.articleAnnotationId) && mat.articleAnnotationId !== ann.id) {
+              parentSet.add(mat.articleAnnotationId)
+            }
+          }
+        }
+        for (const gp of target.replyTo) {
+          if (!visited.has(gp)) queue.push(gp)
+        }
+      }
+    }
+
+    rawParentsById.set(ann.id, [...parentSet])
+    if (expAnchors.length > 0) expandedAnchorsById.set(ann.id, expAnchors)
+    if (collapsedSet.size > 0) directCollapsedById.set(ann.id, collapsedSet)
+  }
+
+  // Break any synthetic cycles via DFS 3-color traversal while building children and topological order.
+  const rawChildrenById = new Map<string, string[]>()
+  for (const ann of visibleAnns) rawChildrenById.set(ann.id, [])
+  for (const ann of visibleAnns) {
+    for (const pid of rawParentsById.get(ann.id) ?? []) {
+      rawChildrenById.get(pid)?.push(ann.id)
+    }
+  }
+
+  const color = new Map<string, 0 | 1 | 2>()
+  const parentsById = new Map<string, string[]>()
+  const childrenById = new Map<string, string[]>()
+  for (const ann of visibleAnns) {
+    color.set(ann.id, 0)
+    parentsById.set(ann.id, [])
+    childrenById.set(ann.id, [])
+  }
+
+  const reversePost: string[] = []
+  const dfs = (id: string) => {
+    color.set(id, 1)
+    for (const cid of rawChildrenById.get(id) ?? []) {
+      const cState = color.get(cid) ?? 0
+      if (cState === 1) continue
+      childrenById.get(id)!.push(cid)
+      parentsById.get(cid)!.push(id)
+      if (cState === 0) dfs(cid)
+    }
+    color.set(id, 2)
+    reversePost.push(id)
+  }
+  for (const ann of visibleAnns) {
+    if (color.get(ann.id) === 0) dfs(ann.id)
+  }
+
+  return {
+    visibleAnns,
+    annById,
+    parentsById,
+    childrenById,
+    topoOrder: reversePost.reverse(),
+    expandedAnchorsById,
+    directCollapsedById,
+    collapsedArticleAnnByMat,
+  }
+}
+
+interface MaterialAnchorStats {
+  maxPage: number
+  maxTextEnd: number
+}
+
+function collectMaterialAnchorStats(annotations: readonly Annotation[]): Map<string, MaterialAnchorStats> {
+  const stats = new Map<string, MaterialAnchorStats>()
+  for (const ann of annotations) {
+    const anchor = ann.anchor
+    if (!anchor) continue
+    let entry = stats.get(anchor.materialId)
+    if (!entry) {
+      entry = { maxPage: 1, maxTextEnd: 1 }
+      stats.set(anchor.materialId, entry)
+    }
+    if (anchor.kind === 'pdf-text' || anchor.kind === 'region') {
+      entry.maxPage = Math.max(entry.maxPage, anchor.page)
+    } else if (anchor.kind === 'text') {
+      entry.maxTextEnd = Math.max(entry.maxTextEnd, anchor.end)
+    }
+  }
+  return stats
+}
+
+function estimateAnchorLocalCenterY(
+  ref: ExpandedAnchorRef,
+  mat: MaterialSummary,
+  matHeight: number,
+  geometry: MaterialAnchorGeometry | undefined,
+  stats: MaterialAnchorStats | undefined,
+): number {
+  const { anchor } = ref
+  if (anchor.kind === 'article') {
+    return Math.min(matHeight / 2, 100)
+  }
+  if (geometry) {
+    const rect = anchorWorldRect(
+      anchor,
+      { x: 0, y: 0, width: mat.layout.width, height: matHeight },
+      geometry,
+      ref.annotationId,
+    )
+    const upper = Math.max(matHeight, rect.y + rect.height)
+    return Math.max(24, Math.min(upper, rect.y + rect.height / 2))
+  }
+  const usableMin = 44
+  const usableMax = Math.max(244, matHeight - 44)
+  if (anchor.kind === 'pdf-text') {
+    const maxPage = Math.max(1, stats?.maxPage ?? anchor.page)
+    const ratio = ((anchor.page - 1) + (anchor.rects[0]?.y ?? 0.5)) / maxPage
+    return usableMin + Math.max(0, Math.min(1, ratio)) * (usableMax - usableMin)
+  }
+  if (anchor.kind === 'region') {
+    const maxPage = Math.max(1, stats?.maxPage ?? anchor.page)
+    const ratio = ((anchor.page - 1) + (anchor.rect.y + anchor.rect.height / 2)) / maxPage
+    return usableMin + Math.max(0, Math.min(1, ratio)) * (usableMax - usableMin)
+  }
+  const maxTextEnd = Math.max(1, stats?.maxTextEnd ?? anchor.end)
+  const ratio = ((anchor.start + anchor.end) / 2) / maxTextEnd
+  return usableMin + Math.max(0, Math.min(1, ratio)) * (usableMax - usableMin)
+}
+
+interface DagLayoutResult {
+  readonly positions: ReadonlyMap<string, { readonly x: number; readonly y: number }>
+  readonly width: number
+  readonly height: number
+}
+
+function layoutLayeredDag(options: {
+  readonly nodeIds: readonly string[]
+  readonly parentsById: ReadonlyMap<string, readonly string[]>
+  readonly childrenById: ReadonlyMap<string, readonly string[]>
+  readonly heightsById: ReadonlyMap<string, number>
+  readonly annById: ReadonlyMap<string, Annotation>
+  readonly anchorCenterY: ReadonlyMap<string, number>
+  readonly pinnedL0Ids?: ReadonlySet<string>
+  readonly lockAnchoredL0Order: boolean
+  readonly anchorWeight: number
+  readonly minTop: number
+  readonly normalizeTopToZero: boolean
+}): DagLayoutResult {
+  const {
+    nodeIds, parentsById, childrenById, heightsById, annById,
+    anchorCenterY, pinnedL0Ids, lockAnchoredL0Order, anchorWeight, minTop, normalizeTopToZero,
+  } = options
+
+  const positions = new Map<string, { readonly x: number; readonly y: number }>()
+  if (nodeIds.length === 0) return { positions, width: 0, height: 0 }
+
+  const nodeSet = new Set(nodeIds)
+  const internalParents = new Map<string, string[]>()
+  const internalChildren = new Map<string, string[]>()
+  for (const id of nodeIds) {
+    internalParents.set(id, (parentsById.get(id) ?? []).filter((pid) => nodeSet.has(pid)))
+    internalChildren.set(id, (childrenById.get(id) ?? []).filter((cid) => nodeSet.has(cid)))
+  }
+
+  // Local topological order
+  const visited = new Set<string>()
+  const postOrder: string[] = []
+  const visit = (id: string) => {
+    if (visited.has(id)) return
+    visited.add(id)
+    for (const cid of internalChildren.get(id) ?? []) visit(cid)
+    postOrder.push(id)
+  }
+  const sortedSeeds = [...nodeIds].sort((a, b) => compareAnnotations(annById.get(a), annById.get(b)))
+  for (const id of sortedSeeds) visit(id)
+  const localTopo = postOrder.reverse()
+
+  // Longest-path layer assignment + right-shift for unanchored roots
+  const layerOf = new Map<string, number>()
+  for (const id of localTopo) {
+    const ps = internalParents.get(id) ?? []
+    let layer = 0
+    for (const p of ps) layer = Math.max(layer, (layerOf.get(p) ?? 0) + 1)
+    layerOf.set(id, layer)
+  }
+  for (let i = localTopo.length - 1; i >= 0; i--) {
+    const id = localTopo[i]!
+    const ps = internalParents.get(id) ?? []
+    const cs = internalChildren.get(id) ?? []
+    if (ps.length === 0 && cs.length > 0 && !anchorCenterY.has(id) && !pinnedL0Ids?.has(id)) {
+      const minChildLayer = Math.min(...cs.map((c) => layerOf.get(c) ?? 0))
+      if (minChildLayer > 1) layerOf.set(id, minChildLayer - 1)
+    }
+  }
+
+  const maxLayer = Math.max(0, ...layerOf.values())
+  const realLayers: string[][] = Array.from({ length: maxLayer + 1 }, () => [])
+  for (const id of localTopo) {
+    realLayers[layerOf.get(id) ?? 0]!.push(id)
+  }
+
+  // Compute reachable anchor key for L0 tie-breaking
+  const descendantMinAnchor = new Map<string, number>()
+  for (let i = localTopo.length - 1; i >= 0; i--) {
+    const id = localTopo[i]!
+    const direct = anchorCenterY.get(id)
+    if (direct !== undefined) {
+      descendantMinAnchor.set(id, direct)
+      continue
+    }
+    let best = Infinity
+    for (const cid of internalChildren.get(id) ?? []) {
+      const childVal = descendantMinAnchor.get(cid)
+      if (childVal !== undefined && childVal < best) best = childVal
+    }
+    if (best < Infinity) descendantMinAnchor.set(id, best)
+  }
+
+  realLayers[0]!.sort((a, b) => {
+    const pa = pinnedL0Ids?.has(a) ? 0 : 1
+    const pb = pinnedL0Ids?.has(b) ? 0 : 1
+    if (pa !== pb) return pa - pb
+    const ya = descendantMinAnchor.get(a) ?? Infinity
+    const yb = descendantMinAnchor.get(b) ?? Infinity
+    if (ya !== yb) return ya - yb
+    return compareAnnotations(annById.get(a), annById.get(b))
+  })
+
+  for (let l = 1; l <= maxLayer; l++) {
+    const prevIdx = new Map<string, number>()
+    for (let k = 0; k < l; k++) {
+      realLayers[k]!.forEach((nid, idx) => prevIdx.set(nid, idx))
+    }
+    realLayers[l]!.sort((a, b) => {
+      const ya = anchorCenterY.get(a)
+      const yb = anchorCenterY.get(b)
+      if (ya !== undefined && yb !== undefined && ya !== yb) return ya - yb
+      const pa = internalParents.get(a) ?? []
+      const pb = internalParents.get(b) ?? []
+      const ba = pa.length > 0 ? pa.reduce((s, p) => s + (prevIdx.get(p) ?? 0), 0) / pa.length : Infinity
+      const bb = pb.length > 0 ? pb.reduce((s, p) => s + (prevIdx.get(p) ?? 0), 0) / pb.length : Infinity
+      if (ba !== bb) return ba - bb
+      return compareAnnotations(annById.get(a), annById.get(b))
+    })
+  }
+
+  // Virtual dummy nodes for long-span crossing minimization
+  const sweepLayers: string[][] = realLayers.map((arr) => [...arr])
+  const sweepPreds = new Map<string, string[]>()
+  const sweepSuccs = new Map<string, string[]>()
+  const isDummy = new Set<string>()
+  for (const id of nodeIds) {
+    sweepPreds.set(id, [])
+    sweepSuccs.set(id, [])
+  }
+
+  let dummySeq = 0
+  for (const u of nodeIds) {
+    const lu = layerOf.get(u) ?? 0
+    for (const v of internalChildren.get(u) ?? []) {
+      const lv = layerOf.get(v) ?? 0
+      if (lv <= lu) continue
+      if (lv === lu + 1) {
+        sweepSuccs.get(u)!.push(v)
+        sweepPreds.get(v)!.push(u)
+      } else {
+        let prev = u
+        for (let l = lu + 1; l < lv; l++) {
+          const dId = `__dummy_${dummySeq++}`
+          isDummy.add(dId)
+          sweepPreds.set(dId, [prev])
+          sweepSuccs.set(dId, [])
+          sweepSuccs.get(prev)!.push(dId)
+          sweepLayers[l]!.push(dId)
+          prev = dId
+        }
+        sweepSuccs.get(prev)!.push(v)
+        sweepPreds.get(v)!.push(prev)
+      }
+    }
+  }
+
+  const orderSweepLayer = (
+    layerIdx: number,
+    neighborIdx: ReadonlyMap<string, number>,
+    neighborsOf: (id: string) => readonly string[],
+    preserveAnchoredL0: boolean,
+  ) => {
+    const arr = sweepLayers[layerIdx]!
+    if (arr.length <= 1) return
+
+    const barycenterOf = (id: string, fallback: number): number => {
+      const ns = neighborsOf(id)
+      let sum = 0
+      let cnt = 0
+      for (const n of ns) {
+        const pos = neighborIdx.get(n)
+        if (pos !== undefined) {
+          sum += pos
+          cnt++
+        }
+      }
+      return cnt > 0 ? sum / cnt : fallback
+    }
+
+    if (preserveAnchoredL0) {
+      const isAnchored = (id: string) => !isDummy.has(id) && (anchorCenterY.has(id) || (pinnedL0Ids?.has(id) ?? false))
+      const anchored = arr.filter(isAnchored)
+      const unanchored = arr.filter((id) => !isAnchored(id))
+      if (unanchored.length === 0) return
+
+      const anchoredOrder = new Map(anchored.map((id, idx) => [id, idx]))
+      const effectiveBary = new Map<string, number>()
+      let runningMax = -1
+      for (let i = 0; i < anchored.length; i++) {
+        const id = anchored[i]!
+        const fallback = (i + 0.5) * Math.max(1, (sweepLayers[layerIdx + 1]?.length ?? 1) / Math.max(1, anchored.length))
+        const b = Math.max(runningMax, barycenterOf(id, fallback))
+        runningMax = b
+        effectiveBary.set(id, b)
+      }
+      arr.forEach((id, idx) => {
+        if (!isAnchored(id)) effectiveBary.set(id, barycenterOf(id, idx))
+      })
+
+      arr.sort((a, b) => {
+        const ba = effectiveBary.get(a)!
+        const bb = effectiveBary.get(b)!
+        if (ba !== bb) return ba - bb
+        const aa = anchoredOrder.get(a)
+        const ab = anchoredOrder.get(b)
+        if (aa !== undefined && ab !== undefined) return aa - ab
+        if (isDummy.has(a) || isDummy.has(b)) return 0
+        return compareAnnotations(annById.get(a), annById.get(b))
+      })
+      return
+    }
+
+    const currentIdx = new Map(arr.map((id, idx) => [id, idx]))
+    arr.sort((a, b) => {
+      const ba = barycenterOf(a, currentIdx.get(a)!)
+      const bb = barycenterOf(b, currentIdx.get(b)!)
+      if (ba !== bb) return ba - bb
+      if (isDummy.has(a) || isDummy.has(b)) return currentIdx.get(a)! - currentIdx.get(b)!
+      return compareAnnotations(annById.get(a), annById.get(b))
+    })
+  }
+
+  for (let iter = 0; iter < 6 && maxLayer > 0; iter++) {
+    for (let l = 1; l <= maxLayer; l++) {
+      const prevIdx = new Map(sweepLayers[l - 1]!.map((id, idx) => [id, idx]))
+      orderSweepLayer(l, prevIdx, (id) => sweepPreds.get(id) ?? [], false)
+    }
+    for (let l = maxLayer - 1; l >= 0; l--) {
+      const nextIdx = new Map(sweepLayers[l + 1]!.map((id, idx) => [id, idx]))
+      orderSweepLayer(l, nextIdx, (id) => sweepSuccs.get(id) ?? [], l === 0 && lockAnchoredL0Order)
+    }
+  }
+
+  for (let l = 0; l <= maxLayer; l++) {
+    realLayers[l] = sweepLayers[l]!.filter((id) => !isDummy.has(id))
+  }
+
+  // Vertical coordinate assignment via iterative exact 1D PAVA
+  const posY = new Map<string, number>()
+  const heightOf = (id: string) => heightsById.get(id) ?? ANNOTATION_CARD_MIN_HEIGHT
+  const centerOf = (id: string) => (posY.get(id) ?? minTop) + heightOf(id) / 2
+
+  const solveLayer = (l: number, targets: (id: string, idx: number) => { targetCenter: number; weight: number }) => {
+    const items: PavaItem[] = realLayers[l]!.map((id, idx) => {
+      const { targetCenter, weight } = targets(id, idx)
+      return { id, height: heightOf(id), targetCenter, weight }
+    })
+    for (const [id, y] of solveColumnPava(items, CARD_GAP_Y, minTop)) {
+      posY.set(id, y)
+    }
+  }
+
+  // Initialization pass (L0 -> Lmax)
+  const l0HasAnyAnchor = realLayers[0]!.some((id) => anchorCenterY.has(id))
+  let l0Cursor = minTop
+  const l0InitTargets = new Map<string, { targetCenter: number; weight: number }>()
+  for (const id of realLayers[0]!) {
+    const h = heightOf(id)
+    const ay = anchorCenterY.get(id)
+    if (ay !== undefined) {
+      l0InitTargets.set(id, { targetCenter: ay, weight: Math.max(1, anchorWeight) })
+      l0Cursor = Math.max(l0Cursor, ay + h / 2 + CARD_GAP_Y)
+    } else if (!l0HasAnyAnchor) {
+      l0InitTargets.set(id, { targetCenter: l0Cursor + h / 2, weight: 1 })
+      l0Cursor += h + CARD_GAP_Y
+    } else {
+      l0InitTargets.set(id, { targetCenter: l0Cursor + h / 2, weight: 0.5 })
+      l0Cursor += h + CARD_GAP_Y
+    }
+  }
+  solveLayer(0, (id) => l0InitTargets.get(id)!)
+
+  for (let l = 1; l <= maxLayer; l++) {
+    solveLayer(l, (id) => {
+      const ps = internalParents.get(id) ?? []
+      let sumW = 0
+      let sumWT = 0
+      const ay = anchorCenterY.get(id)
+      if (ay !== undefined) {
+        sumW += anchorWeight
+        sumWT += anchorWeight * ay
+      }
+      for (const p of ps) {
+        sumW += 1
+        sumWT += centerOf(p)
+      }
+      return sumW > 0
+        ? { targetCenter: sumWT / sumW, weight: sumW }
+        : { targetCenter: minTop + heightOf(id) / 2, weight: 0.5 }
+    })
+  }
+
+  // Backward + forward PAVA relaxation passes
+  for (let iter = 0; iter < 4 && maxLayer > 0; iter++) {
+    for (let l = maxLayer - 1; l >= 0; l--) {
+      solveLayer(l, (id) => {
+        let sumW = 0
+        let sumWT = 0
+        const ay = anchorCenterY.get(id)
+        if (ay !== undefined) {
+          sumW += anchorWeight
+          sumWT += anchorWeight * ay
+        }
+        if (l > 0) {
+          for (const p of internalParents.get(id) ?? []) {
+            sumW += 1
+            sumWT += centerOf(p)
+          }
+        }
+        const childW = ay !== undefined ? 0.6 : 1
+        for (const c of internalChildren.get(id) ?? []) {
+          sumW += childW
+          sumWT += childW * centerOf(c)
+        }
+        return sumW > 0
+          ? { targetCenter: sumWT / sumW, weight: sumW }
+          : { targetCenter: centerOf(id), weight: 0.5 }
+      })
+    }
+
+    for (let l = 0; l <= maxLayer; l++) {
+      solveLayer(l, (id) => {
+        let sumW = 0
+        let sumWT = 0
+        const ay = anchorCenterY.get(id)
+        if (ay !== undefined) {
+          sumW += anchorWeight
+          sumWT += anchorWeight * ay
+        }
+        for (const p of internalParents.get(id) ?? []) {
+          sumW += 1
+          sumWT += centerOf(p)
+        }
+        for (const c of internalChildren.get(id) ?? []) {
+          sumW += 0.3
+          sumWT += 0.3 * centerOf(c)
+        }
+        return sumW > 0
+          ? { targetCenter: sumWT / sumW, weight: sumW }
+          : { targetCenter: centerOf(id), weight: 0.5 }
+      })
+    }
+  }
+
+  let shiftY = 0
+  if (normalizeTopToZero) {
+    const minY = Math.min(...posY.values())
+    if (Number.isFinite(minY)) shiftY = -minY
+  }
+
+  let maxBottom = 0
+  for (let l = 0; l <= maxLayer; l++) {
+    const x = l * (ANNOTATION_CARD_WIDTH + COL_GAP_X)
+    for (const id of realLayers[l]!) {
+      const y = (posY.get(id) ?? minTop) + shiftY
+      positions.set(id, { x, y })
+      maxBottom = Math.max(maxBottom, y + heightOf(id))
+    }
+  }
+
+  const width = (maxLayer + 1) * ANNOTATION_CARD_WIDTH + maxLayer * COL_GAP_X
+  return { positions, width, height: maxBottom }
+}
+
+function packSingletonShelf(
+  ids: readonly string[],
+  heightsById: ReadonlyMap<string, number>,
+  startX: number,
+  startY: number,
+): { readonly positions: ReadonlyMap<string, { readonly x: number; readonly y: number }>; readonly maxRight: number; readonly maxBottom: number } {
+  const positions = new Map<string, { readonly x: number; readonly y: number }>()
+  if (ids.length === 0) return { positions, maxRight: startX, maxBottom: startY }
+
+  const cols = Math.min(SINGLETON_MAX_COLS, ids.length)
+  const colBottoms = new Array<number>(cols).fill(startY)
+  for (const id of ids) {
+    let bestCol = 0
+    for (let c = 1; c < cols; c++) {
+      if (colBottoms[c]! < colBottoms[bestCol]!) bestCol = c
+    }
+    const x = startX + bestCol * (ANNOTATION_CARD_WIDTH + SINGLETON_GAP_X)
+    const y = colBottoms[bestCol]!
+    const h = heightsById.get(id) ?? ANNOTATION_CARD_MIN_HEIGHT
+    positions.set(id, { x, y })
+    colBottoms[bestCol] = y + h + CARD_GAP_Y
+  }
+
+  const maxRight = startX + cols * ANNOTATION_CARD_WIDTH + (cols - 1) * SINGLETON_GAP_X
+  const maxBottom = Math.max(...colBottoms) - CARD_GAP_Y
+  return { positions, maxRight, maxBottom }
 }
 
 export function computeTidyLayout(
   record: { readonly materials: readonly MaterialSummary[]; readonly annotations: readonly Annotation[] },
   measuredHeights?: ReadonlyMap<string, number>,
   materialHeights?: ReadonlyMap<string, number>,
+  materialGeometries?: ReadonlyMap<string, MaterialAnchorGeometry>,
 ): TidyLayoutPlan {
-  const placedBoxes: Box[] = []
-  const placedMat = new Map<string, Box>()
-  const placedAnn = new Map<string, Box>()
   const matPlans: { readonly materialId: string; readonly x: number; readonly y: number; readonly pinned: boolean }[] = []
   const annPlans: { readonly id: string; readonly x: number; readonly y: number; readonly pinned: boolean }[] = []
 
-  let nextMatX = 60
-  let maxExpandedBottom = 60
-  let hasExpanded = false
-  for (const mat of record.materials) {
-    if (mat.presentation !== 'expanded') continue
-    hasExpanded = true
+  const expandedMaterials = record.materials.filter((m) => m.presentation === 'expanded')
+  const collapsedMaterials = record.materials.filter((m) => m.presentation !== 'expanded')
+  const matById = new Map(record.materials.map((m) => [m.id, m]))
+  const anchorStats = collectMaterialAnchorStats(record.annotations)
+
+  const graph = resolveEffectiveGraph(record.materials, record.annotations)
+  const heightsById = new Map<string, number>()
+  for (const ann of graph.visibleAnns) {
+    heightsById.set(ann.id, measuredHeights?.get(ann.id) ?? estimateAnnotationHeight(ann))
+  }
+
+  // Zone ranking: expanded materials -> collapsed materials -> synthesis
+  const zoneRank = new Map<string, number>()
+  let nextRank = 0
+  for (const m of expandedMaterials) zoneRank.set(`expanded:${m.id}`, nextRank++)
+  for (const m of collapsedMaterials) zoneRank.set(`collapsed:${m.id}`, nextRank++)
+  zoneRank.set('synthesis', nextRank++)
+
+  // Zone partitioning
+  const ancExpanded = new Map<string, Set<string>>()
+  const ancCollapsed = new Map<string, Set<string>>()
+  for (const id of graph.topoOrder) {
+    const exp = new Set<string>()
+    const col = new Set<string>()
+    for (const ref of graph.expandedAnchorsById.get(id) ?? []) exp.add(ref.materialId)
+    for (const cid of graph.directCollapsedById.get(id) ?? []) col.add(cid)
+    for (const pid of graph.parentsById.get(id) ?? []) {
+      for (const mId of ancExpanded.get(pid) ?? []) exp.add(mId)
+      for (const cId of ancCollapsed.get(pid) ?? []) col.add(cId)
+    }
+    ancExpanded.set(id, exp)
+    ancCollapsed.set(id, col)
+  }
+
+  const collapsedArticleZoneById = new Map<string, string>()
+  for (const [matId, annId] of graph.collapsedArticleAnnByMat) {
+    collapsedArticleZoneById.set(annId, `collapsed:${matId}`)
+  }
+
+  const zoneOf = new Map<string, string | null>()
+  for (const id of graph.topoOrder) {
+    const fixedCollapsed = collapsedArticleZoneById.get(id)
+    if (fixedCollapsed) {
+      zoneOf.set(id, fixedCollapsed)
+      continue
+    }
+    const exp = ancExpanded.get(id)!
+    const col = ancCollapsed.get(id)!
+    if (exp.size === 1 && col.size === 0) {
+      const [onlyMat] = exp
+      zoneOf.set(id, `expanded:${onlyMat}`)
+    } else if (exp.size === 0 && col.size === 1) {
+      const [onlyMat] = col
+      zoneOf.set(id, `collapsed:${onlyMat}`)
+    } else if (exp.size + col.size >= 2) {
+      zoneOf.set(id, 'synthesis')
+    } else {
+      zoneOf.set(id, null)
+    }
+  }
+
+  // Pass 2 (reverse topo): pull unassigned ancestors into their downstream material/synthesis zone
+  for (let i = graph.topoOrder.length - 1; i >= 0; i--) {
+    const id = graph.topoOrder[i]!
+    if (zoneOf.get(id) !== null) continue
+    const childZones = new Set<string>()
+    for (const cid of graph.childrenById.get(id) ?? []) {
+      const z = zoneOf.get(cid)
+      if (z) childZones.add(z)
+    }
+    if (childZones.size === 1) {
+      const [onlyZone] = childZones
+      zoneOf.set(id, onlyZone!)
+    } else if (childZones.size >= 2) {
+      let bestZone: string | null = null
+      let bestRank = Infinity
+      for (const z of childZones) {
+        const r = zoneRank.get(z) ?? Infinity
+        if (r < bestRank) {
+          bestRank = r
+          bestZone = z
+        }
+      }
+      if (bestZone) zoneOf.set(id, bestZone)
+    }
+  }
+
+  // Pass 3 (forward topo): attach any remaining unassigned descendants of zoned nodes
+  for (const id of graph.topoOrder) {
+    if (zoneOf.get(id) !== null) continue
+    const parentZones = new Set<string>()
+    for (const pid of graph.parentsById.get(id) ?? []) {
+      const z = zoneOf.get(pid)
+      if (z) parentZones.add(z)
+    }
+    if (parentZones.size === 1) {
+      const [onlyZone] = parentZones
+      zoneOf.set(id, onlyZone!)
+    } else if (parentZones.size >= 2) {
+      zoneOf.set(id, 'synthesis')
+    }
+  }
+
+  const zoneNodes = new Map<string, string[]>()
+  const standaloneIds: string[] = []
+  for (const ann of graph.visibleAnns) {
+    const z = zoneOf.get(ann.id)
+    if (!z) {
+      standaloneIds.push(ann.id)
+    } else {
+      let list = zoneNodes.get(z)
+      if (!list) zoneNodes.set(z, list = [])
+      list.push(ann.id)
+    }
+  }
+
+  const placedMat = new Map<string, Box>()
+  const placedAnn = new Map<string, Box>()
+  const recordAnnPlan = (id: string, x: number, y: number) => {
+    const cx = clampCoord(x)
+    const cy = clampCoord(y)
+    const h = heightsById.get(id) ?? ANNOTATION_CARD_MIN_HEIGHT
+    placedAnn.set(id, { x: cx, y: cy, width: ANNOTATION_CARD_WIDTH, height: h })
+    annPlans.push({ id, x: cx, y: cy, pinned: false })
+  }
+
+  // 1. Expanded Material Zones (left-to-right)
+  let cursorX = ORIGIN_X
+  for (const mat of expandedMaterials) {
     const matHeight = materialHeights?.get(mat.id) ?? mat.layout.height
-    const box: Box = { x: nextMatX, y: 60, width: mat.layout.width, height: matHeight }
-    placedBoxes.push(box)
-    placedMat.set(mat.id, box)
-    matPlans.push({ materialId: mat.id, x: box.x, y: box.y, pinned: false })
-    nextMatX += mat.layout.width + 420
-    maxExpandedBottom = Math.max(maxExpandedBottom, box.y + box.height)
-  }
+    const matX = clampCoord(cursorX)
+    const matY = ORIGIN_Y
+    const matBox: Box = { x: matX, y: matY, width: mat.layout.width, height: matHeight }
+    placedMat.set(mat.id, matBox)
+    matPlans.push({ materialId: mat.id, x: matX, y: matY, pinned: false })
 
-  let collapsedY = 60
-  const collapsedX = hasExpanded ? nextMatX : 60
-  for (const mat of record.materials) {
-    if (mat.presentation === 'expanded') continue
-    const article = mat.articleAnnotationId
-      ? record.annotations.find((item) => item.id === mat.articleAnnotationId)
-      : undefined
-    if (article) {
-      const height = measuredHeights?.get(article.id) ?? estimateAnnotationHeight(article)
-      const spot = findFreeSpot({ x: collapsedX, y: collapsedY }, { width: ANNOTATION_CARD_WIDTH, height }, placedBoxes)
-      const box: Box = { x: spot.x, y: spot.y, width: ANNOTATION_CARD_WIDTH, height }
-      placedBoxes.push(box)
-      placedAnn.set(article.id, box)
-      annPlans.push({ id: article.id, x: box.x, y: box.y, pinned: false })
-      matPlans.push({ materialId: mat.id, x: box.x, y: box.y, pinned: false })
-      collapsedY = box.y + box.height + 36
-    } else {
-      matPlans.push({ materialId: mat.id, x: mat.layout.x, y: mat.layout.y, pinned: false })
+    const nodes = zoneNodes.get(`expanded:${mat.id}`) ?? []
+    const geom = materialGeometries?.get(mat.id)
+    const stats = anchorStats.get(mat.id)
+    const anchorCenterY = new Map<string, number>()
+    for (const id of nodes) {
+      const refs = (graph.expandedAnchorsById.get(id) ?? []).filter((r) => r.materialId === mat.id)
+      if (refs.length === 0) continue
+      const avgY = refs.reduce(
+        (sum, ref) => sum + estimateAnchorLocalCenterY(ref, mat, matHeight, geom, stats),
+        0,
+      ) / refs.length
+      anchorCenterY.set(id, avgY)
     }
+
+    const dag = layoutLayeredDag({
+      nodeIds: nodes,
+      parentsById: graph.parentsById,
+      childrenById: graph.childrenById,
+      heightsById,
+      annById: graph.annById,
+      anchorCenterY,
+      lockAnchoredL0Order: true,
+      anchorWeight: 2,
+      minTop: 0,
+      normalizeTopToZero: false,
+    })
+
+    const marginX = matX + mat.layout.width + READER_MARGIN_X
+    for (const [id, pos] of dag.positions) {
+      recordAnnPlan(id, marginX + pos.x, matY + pos.y)
+    }
+
+    cursorX = matX + mat.layout.width + (dag.width > 0 ? READER_MARGIN_X + dag.width : 0) + ZONE_GAP_X
   }
 
-  const hiddenArticles = hiddenExpandedArticleAnnotationIds(record.materials)
-  const remaining = record.annotations.filter((ann) => !placedAnn.has(ann.id) && !isInPlaceAnchorAnnotation(ann) && !hiddenArticles.has(ann.id))
-  const remainingById = new Map(remaining.map((ann) => [ann.id, ann]))
-  const depthMemo = new Map<string, number>()
-  const visiting = new Set<string>()
-  const depthOf = (id: string): number => {
-    const cached = depthMemo.get(id)
-    if (cached !== undefined) return cached
-    if (visiting.has(id)) return 0
-    visiting.add(id)
-    const ann = remainingById.get(id)
-    let depth = 0
-    if (ann) {
-      for (const parentId of ann.replyTo) {
-        if (remainingById.has(parentId)) depth = Math.max(depth, depthOf(parentId) + 1)
+  // 2. Middle Workspace Area: Collapsed Material Clusters + Standalone Components
+  const hasExpanded = expandedMaterials.length > 0
+  const sideX = hasExpanded ? cursorX : ORIGIN_X
+  let sideY = ORIGIN_Y
+  let middleMaxRight = sideX
+  let middleHasContent = false
+
+  // Topologically order collapsed materials if replies link across collapsed clusters
+  const collapsedDeps = new Map<string, Set<string>>()
+  for (const m of collapsedMaterials) collapsedDeps.set(m.id, new Set())
+  for (const m of collapsedMaterials) {
+    for (const id of zoneNodes.get(`collapsed:${m.id}`) ?? []) {
+      for (const pid of graph.parentsById.get(id) ?? []) {
+        const pz = zoneOf.get(pid)
+        if (pz && pz.startsWith('collapsed:')) {
+          const pMatId = pz.slice('collapsed:'.length)
+          if (pMatId !== m.id) collapsedDeps.get(m.id)!.add(pMatId)
+        }
       }
     }
-    visiting.delete(id)
-    depthMemo.set(id, depth)
-    return depth
+  }
+  const orderedCollapsed: MaterialSummary[] = []
+  const placedCollapsed = new Set<string>()
+  while (orderedCollapsed.length < collapsedMaterials.length) {
+    let picked: MaterialSummary | undefined
+    for (const m of collapsedMaterials) {
+      if (placedCollapsed.has(m.id)) continue
+      const deps = collapsedDeps.get(m.id)!
+      if ([...deps].every((d) => placedCollapsed.has(d))) {
+        picked = m
+        break
+      }
+    }
+    if (!picked) {
+      picked = collapsedMaterials.find((m) => !placedCollapsed.has(m.id))!
+    }
+    placedCollapsed.add(picked.id)
+    orderedCollapsed.push(picked)
   }
 
-  const ordered = [...remaining].sort((a, b) => {
-    const da = depthOf(a.id)
-    const db = depthOf(b.id)
-    if (da !== db) return da - db
-    const oa = anchorOrderKey(a.anchor)
-    const ob = anchorOrderKey(b.anchor)
-    if (oa !== ob) return oa - ob
-    return a.createdAt - b.createdAt
-  })
+  for (const mat of orderedCollapsed) {
+    const nodes = zoneNodes.get(`collapsed:${mat.id}`) ?? []
+    if (nodes.length === 0) {
+      matPlans.push({ materialId: mat.id, x: clampCoord(sideX), y: clampCoord(sideY), pinned: false })
+      continue
+    }
+    const pinnedL0 = mat.articleAnnotationId ? new Set([mat.articleAnnotationId]) : undefined
+    const dag = layoutLayeredDag({
+      nodeIds: nodes,
+      parentsById: graph.parentsById,
+      childrenById: graph.childrenById,
+      heightsById,
+      annById: graph.annById,
+      anchorCenterY: new Map(),
+      pinnedL0Ids: pinnedL0,
+      lockAnchoredL0Order: true,
+      anchorWeight: 0,
+      minTop: 0,
+      normalizeTopToZero: true,
+    })
 
-  const siblingCountByMat = new Map<string, number>()
-  let standaloneIdx = 0
-  const standaloneBaseY = hasExpanded ? maxExpandedBottom + 56 : 60
+    for (const [id, pos] of dag.positions) {
+      recordAnnPlan(id, sideX + pos.x, sideY + pos.y)
+    }
+    const articlePos = mat.articleAnnotationId ? dag.positions.get(mat.articleAnnotationId) : undefined
+    matPlans.push({
+      materialId: mat.id,
+      x: clampCoord(sideX + (articlePos?.x ?? 0)),
+      y: clampCoord(sideY + (articlePos?.y ?? 0)),
+      pinned: false,
+    })
+    middleHasContent = true
+    middleMaxRight = Math.max(middleMaxRight, sideX + dag.width)
+    sideY += dag.height + CLUSTER_GAP_Y
+  }
 
-  for (const ann of ordered) {
-    const height = measuredHeights?.get(ann.id) ?? estimateAnnotationHeight(ann)
-    const size = { width: ANNOTATION_CARD_WIDTH, height }
-    const parents = ann.replyTo
-      .map((pid) => {
-        const placed = placedAnn.get(pid)
-        if (placed) return placed
-        if (!hiddenArticles.has(pid)) return undefined
-        const parentAnn = record.annotations.find((item) => item.id === pid)
-        return parentAnn?.anchor ? placedMat.get(parentAnn.anchor.materialId) : undefined
-      })
-      .filter((b): b is Box => b !== undefined)
+  // Partition pure standalone annotations into Weakly Connected Components
+  const standaloneSet = new Set(standaloneIds)
+  const wccVisited = new Set<string>()
+  const multiStandalone: { readonly ids: readonly string[]; readonly minCreatedAt: number }[] = []
+  const singleStandalone: string[] = []
 
-    let preferred: { x: number; y: number }
-    if (parents.length > 0) {
-      const x = Math.max(...parents.map((p) => p.x + p.width)) + 64
-      const y = parents.reduce((sum, p) => sum + p.y, 0) / parents.length
-      preferred = { x, y }
-    } else if (ann.anchor) {
-      const matBox = placedMat.get(ann.anchor.materialId)
-      if (matBox) {
-        const count = siblingCountByMat.get(ann.anchor.materialId) ?? 0
-        siblingCountByMat.set(ann.anchor.materialId, count + 1)
-        preferred = { x: matBox.x + matBox.width + 48, y: matBox.y + count * 56 }
-      } else {
-        const mat = record.materials.find((m) => m.id === ann.anchor?.materialId)
-        const articleBox = mat?.articleAnnotationId ? placedAnn.get(mat.articleAnnotationId) : undefined
-        preferred = articleBox
-          ? { x: articleBox.x + ANNOTATION_CARD_WIDTH + 64, y: articleBox.y }
-          : { x: 60 + (standaloneIdx % 3) * (ANNOTATION_CARD_WIDTH + 32), y: standaloneBaseY + Math.floor(standaloneIdx++ / 3) * 200 }
+  for (const seed of standaloneIds) {
+    if (wccVisited.has(seed)) continue
+    const comp: string[] = []
+    const queue = [seed]
+    wccVisited.add(seed)
+    while (queue.length > 0) {
+      const cur = queue.shift()!
+      comp.push(cur)
+      for (const nxt of [...(graph.parentsById.get(cur) ?? []), ...(graph.childrenById.get(cur) ?? [])]) {
+        if (standaloneSet.has(nxt) && !wccVisited.has(nxt)) {
+          wccVisited.add(nxt)
+          queue.push(nxt)
+        }
       }
+    }
+    if (comp.length === 1) {
+      singleStandalone.push(comp[0]!)
     } else {
-      const col = standaloneIdx % 3
-      const row = Math.floor(standaloneIdx / 3)
-      standaloneIdx++
-      preferred = { x: 60 + col * (ANNOTATION_CARD_WIDTH + 32), y: standaloneBaseY + row * 200 }
+      const minCreatedAt = Math.min(...comp.map((id) => graph.annById.get(id)?.createdAt ?? 0))
+      multiStandalone.push({ ids: comp, minCreatedAt })
+    }
+  }
+
+  multiStandalone.sort((a, b) => a.minCreatedAt - b.minCreatedAt)
+  for (const wcc of multiStandalone) {
+    const dag = layoutLayeredDag({
+      nodeIds: wcc.ids,
+      parentsById: graph.parentsById,
+      childrenById: graph.childrenById,
+      heightsById,
+      annById: graph.annById,
+      anchorCenterY: new Map(),
+      lockAnchoredL0Order: false,
+      anchorWeight: 0,
+      minTop: 0,
+      normalizeTopToZero: true,
+    })
+    for (const [id, pos] of dag.positions) {
+      recordAnnPlan(id, sideX + pos.x, sideY + pos.y)
+    }
+    middleHasContent = true
+    middleMaxRight = Math.max(middleMaxRight, sideX + dag.width)
+    sideY += dag.height + CLUSTER_GAP_Y
+  }
+
+  if (singleStandalone.length > 0) {
+    singleStandalone.sort((a, b) => compareAnnotations(graph.annById.get(a), graph.annById.get(b)))
+    const shelf = packSingletonShelf(singleStandalone, heightsById, sideX, sideY)
+    for (const [id, pos] of shelf.positions) {
+      recordAnnPlan(id, pos.x, pos.y)
+    }
+    middleHasContent = true
+    middleMaxRight = Math.max(middleMaxRight, shelf.maxRight)
+  }
+
+  // 3. Cross-Material Synthesis Zone
+  const synthesisNodes = zoneNodes.get('synthesis') ?? []
+  if (synthesisNodes.length > 0) {
+    const synthesisSet = new Set(synthesisNodes)
+    const synthX = middleHasContent
+      ? middleMaxRight + SYNTHESIS_GAP_X
+      : hasExpanded
+        ? cursorX - ZONE_GAP_X + SYNTHESIS_GAP_X
+        : ORIGIN_X
+
+    const synthAnchorY = new Map<string, number>()
+    for (const id of synthesisNodes) {
+      const targets: number[] = []
+      for (const pid of graph.parentsById.get(id) ?? []) {
+        if (synthesisSet.has(pid)) continue
+        const pBox = placedAnn.get(pid)
+        if (pBox) targets.push(pBox.y + pBox.height / 2)
+      }
+      for (const ref of graph.expandedAnchorsById.get(id) ?? []) {
+        const mat = matById.get(ref.materialId)
+        const matBox = placedMat.get(ref.materialId)
+        if (!mat || !matBox) continue
+        const localY = estimateAnchorLocalCenterY(
+          ref,
+          mat,
+          matBox.height,
+          materialGeometries?.get(mat.id),
+          anchorStats.get(mat.id),
+        )
+        targets.push(matBox.y + localY)
+      }
+      if (targets.length > 0) {
+        synthAnchorY.set(id, targets.reduce((s, y) => s + y, 0) / targets.length)
+      }
     }
 
-    const spot = findFreeSpot(preferred, size, placedBoxes)
-    const box: Box = { x: spot.x, y: spot.y, width: ANNOTATION_CARD_WIDTH, height }
-    placedBoxes.push(box)
-    placedAnn.set(ann.id, box)
-    annPlans.push({ id: ann.id, x: box.x, y: box.y, pinned: false })
+    const dag = layoutLayeredDag({
+      nodeIds: synthesisNodes,
+      parentsById: graph.parentsById,
+      childrenById: graph.childrenById,
+      heightsById,
+      annById: graph.annById,
+      anchorCenterY: synthAnchorY,
+      lockAnchoredL0Order: false,
+      anchorWeight: 1.5,
+      minTop: ORIGIN_Y,
+      normalizeTopToZero: false,
+    })
+
+    for (const [id, pos] of dag.positions) {
+      recordAnnPlan(id, synthX + pos.x, pos.y)
+    }
   }
 
   return { materials: matPlans, annotations: annPlans }

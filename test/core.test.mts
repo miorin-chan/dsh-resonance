@@ -15,8 +15,9 @@ import {
   cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
   findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
   screenToWorld, shouldMountPdfTextLayer, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, zoomAtPoint,
+  type MaterialAnchorGeometry,
 } from '../lib/core/geometry.js'
-import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps } from '../lib/core/layout.js'
+import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps, type Box } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
 import { describeFile, describeImage } from '../lib/host/materials.js'
 
@@ -631,4 +632,296 @@ test('snapshot equality helpers detect all field mutations and match cloned iden
   assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, revision: 3 }), false)
   assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, turn: 2 }), false)
   assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, layout: { ...clonedAnn.layout, x: 510 } }), false)
+})
+
+function assertNoTidyOverlaps(
+  record: { readonly materials: readonly ReturnType<typeof addMaterial>[]; readonly annotations: readonly ReturnType<typeof addAnnotation>[] },
+  plan: ReturnType<typeof computeTidyLayout>,
+  gap = 20,
+  measuredHeights?: ReadonlyMap<string, number>,
+  materialHeights?: ReadonlyMap<string, number>,
+): Map<string, Box> {
+  const boxes = new Map<string, Box>()
+  const matById = new Map(record.materials.map((m) => [m.id, m]))
+  const annById = new Map(record.annotations.map((a) => [a.id, a]))
+  const all: { readonly label: string; readonly box: Box }[] = []
+
+  for (const m of plan.materials) {
+    const src = matById.get(m.materialId)!
+    if (src.presentation !== 'expanded') continue
+    const box: Box = { x: m.x, y: m.y, width: src.layout.width, height: materialHeights?.get(m.materialId) ?? src.layout.height }
+    boxes.set(`mat:${m.materialId}`, box)
+    all.push({ label: src.code, box })
+  }
+  for (const a of plan.annotations) {
+    const src = annById.get(a.id)!
+    const box: Box = { x: a.x, y: a.y, width: ANNOTATION_CARD_WIDTH, height: measuredHeights?.get(a.id) ?? estimateAnnotationHeight(src) }
+    boxes.set(a.id, box)
+    all.push({ label: src.code, box })
+  }
+
+  for (let i = 0; i < all.length; i++) {
+    const a = all[i]!
+    assert.ok(Number.isFinite(a.box.x) && Math.abs(a.box.x) <= 100_000, `${a.label} x out of bounds: ${a.box.x}`)
+    assert.ok(Number.isFinite(a.box.y) && Math.abs(a.box.y) <= 100_000, `${a.label} y out of bounds: ${a.box.y}`)
+    for (let j = i + 1; j < all.length; j++) {
+      const b = all[j]!
+      assert.equal(overlaps(a.box, b.box, gap), false, `${a.label} (${JSON.stringify(a.box)}) overlaps ${b.label} (${JSON.stringify(b.box)})`)
+    }
+  }
+  return boxes
+}
+
+test('tidy layout aligns replies to in-place highlights with materialGeometries and falls back monotonically without geometries', () => {
+  const record = emptyRecord()
+  const pdf = addMaterial(record, describeFile({ name: 'long-paper.pdf', bytes: 8192, attachmentId: 'att-long' }))
+
+  const pageLayout = computePdfPageLayout(
+    Array.from({ length: 10 }, () => ({ width: 600, height: 800 })),
+    pdf.layout.width,
+  )
+  const totalHeight = pageLayout.totalHeight + 42
+  const pageMap = new Map(pageLayout.pages.map((p) => [p.page, { x: p.x, y: p.surfaceY, width: p.width, height: p.height }]))
+  const pdfGeom: MaterialAnchorGeometry = { kind: 'pdf', headerHeight: 42, pages: pageMap }
+  const matHeights = new Map([[pdf.id, totalHeight]])
+  const matGeoms = new Map([[pdf.id, pdfGeom]])
+
+  const makePdfHighlight = (page: number, y: number, quote: string) =>
+    addAnnotation(record, {
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'pdf-text', materialId: pdf.id, page, quote, rects: [{ x: 0.1, y, width: 0.5, height: 0.04 }] },
+    }, 'user')
+
+  const h1 = makePdfHighlight(1, 0.2, 'Intro claim')
+  const h5 = makePdfHighlight(5, 0.35, 'Middle theorem')
+  const h10 = makePdfHighlight(10, 0.6, 'Conclusion')
+
+  const r1a = addAnnotation(record, insight('Question on intro', [h1.id]), 'user')
+  const r1b = addAnnotation(record, insight('Answer on intro', [r1a.id]), 'model')
+  const r5 = addAnnotation(record, insight('Proof note on theorem', [h5.id]), 'user')
+  const r10 = addAnnotation(record, insight('Summary check', [h10.id]), 'user')
+
+  const plan = computeTidyLayout(record, undefined, matHeights, matGeoms)
+  const boxes = assertNoTidyOverlaps(record, plan, 20, undefined, matHeights)
+  const mBox = boxes.get(`mat:${pdf.id}`)!
+  const b1a = boxes.get(r1a.id)!
+  const b1b = boxes.get(r1b.id)!
+  const b5 = boxes.get(r5.id)!
+  const b10 = boxes.get(r10.id)!
+
+  // In-place replies belong in M1's margin column 0, not dumped below the 10-page PDF
+  assert.equal(b1a.x, mBox.x + mBox.width + 52)
+  assert.equal(b5.x, mBox.x + mBox.width + 52)
+  assert.equal(b10.x, mBox.x + mBox.width + 52)
+  assert.ok(b1b.x >= b1a.x + ANNOTATION_CARD_WIDTH + 64)
+  assert.ok(b10.y < mBox.y + mBox.height)
+
+  // Each column-0 reply aligns tightly to its highlight's world Y center
+  for (const [h, box] of [[h1, b1a], [h5, b5], [h10, b10]] as const) {
+    const anchorRect = anchorWorldRect(h.anchor as any, mBox, pdfGeom, h.id)
+    const anchorCenter = anchorRect.y + anchorRect.height / 2
+    const boxCenter = box.y + box.height / 2
+    assert.ok(Math.abs(boxCenter - anchorCenter) < 60, `Expected ${boxCenter} near ${anchorCenter}`)
+  }
+  assert.ok(Math.abs((b1b.y + b1b.height / 2) - (b1a.y + b1a.height / 2)) < 40)
+
+  // Fallback without materialGeometries still preserves page 1 < page 5 < page 10 vertical ordering inside M1's margin
+  const fallbackPlan = computeTidyLayout(record, undefined, matHeights)
+  const fallbackBoxes = assertNoTidyOverlaps(record, fallbackPlan, 20, undefined, matHeights)
+  const fb1a = fallbackBoxes.get(r1a.id)!
+  const fb5 = fallbackBoxes.get(r5.id)!
+  const fb10 = fallbackBoxes.get(r10.id)!
+  assert.equal(fb1a.x, mBox.x + mBox.width + 52)
+  assert.ok(fb1a.y < fb5.y && fb5.y < fb10.y)
+})
+
+test('tidy layout adapts inter-material width, compacts unannotated materials, and places synthesis zone downstream', () => {
+  // 3 unannotated expanded materials sit compactly at 96px gap
+  const compactRecord = emptyRecord()
+  const u1 = addMaterial(compactRecord, describeFile({ name: 'a.pdf', bytes: 100, attachmentId: 'u1' }))
+  const u2 = addMaterial(compactRecord, describeFile({ name: 'b.pdf', bytes: 100, attachmentId: 'u2' }))
+  const u3 = addMaterial(compactRecord, describeFile({ name: 'c.pdf', bytes: 100, attachmentId: 'u3' }))
+  const compactPlan = computeTidyLayout(compactRecord)
+  const compactBoxes = assertNoTidyOverlaps(compactRecord, compactPlan)
+  assert.equal(compactBoxes.get(`mat:${u2.id}`)!.x, compactBoxes.get(`mat:${u1.id}`)!.x + u1.layout.width + 96)
+  assert.equal(compactBoxes.get(`mat:${u3.id}`)!.x, compactBoxes.get(`mat:${u2.id}`)!.x + u2.layout.width + 96)
+
+  // M1 with a 3-layer reply chain dynamically pushes M2 past its deepest column; synthesis S1 -> S2 flows downstream
+  const record = emptyRecord()
+  const m1 = addMaterial(record, describeFile({ name: 'paper1.md', bytes: 200, attachmentId: 'att-m1' }))
+  const m2 = addMaterial(record, describeFile({ name: 'paper2.md', bytes: 200, attachmentId: 'att-m2' }))
+  const a1 = addAnnotation(record, {
+    text: 'Claim in M1',
+    replyTo: [],
+    anchor: { kind: 'text', materialId: m1.id, start: 0, end: 10, quote: '0123456789' },
+  }, 'user')
+  const a1L1 = addAnnotation(record, insight('Layer 1 reply', [a1.id]), 'model')
+  const a1L2 = addAnnotation(record, insight('Layer 2 reply', [a1L1.id]), 'user')
+  const a2 = addAnnotation(record, {
+    text: 'Claim in M2',
+    replyTo: [],
+    anchor: { kind: 'text', materialId: m2.id, start: 0, end: 10, quote: 'abcdefghij' },
+  }, 'user')
+  const s1 = addAnnotation(record, insight('Synthesizes M1 and M2', [a1.id, a2.id]), 'model')
+  const s2 = addAnnotation(record, insight('Follow-up on synthesis', [s1.id]), 'user')
+
+  const plan = computeTidyLayout(record)
+  const boxes = assertNoTidyOverlaps(record, plan)
+  const bM1 = boxes.get(`mat:${m1.id}`)!
+  const bM2 = boxes.get(`mat:${m2.id}`)!
+  const bL2 = boxes.get(a1L2.id)!
+  const bA2 = boxes.get(a2.id)!
+  const bS1 = boxes.get(s1.id)!
+  const bS2 = boxes.get(s2.id)!
+
+  assert.ok(bM2.x >= bL2.x + bL2.width + 96, `M2 (${bM2.x}) should clear 3-layer chain (${bL2.x + bL2.width})`)
+  assert.ok(bS1.x > bA2.x + bA2.width)
+  assert.ok(bS1.x > bM1.x + bM1.width)
+  assert.ok(bS2.x >= bS1.x + bS1.width + 64)
+})
+
+test('tidy layout stacks collapsed material clusters without overlap and keeps standalone notes near top-right', () => {
+  const record = emptyRecord()
+  const tallPdf = addMaterial(record, describeFile({ name: 'tall.pdf', bytes: 4096, attachmentId: 'att-tall' }))
+  const c1 = addMaterial(record, describeFile({ name: 'ref1.pdf', bytes: 200, attachmentId: 'att-c1' }))
+  const c2 = addMaterial(record, describeFile({ name: 'ref2.pdf', bytes: 200, attachmentId: 'att-c2' }))
+  presentMaterial(record, c1.id, 'collapsed', 'Reference 1 summary')
+  presentMaterial(record, c2.id, 'collapsed', 'Reference 2 summary')
+
+  const matHeights = new Map([[tallPdf.id, 12_000]])
+  const c1Highlight = addAnnotation(record, {
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: c1.id, page: 2, quote: 'Theorem', rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.05 }] },
+  }, 'user')
+  const c1R1 = addAnnotation(record, insight('Reply 1 to C1', [c1.articleAnnotationId!]), 'model')
+  const c1R2 = addAnnotation(record, insight('Reply 2 to C1 highlight', [c1Highlight.id]), 'user')
+  const c1R3 = addAnnotation(record, insight('Reply 3 downstream', [c1R1.id]), 'user')
+
+  const stRoot = addAnnotation(record, insight('Standalone thread root'), 'user', { now: 10 })
+  const stChild = addAnnotation(record, insight('Standalone thread child', [stRoot.id]), 'model', { now: 20 })
+  const single1 = addAnnotation(record, insight('Singleton 1'), 'user', { now: 30 })
+  const single2 = addAnnotation(record, insight('Singleton 2'), 'user', { now: 40 })
+  const single3 = addAnnotation(record, insight('Singleton 3'), 'user', { now: 50 })
+  const single4 = addAnnotation(record, insight('Singleton 4'), 'user', { now: 60 })
+
+  const plan = computeTidyLayout(record, undefined, matHeights)
+  const boxes = assertNoTidyOverlaps(record, plan, 20, undefined, matHeights)
+
+  const bTall = boxes.get(`mat:${tallPdf.id}`)!
+  const bC1 = boxes.get(c1.articleAnnotationId!)!
+  const bC1R1 = boxes.get(c1R1.id)!
+  const bC1R2 = boxes.get(c1R2.id)!
+  const bC1R3 = boxes.get(c1R3.id)!
+  const bC2 = boxes.get(c2.articleAnnotationId!)!
+  const bStRoot = boxes.get(stRoot.id)!
+  const bStChild = boxes.get(stChild.id)!
+
+  // C2 sits below C1's entire reply cluster
+  const c1ClusterBottom = Math.max(bC1.y + bC1.height, bC1R1.y + bC1R1.height, bC1R2.y + bC1R2.height, bC1R3.y + bC1R3.height)
+  assert.ok(bC2.y >= c1ClusterBottom + 48)
+  assert.ok(bC1R2.x > bC1.x)
+
+  // Standalone thread & singletons sit beside the top of the workspace, NOT buried below y = 12,000
+  assert.ok(bStRoot.x >= bTall.x + bTall.width + 96)
+  assert.ok(bStRoot.y < 1200)
+  assert.ok(bStChild.x > bStRoot.x)
+
+  const sBoxes = [single1, single2, single3, single4].map((s) => boxes.get(s.id)!)
+  assert.ok(sBoxes.every((b) => b.y < 1500))
+  // Singletons pack into multiple horizontal columns (up to 3)
+  assert.ok(new Set(sBoxes.map((b) => b.x)).size === 3)
+})
+
+test('tidy layout minimizes edge crossings, preserves diamond symmetry, and handles mixed stress graphs cleanly', () => {
+  // Diamond symmetry: A1 -> [B1, B2] -> C1
+  const diamond = emptyRecord()
+  const a1 = addAnnotation(diamond, insight('Diamond root'), 'user', { now: 1 })
+  const b1 = addAnnotation(diamond, insight('Top branch', [a1.id]), 'model', { now: 2 })
+  const b2 = addAnnotation(diamond, insight('Bottom branch', [a1.id]), 'model', { now: 3 })
+  const c1 = addAnnotation(diamond, insight('Diamond merge', [b1.id, b2.id]), 'user', { now: 4 })
+  const diamondBoxes = assertNoTidyOverlaps(diamond, computeTidyLayout(diamond))
+  const ca1 = diamondBoxes.get(a1.id)!.y + diamondBoxes.get(a1.id)!.height / 2
+  const cc1 = diamondBoxes.get(c1.id)!.y + diamondBoxes.get(c1.id)!.height / 2
+  assert.ok(Math.abs(ca1 - cc1) <= 2, `Diamond endpoints should align symmetrically (${ca1} vs ${cc1})`)
+
+  // Crossing minimization on scrambled creation order:
+  // Top anchor -> ct0 -> ct1 (created AFTER cb1), Bottom anchor -> cb0 -> cb1 (created BEFORE ct1)
+  const cross = emptyRecord()
+  const m = addMaterial(cross, describeFile({ name: 'doc.md', bytes: 100, attachmentId: 'att-cross' }))
+  const ct0 = addAnnotation(cross, {
+    text: 'Top',
+    replyTo: [],
+    anchor: { kind: 'text', materialId: m.id, start: 0, end: 5, quote: 'alpha' },
+  }, 'user', { now: 1 })
+  const cb0 = addAnnotation(cross, {
+    text: 'Bottom',
+    replyTo: [],
+    anchor: { kind: 'text', materialId: m.id, start: 80, end: 85, quote: 'omega' },
+  }, 'user', { now: 2 })
+  const cb1 = addAnnotation(cross, insight('Reply to bottom', [cb0.id]), 'model', { now: 3 })
+  const ct1 = addAnnotation(cross, insight('Reply to top', [ct0.id]), 'model', { now: 4 })
+  const crossBoxes = assertNoTidyOverlaps(cross, computeTidyLayout(cross))
+  assert.ok(crossBoxes.get(ct0.id)!.y < crossBoxes.get(cb0.id)!.y)
+  assert.ok(crossBoxes.get(ct1.id)!.y < crossBoxes.get(cb1.id)!.y)
+
+  // Mixed stress graph with 50+ annotations across expanded PDFs, collapsed materials, in-place marks, synthesis, and standalones
+  const stress = emptyRecord()
+  const sm1 = addMaterial(stress, describeFile({ name: 'm1.pdf', bytes: 5000, attachmentId: 's-m1' }))
+  const sm2 = addMaterial(stress, describeFile({ name: 'm2.pdf', bytes: 5000, attachmentId: 's-m2' }))
+  const sc1 = addMaterial(stress, describeFile({ name: 'c1.md', bytes: 500, attachmentId: 's-c1' }))
+  const sc2 = addMaterial(stress, describeFile({ name: 'c2.md', bytes: 500, attachmentId: 's-c2' }))
+  presentMaterial(stress, sc1.id, 'collapsed', 'Collapsed 1')
+  presentMaterial(stress, sc2.id, 'collapsed', 'Collapsed 2')
+
+  const stressHeights = new Map([[sm1.id, 6400], [sm2.id, 4800]])
+  const m1Notes: ReturnType<typeof addAnnotation>[] = []
+  for (let i = 0; i < 16; i++) {
+    const hl = addAnnotation(stress, {
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'pdf-text', materialId: sm1.id, page: (i % 8) + 1, quote: `Q${i}`, rects: [{ x: 0.1, y: (i % 4) * 0.2, width: 0.4, height: 0.04 }] },
+    }, 'user', { now: 100 + i })
+    const note = addAnnotation(stress, insight(`Note on M1 #${i}`, [hl.id]), i % 2 === 0 ? 'user' : 'model', { now: 200 + i })
+    m1Notes.push(note)
+    if (i % 3 === 0) {
+      addAnnotation(stress, insight(`Deep reply M1 #${i}`, [note.id]), 'model', { now: 300 + i })
+    }
+  }
+  const m2Notes: ReturnType<typeof addAnnotation>[] = []
+  for (let i = 0; i < 8; i++) {
+    const note = addAnnotation(stress, {
+      text: `M2 note #${i}`,
+      replyTo: [],
+      anchor: { kind: 'pdf-text', materialId: sm2.id, page: i + 1, quote: `P${i}`, rects: [{ x: 0.1, y: 0.3, width: 0.3, height: 0.04 }] },
+    }, 'user', { now: 400 + i })
+    m2Notes.push(note)
+  }
+  for (let i = 0; i < 6; i++) {
+    const synth = addAnnotation(stress, insight(`Synth #${i}`, [m1Notes[i]!.id, m2Notes[i]!.id]), 'model', { now: 500 + i })
+    addAnnotation(stress, insight(`Synth child #${i}`, [synth.id]), 'user', { now: 600 + i })
+  }
+  for (let i = 0; i < 4; i++) {
+    addAnnotation(stress, insight(`C1 reply #${i}`, [sc1.articleAnnotationId!]), 'model', { now: 700 + i })
+  }
+  for (let i = 0; i < 8; i++) {
+    addAnnotation(stress, insight(`Standalone #${i}`), 'user', { now: 800 + i })
+  }
+
+  const planA = computeTidyLayout(stress, undefined, stressHeights)
+  const planB = computeTidyLayout(stress, undefined, stressHeights)
+  assert.deepEqual(planA, planB)
+  assertNoTidyOverlaps(stress, planA, 20, undefined, stressHeights)
+
+  // placeNewAnnotation replying to an in-place highlight on an expanded material lands in column 0 beside it
+  const fresh = emptyRecord()
+  const fm = addMaterial(fresh, describeFile({ name: 'paper.pdf', bytes: 1000, attachmentId: 'att-f' }))
+  const inPlace = addAnnotation(fresh, {
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: fm.id, page: 1, quote: 'Exact phrase', rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.05 }] },
+  }, 'user')
+  const replyToInPlace = addAnnotation(fresh, insight('Comment on highlight', [inPlace.id]), 'user')
+  assert.equal(replyToInPlace.layout.x, fm.layout.x + fm.layout.width + 52)
 })

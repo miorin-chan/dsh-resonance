@@ -1813,7 +1813,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       materials: materials.map((m) => ({ materialId: m.id, x: m.layout.x, y: m.layout.y, pinned: m.layout.pinned })),
       annotations: annotations.map((a) => ({ id: a.id, x: a.layout.x, y: a.layout.y, pinned: a.layout.pinned })),
     }
-    const after = computeTidyLayout({ materials, annotations }, measuredHeights, materialHeights)
+    const after = computeTidyLayout({ materials, annotations }, measuredHeights, materialHeights, materialGeometries)
     await runMutation({ kind: 'applyLayout', materials: after.materials, annotations: after.annotations })
     pushUndo({ kind: 'applyLayout', before, after })
     const { width, height } = viewportSizeRef.current
@@ -1834,12 +1834,19 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         })),
       ]
       if (expandedNext.length > 0 && Math.max(...expandedNext.map((b) => b.height)) > 1100) {
-        updateCamera(focusTopReadableCamera(expandedNext[0]!, width, height, getViewportInsets(), 0.95), 'immediate')
+        const first = expandedNext[0]!
+        const hasMarginNotes = after.annotations.some(
+          (a) => a.x >= first.x + first.width && a.x <= first.x + first.width + 120,
+        )
+        const focusTarget: Box = hasMarginNotes
+          ? { x: first.x, y: first.y, width: first.width + 52 + ANNOTATION_CARD_WIDTH, height: first.height }
+          : first
+        updateCamera(focusTopReadableCamera(focusTarget, width, height, getViewportInsets(), 0.95), 'immediate')
       } else if (nextBoxes.length > 0) {
         updateCamera(fitBoundsCamera(nextBoxes, width, height, getViewportInsets()), 'immediate')
       }
     }
-  }, [ready, materials, annotations, measuredHeights, materialHeights, materialsById, runMutation, pushUndo, getViewportInsets, updateCamera])
+  }, [ready, materials, annotations, measuredHeights, materialHeights, materialGeometries, materialsById, runMutation, pushUndo, getViewportInsets, updateCamera])
 
   const createdTurnSet = useMemo(() => new Set(activity.turnCreatedIds), [activity.turnCreatedIds])
   const updatedTurnSet = useMemo(() => new Set(activity.turnUpdatedIds), [activity.turnUpdatedIds])
