@@ -642,7 +642,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const [annotationResizeOverrides, setAnnotationResizeOverrides] = useState<ReadonlyMap<string, { readonly width: number; readonly height: number; readonly settled?: boolean }>>(() => new Map())
   const annotationResizeOverridesRef = useRef(annotationResizeOverrides)
   annotationResizeOverridesRef.current = annotationResizeOverrides
-  const [marqueeRect, setMarqueeRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
+  const marqueeRef = useRef<HTMLDivElement>(null)
   const gestureRef = useRef<Gesture | null>(null)
   const liveDomBoxOverridesRef = useRef(new Map<string, Box>())
   const activeDragElRef = useRef<HTMLElement | null>(null)
@@ -668,6 +668,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const [indexOpen, setIndexOpen] = useState(false)
   const [backupPanelOpen, setBackupPanelOpen] = useState(false)
   const [backupBusy, setBackupBusy] = useState(false)
+  const backupBusyRef = useRef(backupBusy)
+  backupBusyRef.current = backupBusy
   const [backupError, setBackupError] = useState<unknown>(null)
   const [composerHintDismissed, setComposerHintDismissed] = useState(readComposerHintDismissed)
   const [undoStack, setUndoStack] = useState<readonly UndoEntry[]>([])
@@ -689,6 +691,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     [annotations, selectedIds],
   )
   const activeSelectedSet = useMemo(() => new Set(activeSelected.map((a) => a.id)), [activeSelected])
+  const activeSelectedSetRef = useRef(activeSelectedSet)
+  activeSelectedSetRef.current = activeSelectedSet
   const hasMissingMaterial = useMemo(
     () => materials.some((m) => m.backupState === 'missing'),
     [materials],
@@ -1570,6 +1574,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       if (readerResizeGhostRef.current) {
         readerResizeGhostRef.current.style.display = 'none'
       }
+      if (marqueeRef.current) {
+        marqueeRef.current.style.display = 'none'
+      }
       if (liveDomBoxOverridesRef.current.size > 0) {
         liveDomBoxOverridesRef.current.clear()
       }
@@ -1644,7 +1651,14 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       if (pendingMarquee) {
         const box = pendingMarquee
         pendingMarquee = null
-        setMarqueeRect(box)
+        const marquee = marqueeRef.current
+        if (marquee) {
+          marquee.style.display = 'block'
+          marquee.style.left = `${box.x}px`
+          marquee.style.top = `${box.y}px`
+          marquee.style.width = `${box.width}px`
+          marquee.style.height = `${box.height}px`
+        }
       }
     }
 
@@ -1803,7 +1817,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           width: Math.abs(gesture.currentWX - gesture.startWX),
           height: Math.abs(gesture.currentWY - gesture.startWY),
         }
-        setMarqueeRect(null)
         if (!cancelled && (box.width > 6 || box.height > 6)) {
           setSelectedIds((prev) => {
             const next = new Set(prev)
@@ -2149,7 +2162,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
   }
 
-  async function handleSummon(ids: readonly string[]) {
+  const handleSummon = useCallback(async (ids: readonly string[]) => {
     setSummonError(null)
     setLastSummonIds(ids)
     try {
@@ -2158,10 +2171,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       setSelectedIds(new Set())
       setSelectMode(false)
     } catch (error) {
-      if (activeSelectedSet.size > 0) setSummonError({ error })
+      if (activeSelectedSetRef.current.size > 0) setSummonError({ error })
       else setMutationError({ error, fallback: 'summonError' })
     }
-  }
+  }, [api])
 
   const handleFocusAnnotationRef = useRef(handleFocusAnnotation)
   handleFocusAnnotationRef.current = handleFocusAnnotation
@@ -2232,14 +2245,130 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [])
 
   const handleReplySelection = useCallback(async (ids: readonly string[], text: string) => {
-    await runMutation({ kind: 'add', annotation: { text, replyTo: ids, anchor: null } })
-  }, [runMutation])
+    await runMutationRef.current({ kind: 'add', annotation: { text, replyTo: ids, anchor: null } })
+  }, [])
 
   const handleClearSelection = useCallback(() => {
     setSelectedIds(new Set())
     setSelectMode(false)
     setSummonError(null)
   }, [])
+
+  const handleIndexToggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+
+  const handleIndexSelectMany = useCallback((ids: readonly string[]) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) next.add(id)
+      return next
+    })
+  }, [])
+
+  const handleIndexDeselectMany = useCallback((ids: readonly string[]) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) next.delete(id)
+      return next
+    })
+  }, [])
+
+  const handleCloseIndex = useCallback(() => setIndexOpen(false), [])
+
+  const handleBackupMaterial = useCallback(async (materialId?: string) => {
+    if (backupBusyRef.current) return
+    setBackupBusy(true)
+    setBackupError(null)
+    try {
+      await api.mutate(materialId ? { kind: 'backupToWorkspace', materialId } : { kind: 'backupToWorkspace' })
+    } catch (error) {
+      setBackupError(error)
+    } finally {
+      setBackupBusy(false)
+    }
+  }, [api])
+
+  const handleRemoveBackup = useCallback(async (materialId?: string) => {
+    if (backupBusyRef.current) return
+    setBackupBusy(true)
+    setBackupError(null)
+    try {
+      await api.mutate(materialId ? { kind: 'removeWorkspaceBackup', materialId } : { kind: 'removeWorkspaceBackup' })
+    } catch (error) {
+      setBackupError(error)
+    } finally {
+      setBackupBusy(false)
+    }
+  }, [api])
+
+  const handleJumpMaterial = useCallback((materialId: string) => {
+    const material = materialsByIdRef.current.get(materialId)
+    if (!material) return
+    if (material.presentation === 'expanded') {
+      setFrontMaterialId(materialId)
+      const mBox = materialBoxesRef.current.get(materialId)
+      if (mBox) {
+        if (mBox.height > 1100) focusMaterialTop(mBox)
+        else panToBox(mBox)
+      }
+    } else if (material.articleAnnotationId) {
+      setFrontAnnotationId(material.articleAnnotationId)
+      void handleFocusAnnotationRef.current(material.articleAnnotationId)
+    }
+  }, [focusMaterialTop, panToBox])
+
+  const handleCloseBackupPanel = useCallback(() => setBackupPanelOpen(false), [])
+
+  const handleDismissDeleteToast = useCallback(() => setDeleteToast(null), [])
+
+  const handleRetryInput = useCallback(() => {
+    void runMutationRef.current({ kind: 'retryInput' })
+  }, [])
+
+  const handleDismissMutationError = useCallback(() => setMutationError(null), [])
+
+  const handleStopActivity = useCallback(async () => {
+    try {
+      await api.stop()
+    } catch (error) {
+      setMutationError({ error, fallback: 'stopError' })
+    }
+  }, [api])
+
+  const handleRetrySummon = useMemo(
+    () => (lastSummonIds.length > 0 ? () => handleSummon(lastSummonIds) : undefined),
+    [lastSummonIds, handleSummon],
+  )
+
+  const handleJumpToActivityTarget = useCallback((
+    target: { readonly materialId?: string; readonly page?: number; readonly annotationId?: string },
+  ) => {
+    if (target.annotationId) {
+      void handleFocusAnnotationRef.current(target.annotationId)
+      return
+    }
+    if (!target.materialId) return
+    const material = materialsByIdRef.current.get(target.materialId)
+    if (!material) return
+    if (material.presentation === 'expanded') {
+      const mBox = materialBoxesRef.current.get(material.id)
+      setFrontMaterialId(material.id)
+      if (target.page !== undefined) {
+        setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, page: target.page })
+      } else if (mBox) {
+        if (mBox.height > 1100) focusMaterialTop(mBox)
+        else panToBox(mBox)
+      }
+    } else if (material.articleAnnotationId) {
+      void handleFocusAnnotationRef.current(material.articleAnnotationId)
+    }
+  }, [focusMaterialTop, panToBox])
 
   const handleReaderInteract = useCallback((materialId: string, clearFocus: boolean) => {
     setFrontMaterialId(materialId)
@@ -2720,17 +2849,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             </div>
           )}
 
-          {marqueeRect && (
-            <div
-              className="rc-marquee"
-              style={{
-                left: marqueeRect.x,
-                top: marqueeRect.y,
-                width: marqueeRect.width,
-                height: marqueeRect.height,
-              }}
-            />
-          )}
+          <div ref={marqueeRef} className="rc-marquee" aria-hidden="true" />
 
           <div ref={readerResizeGhostRef} className="rc-reader-resize-ghost" aria-hidden="true" />
         </div>
@@ -2913,33 +3032,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             selectedIds={activeSelectedSet}
             focusedId={focusedId}
             turnIds={turnAnnotationSet}
-            onToggleSelect={(id) => {
-              setSelectedIds((prev) => {
-                const next = new Set(prev)
-                if (next.has(id)) next.delete(id)
-                else next.add(id)
-                return next
-              })
-            }}
-            onSelectMany={(ids) => {
-              setSelectedIds((prev) => {
-                const next = new Set(prev)
-                for (const id of ids) next.add(id)
-                return next
-              })
-            }}
-            onDeselectMany={(ids) => {
-              setSelectedIds((prev) => {
-                const next = new Set(prev)
-                for (const id of ids) next.delete(id)
-                return next
-              })
-            }}
-            onJump={(id) => {
-              setFrontAnnotationId(id)
-              void handleFocusAnnotation(id)
-            }}
-            onClose={() => setIndexOpen(false)}
+            onToggleSelect={handleIndexToggleSelect}
+            onSelectMany={handleIndexSelectMany}
+            onDeselectMany={handleIndexDeselectMany}
+            onJump={handleAnnotationJump}
+            onClose={handleCloseIndex}
             t={t}
           />
         )}
@@ -2950,46 +3047,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             busy={backupBusy}
             error={backupError}
             onTogglePresent={handleToggleMaterialPresent}
-            onBackup={async (materialId) => {
-              if (backupBusy) return
-              setBackupBusy(true)
-              setBackupError(null)
-              try {
-                await api.mutate(materialId ? { kind: 'backupToWorkspace', materialId } : { kind: 'backupToWorkspace' })
-              } catch (error) {
-                setBackupError(error)
-              } finally {
-                setBackupBusy(false)
-              }
-            }}
-            onRemoveBackup={async (materialId) => {
-              if (backupBusy) return
-              setBackupBusy(true)
-              setBackupError(null)
-              try {
-                await api.mutate(materialId ? { kind: 'removeWorkspaceBackup', materialId } : { kind: 'removeWorkspaceBackup' })
-              } catch (error) {
-                setBackupError(error)
-              } finally {
-                setBackupBusy(false)
-              }
-            }}
-            onJump={(materialId) => {
-              const material = materialsById.get(materialId)
-              if (!material) return
-              if (material.presentation === 'expanded') {
-                setFrontMaterialId(materialId)
-                const mBox = materialBoxes.get(materialId)
-                if (mBox) {
-                  if (mBox.height > 1100) focusMaterialTop(mBox)
-                  else panToBox(mBox)
-                }
-              } else if (material.articleAnnotationId) {
-                setFrontAnnotationId(material.articleAnnotationId)
-                void handleFocusAnnotation(material.articleAnnotationId)
-              }
-            }}
-            onClose={() => setBackupPanelOpen(false)}
+            onBackup={handleBackupMaterial}
+            onRemoveBackup={handleRemoveBackup}
+            onJump={handleJumpMaterial}
+            onClose={handleCloseBackupPanel}
             t={t}
           />
         )}
@@ -3001,10 +3062,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           deleteToast={deleteToast}
           undoBusy={undoBusy}
           onUndo={handleUndo}
-          onDismissDeleteToast={() => setDeleteToast(null)}
+          onDismissDeleteToast={handleDismissDeleteToast}
           onRetryConnection={retry}
-          onRetryInput={() => void runMutation({ kind: 'retryInput' })}
-          onDismissMutationError={() => setMutationError(null)}
+          onRetryInput={handleRetryInput}
+          onDismissMutationError={handleDismissMutationError}
           t={t}
         />
 
@@ -3045,36 +3106,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           <ActivityDrawer
             activityStore={activityStore}
             dismissedRunId={dismissedRunId}
-            onDismiss={(id) => setDismissedRunId(id)}
-            onStop={async () => {
-              try {
-                await api.stop()
-              } catch (error) {
-                setMutationError({ error, fallback: 'stopError' })
-              }
-            }}
-            onRetry={lastSummonIds.length > 0 ? () => handleSummon(lastSummonIds) : undefined}
-            onJumpToTarget={(target) => {
-              if (target.annotationId) {
-                void handleFocusAnnotation(target.annotationId)
-                return
-              }
-              if (!target.materialId) return
-              const material = materialsById.get(target.materialId)
-              if (!material) return
-              if (material.presentation === 'expanded') {
-                const mBox = materialBoxes.get(material.id)
-                setFrontMaterialId(material.id)
-                if (target.page !== undefined) {
-                  setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, page: target.page })
-                } else if (mBox) {
-                  if (mBox.height > 1100) focusMaterialTop(mBox)
-                  else panToBox(mBox)
-                }
-              } else if (material.articleAnnotationId) {
-                void handleFocusAnnotation(material.articleAnnotationId)
-              }
-            }}
+            onDismiss={setDismissedRunId}
+            onStop={handleStopActivity}
+            onRetry={handleRetrySummon}
+            onJumpToTarget={handleJumpToActivityTarget}
             t={t}
           />
         </div>

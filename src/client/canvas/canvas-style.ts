@@ -1374,6 +1374,7 @@ export const canvasStyles = `
 }
 
 .dsh-resonance-canvas .rc-marquee {
+  display: none;
   position: absolute;
   border: 1.5px solid var(--dsw-alias-state-business-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
