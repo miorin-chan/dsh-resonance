@@ -6,3 +6,10 @@
 - [中文使用指南](../README.zh.md) · [English README](../README.md)
 
 开发约定见 [AGENTS.md](../AGENTS.md) 与 [AGENTS.local.md](../AGENTS.local.md)。
+
+## 附件存放补充
+
+上传的材料原件默认存入 DSH 全局附件库（`~/.dsh/attachments/v1/objects/...`）；
+读取时先检查工作区副本 `<workspace>/.dsh/resonance/attachments/<attachmentId>`，缺失再回落全局附件库。
+DSH 原生校验并按字节保留上传原件（图片走原生入库与归一化，具备图像能力的模型可读取栅格原图与本地画布渲染的 PDF 页面；
+PDF 文本提取读取已有文本层）。

@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Resonance mode",
-    "description": "Read papers and ask the model to respond to selected annotations."
+    "description": "Read papers and ask the model to respond to selected annotations.",
+    "detail": "docs/DETAIL.md"
   }
 }
