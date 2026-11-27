@@ -1,7 +1,7 @@
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
-  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
+  ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
   hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
   READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor, sameAnnotation, sameMaterialSummary,
   type Anchor, type Annotation, type AnnotationInput,
@@ -2682,47 +2682,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const after = computeTidyLayout({ materials, annotations }, measuredHeights, materialHeights, materialGeometries)
     await runMutation({ kind: 'applyLayout', materials: after.materials, annotations: after.annotations })
     pushUndo({ kind: 'applyLayout', before, after })
-    const { width, height } = viewportSizeRef.current
-    if (width > 0 && height > 0) {
-      const expandedNext = after.materials
-        .filter((m) => materialsById.get(m.materialId)?.presentation === 'expanded')
-        .map((m) => {
-          const mat = materialsById.get(m.materialId)!
-          return { x: m.x, y: m.y, width: mat.layout.width, height: materialHeights.get(m.materialId) ?? mat.layout.height }
-        })
-      const nextBoxes: Box[] = [
-        ...expandedNext,
-        ...after.annotations.map((a) => {
-          const ann = annotationsById.get(a.id)
-          const isMaterialProxy = collapsedArticleIds.has(a.id)
-          const width = ann ? annotationWidthOf(ann, { isMaterialProxy }) : ANNOTATION_CARD_WIDTH
-          const height = measuredHeights.get(a.id)
-            ?? ann?.layout.height
-            ?? (ann ? estimateAnnotationHeight(ann, { isMaterialProxy, width }) : ANNOTATION_CARD_MIN_HEIGHT)
-          return { x: a.x, y: a.y, width, height }
-        }),
-      ]
-      if (expandedNext.length > 0 && Math.max(...expandedNext.map((b) => b.height)) > 1100) {
-        const first = expandedNext[0]!
-        const marginNotes = after.annotations.filter(
-          (a) => a.x >= first.x + first.width && a.x <= first.x + first.width + 120,
-        )
-        const marginMaxWidth = marginNotes.reduce(
-          (max, a) => {
-            const ann = annotationsById.get(a.id)
-            return Math.max(max, ann ? annotationWidthOf(ann, { isMaterialProxy: collapsedArticleIds.has(a.id) }) : ANNOTATION_CARD_WIDTH)
-          },
-          ANNOTATION_CARD_WIDTH,
-        )
-        const focusTarget: Box = marginNotes.length > 0
-          ? { x: first.x, y: first.y, width: first.width + 52 + marginMaxWidth, height: first.height }
-          : first
-        updateCamera(focusTopReadableCamera(focusTarget, width, height, getViewportInsets(), 1), 'immediate')
-      } else if (nextBoxes.length > 0) {
-        updateCamera(fitBoundsCamera(nextBoxes, width, height, getViewportInsets()), 'immediate')
-      }
-    }
-  }, [ready, materials, annotations, measuredHeights, materialHeights, materialGeometries, materialsById, annotationsById, collapsedArticleIds, runMutation, pushUndo, getViewportInsets, updateCamera])
+  }, [ready, materials, annotations, measuredHeights, materialHeights, materialGeometries, runMutation, pushUndo])
 
   const createdTurnSet = useMemo(() => new Set(activityMeta.turnCreatedIds), [activityMeta.turnCreatedIds])
   const updatedTurnSet = useMemo(() => new Set(activityMeta.turnUpdatedIds), [activityMeta.turnUpdatedIds])

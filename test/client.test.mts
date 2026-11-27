@@ -180,6 +180,11 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   )
   assert.match(canvasSrc, /\.rc-annotation-node\[data-focused="true"\]\[data-custom-height="true"\] \.rc-node-body/)
   assert.equal(/target\?\.closest\(['"]\.rc-node-body['"]\)/.test(canvasSrc), false, 'Unfocused cards must not hijack canvas wheel panning')
+  const tidyStart = canvasSrc.indexOf('const handleTidyLayout = useCallback(')
+  const tidyEnd = canvasSrc.indexOf('\n  const createdTurnSet =', tidyStart)
+  assert.ok(tidyStart > 0 && tidyEnd > tidyStart)
+  const tidyBody = canvasSrc.slice(tidyStart, tidyEnd)
+  assert.equal(/\b(?:updateCamera|fitBoundsCamera|focusTopReadableCamera)\b/.test(tidyBody), false, 'handleTidyLayout must keep camera stationary')
 
   const edgesIdx = canvasSrc.indexOf('<EdgesLayer')
   const readerIdx = canvasSrc.indexOf('<ReaderFrame')
