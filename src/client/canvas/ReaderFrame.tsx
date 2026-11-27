@@ -8,8 +8,8 @@ import {
 import { classifyWorkbenchError } from '../../lib/core/errors.js'
 import {
   boxIntersectsRect, computePdfCanvasDimensions, computePdfPageLayout, computePdfPageVisibility,
-  effectivePdfRenderZoom, findPageSearchMatches, findTextAnchorMatch, PDF_MAX_CANVAS_AXIS,
-  PDF_MAX_CANVAS_PIXELS, screenToWorld, shouldMountPdfTextLayer, shouldRenderPdfBitmap,
+  computePdfProgressivePreviewDimensions, effectivePdfRenderZoom, findPageSearchMatches, findTextAnchorMatch,
+  PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, screenToWorld, shouldMountPdfTextLayer, shouldRenderPdfBitmap,
   visibleWorldRect, type Camera, type MaterialAnchorGeometry, type PdfSearchMatch,
 } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
@@ -2283,12 +2283,14 @@ const PdfPageItem = memo(function PdfPageItem({
     }
 
     void (async () => {
+      let didPreviewPass = false
       while (!controller.signal.aborted) {
         let releaseSlot: (() => void) | undefined
         let unregisterCancel: (() => void) | undefined
         let cancelledForMotion = false
         try {
-          releaseSlot = await renderQueue.enqueue(getRenderPriority(pageNumber), controller.signal)
+          const priority = getRenderPriority(pageNumber) + (didPreviewPass ? 1e9 : 0)
+          releaseSlot = await renderQueue.enqueue(priority, controller.signal)
           if (controller.signal.aborted) break
           if (isCameraMovingRef?.current) continue
 
@@ -2322,20 +2324,25 @@ const PdfPageItem = memo(function PdfPageItem({
             break
           }
 
+          const previewTarget = !hasPaintedRef.current && !didPreviewPass
+            ? computePdfProgressivePreviewDimensions(target.width, target.height)
+            : null
+          const activeTarget = previewTarget ?? target
+
           const scratch = scratchCanvasRef.current ?? (scratchCanvasRef.current = bitmap.ownerDocument.createElement('canvas'))
-          scratch.width = target.width
-          scratch.height = target.height
+          scratch.width = activeTarget.width
+          scratch.height = activeTarget.height
           const scratchCtx = scratch.getContext('2d', { alpha: false })
           if (scratchCtx) {
             scratchCtx.fillStyle = '#ffffff'
-            scratchCtx.fillRect(0, 0, target.width, target.height)
+            scratchCtx.fillRect(0, 0, activeTarget.width, activeTarget.height)
           }
 
           task = pageProxy.render({
             canvas: scratch,
             viewport: vp,
             annotationMode: pdf.pdfjs.AnnotationMode.DISABLE,
-            transform: [target.width / vp.width, 0, 0, target.height / vp.height, 0, 0],
+            transform: [activeTarget.width / vp.width, 0, 0, activeTarget.height / vp.height, 0, 0],
           })
           unregisterCancel = renderQueue.registerActiveCancel(() => {
             cancelledForMotion = true
@@ -2349,10 +2356,15 @@ const PdfPageItem = memo(function PdfPageItem({
           if (controller.signal.aborted) break
           if (cancelledForMotion || isCameraMovingRef?.current) continue
 
-          bitmap.width = target.width
-          bitmap.height = target.height
+          bitmap.width = activeTarget.width
+          bitmap.height = activeTarget.height
           bitmap.getContext('2d', { alpha: false })?.drawImage(scratch, 0, 0)
           hasPaintedRef.current = true
+
+          if (previewTarget !== null) {
+            didPreviewPass = true
+            continue
+          }
 
           if (typeof createImageBitmap === 'function') {
             const snapshotW = target.width

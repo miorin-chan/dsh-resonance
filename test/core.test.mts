@@ -15,10 +15,11 @@ import {
 } from '../lib/core/graph.js'
 import {
   anchorWorldRect, ANNOTATION_LOD_MIN_ZOOM, boxIntersectsRect, boxVisibleInViewport, buildReplyEdges,
-  clampZoom, computePdfCanvasDimensions, computePdfPageLayout, computePdfPageVisibility, cubicEdgeGeometry,
+  clampZoom, computePdfCanvasDimensions, computePdfPageLayout, computePdfPageVisibility,
+  computePdfProgressivePreviewDimensions, cubicEdgeGeometry,
   cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
   findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
-  PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, screenToWorld, shouldMountPdfTextLayer,
+  PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, PDF_PROGRESSIVE_PASS_MIN_PIXELS, screenToWorld, shouldMountPdfTextLayer,
   shouldRenderAnnotationBody, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, zoomAtPoint,
   type MaterialAnchorGeometry,
 } from '../lib/core/geometry.js'
@@ -623,6 +624,12 @@ test('in-place anchor annotations, unrolled PDF geometry, readable top focus, an
   const wideDims = computePdfCanvasDimensions(2000, 500, 3, 2)
   assert.ok(wideDims.width <= PDF_MAX_CANVAS_AXIS && wideDims.height <= PDF_MAX_CANVAS_AXIS)
   assert.deepEqual(computePdfCanvasDimensions(0, -10, Number.NaN, Number.NaN), { width: 1, height: 1 })
+  assert.equal(computePdfProgressivePreviewDimensions(800, 1000), null)
+  assert.deepEqual(computePdfProgressivePreviewDimensions(1200, 1000), { width: 600, height: 500 })
+  assert.deepEqual(computePdfProgressivePreviewDimensions(1501, 2001), { width: 750, height: 1000 })
+  assert.equal(computePdfProgressivePreviewDimensions(Number.NaN, 1200), null)
+  assert.equal(computePdfProgressivePreviewDimensions(0, 1_500_000), null)
+  assert.equal(PDF_PROGRESSIVE_PASS_MIN_PIXELS, 1_200_000)
 
   const slots = computePdfPageLayout(
     Array.from({ length: 5 }, () => ({ width: 600, height: 800 })),

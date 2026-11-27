@@ -37,6 +37,7 @@ export const PDF_BITMAP_MIN_SCREEN_WIDTH = 280
 export const PDF_TEXT_LAYER_MIN_SCREEN_WIDTH = 300
 export const PDF_MAX_CANVAS_AXIS = 4096
 export const PDF_MAX_CANVAS_PIXELS = 4_500_000
+export const PDF_PROGRESSIVE_PASS_MIN_PIXELS = 1_200_000
 export const ANNOTATION_LOD_MIN_ZOOM = 0.34
 
 export function shouldRenderAnnotationBody(zoom: number, focused: boolean, editing: boolean): boolean {
@@ -74,6 +75,22 @@ export function computePdfCanvasDimensions(
   return {
     width: Math.max(1, Math.floor(safeW * dpr)),
     height: Math.max(1, Math.floor(safeH * dpr)),
+  }
+}
+
+/** Return half-resolution preview dimensions when a full PDF render exceeds the pixel threshold. */
+export function computePdfProgressivePreviewDimensions(
+  targetWidth: number,
+  targetHeight: number,
+  minPixels = PDF_PROGRESSIVE_PASS_MIN_PIXELS,
+): { readonly width: number; readonly height: number } | null {
+  if (!Number.isFinite(targetWidth) || !Number.isFinite(targetHeight) || targetWidth <= 0 || targetHeight <= 0) {
+    return null
+  }
+  if (targetWidth * targetHeight < minPixels) return null
+  return {
+    width: Math.max(1, Math.floor(targetWidth * 0.5)),
+    height: Math.max(1, Math.floor(targetHeight * 0.5)),
   }
 }
 
