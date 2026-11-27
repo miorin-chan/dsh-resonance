@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
   IconCloseOutlineRegular, IconStopFillRegular, IconThinkOutlineRegular,
@@ -9,12 +9,13 @@ import { cubicEdgePath, type MaterialAnchorGeometry } from '../../lib/core/geome
 import type { Box } from '../../lib/core/layout.js'
 import { formatFocus, formatRunFailure, formatStep, markdownLabels, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
+import { useActivityFocus, useActivityReasoning, useActivitySummary, type ActivityStore } from './activity-store.js'
 import { useCounterScaleRef } from './zoom-registry.js'
 
-export function ModelFocusNode({
-  activity, materialsById, materialBoxes, materialGeometries, annotationBoxes, fallbackAnnotationIds = [], t,
+export const ModelFocusNode = memo(function ModelFocusNode({
+  activityStore, materialsById, materialBoxes, materialGeometries, annotationBoxes, fallbackAnnotationIds = [], t,
 }: {
-  readonly activity: LiveActivity
+  readonly activityStore: ActivityStore
   readonly materialsById: ReadonlyMap<string, MaterialSummary>
   readonly materialBoxes: ReadonlyMap<string, Box>
   readonly materialGeometries: ReadonlyMap<string, MaterialAnchorGeometry>
@@ -24,7 +25,7 @@ export function ModelFocusNode({
 }) {
   const lastAnchorRef = useRef<{ readonly runId: string; readonly box: Box } | null>(null)
   const pillRef = useCounterScaleRef<HTMLDivElement>()
-  const { run, focus } = activity
+  const { run, focus } = useActivityFocus(activityStore)
   if (run.kind !== 'running' || !focus) return null
 
   const targets: Box[] = []
@@ -108,7 +109,7 @@ export function ModelFocusNode({
       </div>
     </>
   )
-}
+})
 
 const RUN_STATUS_KEY: Record<Exclude<LiveActivity['run']['kind'], 'idle'>, WorkbenchKey> = {
   running: 'runRunning',
@@ -117,10 +118,56 @@ const RUN_STATUS_KEY: Record<Exclude<LiveActivity['run']['kind'], 'idle'>, Workb
   failed: 'runFailed',
 }
 
-export function ActivityDrawer({
-  activity, dismissedRunId, onDismiss, onStop, onRetry, onJumpToTarget, t,
+const ActivityDrawerReasoning = memo(function ActivityDrawerReasoning({
+  activityStore,
+  running,
+  labels,
+  heading,
 }: {
-  readonly activity: LiveActivity
+  readonly activityStore: ActivityStore
+  readonly running: boolean
+  readonly labels: ReturnType<typeof markdownLabels>
+  readonly heading: string
+}) {
+  const reasoning = useActivityReasoning(activityStore)
+  const reasoningRef = useRef<HTMLDivElement>(null)
+  const autoScrollRef = useRef(true)
+
+  useEffect(() => {
+    const el = reasoningRef.current
+    if (!el || !running || !autoScrollRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [reasoning, running])
+
+  if (reasoning.trim().length === 0) return null
+
+  return (
+    <div className="rc-activity-section">
+      <h4>{heading}</h4>
+      <div
+        className="rc-activity-reasoning"
+        ref={reasoningRef}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+        }}
+      >
+        <MarkdownText
+          text={reasoning}
+          streaming={running}
+          labels={labels}
+          variant="compact"
+          omitHtml
+        />
+      </div>
+    </div>
+  )
+})
+
+export const ActivityDrawer = memo(function ActivityDrawer({
+  activityStore, dismissedRunId, onDismiss, onStop, onRetry, onJumpToTarget, t,
+}: {
+  readonly activityStore: ActivityStore
   readonly dismissedRunId: string | null
   onDismiss(runId: string): void
   onStop(): Promise<void>
@@ -131,18 +178,10 @@ export function ActivityDrawer({
   const [expanded, setExpanded] = useState(false)
   const [stopBusy, setStopBusy] = useState(false)
   const [retryBusy, setRetryBusy] = useState(false)
-  const reasoningRef = useRef<HTMLDivElement>(null)
-  const autoScrollRef = useRef(true)
   const mdLabels = useMemo(() => markdownLabels(t), [t])
-  const { run, reasoning, focus, steps } = activity
+  const { run, focus, steps, hasReasoning } = useActivitySummary(activityStore)
 
   const running = run.kind === 'running'
-
-  useEffect(() => {
-    const el = reasoningRef.current
-    if (!el || !expanded || !running || !autoScrollRef.current) return
-    el.scrollTop = el.scrollHeight
-  }, [reasoning, expanded, running])
 
   if (run.kind === 'idle') return null
   if (run.kind !== 'running' && dismissedRunId === run.id) return null
@@ -163,7 +202,7 @@ export function ActivityDrawer({
     : running && focus
       ? formatFocus(focus, t)
       : settledSummary
-  const hasDetails = reasoning.trim().length > 0 || steps.length > 0
+  const hasDetails = hasReasoning || steps.length > 0
 
   async function handleStop() {
     if (stopBusy) return
@@ -266,29 +305,16 @@ export function ActivityDrawer({
               </ul>
             </div>
           )}
-          {reasoning.trim().length > 0 && (
-            <div className="rc-activity-section">
-              <h4>{t('reasoningHeading')}</h4>
-              <div
-                className="rc-activity-reasoning"
-                ref={reasoningRef}
-                onScroll={(e) => {
-                  const el = e.currentTarget
-                  autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
-                }}
-              >
-                <MarkdownText
-                  text={reasoning}
-                  streaming={running}
-                  labels={mdLabels}
-                  variant="compact"
-                  omitHtml
-                />
-              </div>
-            </div>
+          {hasReasoning && (
+            <ActivityDrawerReasoning
+              activityStore={activityStore}
+              running={running}
+              labels={mdLabels}
+              heading={t('reasoningHeading')}
+            />
           )}
         </div>
       )}
     </section>
   )
-}
+})

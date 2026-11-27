@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { z } from 'zod'
-import type { MaterialBackupState, WorkbenchSnapshot } from '../core/contract.js'
+import type { MaterialBackupState, WatchEvent, WorkbenchSnapshot } from '../core/contract.js'
 import { WorkbenchError } from '../core/errors.js'
 import { emptyRecord } from '../core/graph.js'
 import { workbenchRecord, type StoredMaterial, type WorkbenchRecord } from '../core/schema.js'
@@ -70,6 +70,8 @@ export const defaultWorkbenchFileIO: WorkbenchFileIO = {
   },
 }
 
+export type WatchSessionEvent = Extract<WatchEvent, { kind: 'session' | 'reasoning-delta' }>
+
 /** Serialize changes per workspace and publish committed records alongside session-scoped updates. */
 export class WorkbenchStore {
   private readonly pending = new Map<string, Promise<void>>()
@@ -128,10 +130,10 @@ export class WorkbenchStore {
   async *watch(
     sessionId: string,
     cwd: string,
-    state: () => Pick<WorkbenchSnapshot, 'activity' | 'inputError'>,
+    openSession: () => (full: boolean) => WatchSessionEvent | null,
     callerSignal: AbortSignal,
     projectMaterial?: (material: StoredMaterial) => Promise<MaterialBackupState | undefined> | MaterialBackupState | undefined,
-  ): AsyncIterable<WorkbenchSnapshot> {
+  ): AsyncIterable<WatchEvent> {
     const key = workspaceKey(cwd)
     const signal = AbortSignal.any([callerSignal, this.lifetime.signal])
     signal.throwIfAborted()
@@ -139,6 +141,7 @@ export class WorkbenchStore {
     this.workspaceListeners.set(key, wsListeners)
     const sessListeners = this.sessionListeners.get(sessionId) ?? new Set<() => void>()
     this.sessionListeners.set(sessionId, sessListeners)
+    const readSession = openSession()
 
     let recordDirty = true
     let sessionDirty = true
@@ -182,13 +185,24 @@ export class WorkbenchStore {
           }))
           if (signal.aborted) return
           cachedData = { materials, annotations: record.annotations }
+          sessionDirty = false
+          const full = readSession(true)
+          if (full?.kind === 'session') {
+            yield {
+              kind: 'snapshot',
+              snapshot: {
+                materials: cachedData.materials,
+                annotations: cachedData.annotations,
+                activity: full.activity,
+                ...(full.inputError === undefined ? {} : { inputError: full.inputError }),
+              },
+            }
+          }
+          continue
         }
         sessionDirty = false
-        yield {
-          materials: cachedData.materials,
-          annotations: cachedData.annotations,
-          ...state(),
-        }
+        const event = readSession(false)
+        if (event !== null) yield event
       }
     } finally {
       signal.removeEventListener('abort', onAbort)

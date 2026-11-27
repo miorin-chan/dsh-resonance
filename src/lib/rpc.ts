@@ -1,8 +1,8 @@
 import type { InvocationDescriptor, RemoteResult, RemoteStreamHandle, TypertCodec } from '@deepseek-ai/dsh-typert-protocol'
 import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry'
 import { z } from 'zod'
-import { PACKAGE, type Mutation, type PdfAssetKind, type WorkbenchSnapshot } from './core/contract.js'
-import { id, mutation, pdfAssetKind, pdfAssetName, selection, sessionId, snapshot } from './core/schema.js'
+import { PACKAGE, type Mutation, type PdfAssetKind, type WatchEvent } from './core/contract.js'
+import { id, mutation, pdfAssetKind, pdfAssetName, selection, sessionId, watchEvent } from './core/schema.js'
 
 export const NAMESPACE = 'resonanceWorkbench'
 const codec = <T>(name: string, schema: z.ZodType<T>): Extract<TypertCodec<T>, { mode: 'strict' }> => ({
@@ -34,7 +34,7 @@ function endpoint(method: string, result: TypertCodec, args: Record<string, Type
 }
 
 export const descriptors = [
-  endpoint('watch', codec('Snapshot', snapshot), {}, true),
+  endpoint('watch', codec('WatchEvent', watchEvent), {}, true),
   endpoint('mutate', unit, { operation: codec('Mutation', mutation) }),
   endpoint('readMaterial', original, { materialId: codec('MaterialId', id) }),
   endpoint('readPdfAsset', original, { kind: codec('PdfAssetKind', pdfAssetKind), name: codec('PdfAssetName', pdfAssetName) }),
@@ -51,7 +51,7 @@ export const manifest: TypertContribution = {
 }
 
 export interface WorkbenchRemote {
-  watch(sessionId: string, signal: AbortSignal): RemoteStreamHandle<WorkbenchSnapshot, never>
+  watch(sessionId: string, signal: AbortSignal): RemoteStreamHandle<WatchEvent, never>
   mutate(sessionId: string, operation: Mutation, signal?: AbortSignal): Promise<RemoteResult<void>>
   readMaterial(sessionId: string, materialId: string, signal: AbortSignal): Promise<RemoteResult<{ bytes: Uint8Array<ArrayBuffer> }>>
   readPdfAsset(sessionId: string, kind: PdfAssetKind, name: string, signal: AbortSignal): Promise<RemoteResult<{ bytes: Uint8Array<ArrayBuffer> }>>

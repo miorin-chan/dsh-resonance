@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import {
-  ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
-  hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
-  READER_MAX_SIZE, READER_MIN_SIZE, sameAnnotation, sameMaterialSummary,
+  ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, applyWatchEvent,
+  hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation, MAX_REASONING_CHARS,
+  READER_MAX_SIZE, READER_MIN_SIZE, sameActivityFocus, sameAnnotation, sameInputFailure, sameMaterialSummary,
+  type WorkbenchSnapshot,
 } from '../lib/core/contract.js'
+import { watchEvent } from '../lib/core/schema.js'
 import { buildSummonPrompt } from '../lib/core/context.js'
 import {
   addAnnotation, addMaterial, deleteAnnotation, editAnnotation, emptyRecord,
@@ -1120,4 +1122,88 @@ test('annotation resize clamps bounds, preserves shape across moves and collapse
   assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true })
   assert.equal('width' in article.layout, false)
   assert.equal('height' in article.layout, false)
+})
+
+test('watchEvent schema and applyWatchEvent handle snapshot, session transitions, reasoning tail clamping, and rejections', () => {
+  const runId = randomUUID()
+  const annId = randomUUID()
+  const baseSnapshot: WorkbenchSnapshot = {
+    materials: [],
+    annotations: [],
+    activity: {
+      run: { kind: 'idle' },
+      reasoning: '',
+      focus: null,
+      steps: [],
+      turnCreatedIds: [],
+      turnUpdatedIds: [],
+    },
+  }
+
+  assert.equal(watchEvent.safeParse({ kind: 'snapshot', snapshot: baseSnapshot }).success, true)
+  assert.equal(
+    watchEvent.safeParse({
+      kind: 'session',
+      activity: { ...baseSnapshot.activity, run: { kind: 'running', id: runId } },
+      inputError: { code: 'text-too-long', params: { max: 20_000 } },
+    }).success,
+    true,
+  )
+  assert.equal(watchEvent.safeParse({ kind: 'reasoning-delta', runId, delta: 'abc', focus: null }).success, true)
+
+  // Reject malformed WatchEvent payloads
+  assert.equal(watchEvent.safeParse({ kind: 'reasoning-delta', runId: 'not-a-uuid', delta: 'abc' }).success, false)
+  assert.equal(watchEvent.safeParse({ kind: 'reasoning-delta', runId, delta: 'abc', extra: 1 }).success, false)
+  assert.equal(watchEvent.safeParse({ kind: 'session', activity: baseSnapshot.activity, inputError: undefined, extra: true }).success, false)
+
+  // Session & delta folding before snapshot yields null
+  assert.equal(applyWatchEvent(null, { kind: 'session', activity: baseSnapshot.activity }), null)
+  assert.equal(applyWatchEvent(null, { kind: 'reasoning-delta', runId, delta: 'hi' }), null)
+
+  // Snapshot initializes state and reasoning-delta clamps to maxReasoningChars while preserving inputError
+  const init = applyWatchEvent(null, { kind: 'snapshot', snapshot: baseSnapshot })!
+  const withError = applyWatchEvent(init, {
+    kind: 'session',
+    activity: {
+      run: { kind: 'running', id: runId },
+      reasoning: '',
+      focus: { kind: 'thinking', annotationIds: [] },
+      steps: [],
+      turnCreatedIds: [],
+      turnUpdatedIds: [],
+    },
+    inputError: { code: 'file-too-large' },
+  })!
+  assert.deepEqual(withError.inputError, { code: 'file-too-large' })
+
+  const afterDelta1 = applyWatchEvent(withError, {
+    kind: 'reasoning-delta',
+    runId,
+    delta: 'abcdef',
+  }, 8)!
+  assert.equal(afterDelta1.activity.reasoning, 'abcdef')
+  assert.deepEqual(afterDelta1.inputError, { code: 'file-too-large' })
+
+  const afterDelta2 = applyWatchEvent(afterDelta1, {
+    kind: 'reasoning-delta',
+    runId,
+    delta: 'ghij',
+    focus: { kind: 'finishing', annotationIds: [annId] },
+  }, 8)!
+  assert.equal(afterDelta2.activity.reasoning, 'cdefghij')
+  assert.deepEqual(afterDelta2.activity.focus, { kind: 'finishing', annotationIds: [annId] })
+  assert.equal(MAX_REASONING_CHARS, 24_000)
+
+  // Stale runId reasoning-delta is ignored
+  const stale = applyWatchEvent(afterDelta2, { kind: 'reasoning-delta', runId: 'old-run', delta: 'zzz' }, 8)!
+  assert.equal(stale, afterDelta2)
+
+  // Session without inputError clears inputError cleanly without emitting an undefined property
+  const cleared = applyWatchEvent(afterDelta2, { kind: 'session', activity: baseSnapshot.activity })!
+  assert.equal('inputError' in cleared, false)
+
+  assert.equal(sameActivityFocus({ kind: 'reading-material', materialId: 'm1', materialCode: 'M1', page: 2, annotationIds: ['a1'] }, { kind: 'reading-material', materialId: 'm1', materialCode: 'M1', page: 2, annotationIds: ['a1'] }), true)
+  assert.equal(sameActivityFocus({ kind: 'reading-material', materialId: 'm1', materialCode: 'M1', page: 2, annotationIds: ['a1'] }, { kind: 'reading-material', materialId: 'm1', materialCode: 'M1', page: 3, annotationIds: ['a1'] }), false)
+  assert.equal(sameInputFailure({ code: 'too-many-files', params: { max: 12 } }, { code: 'too-many-files', params: { max: 12 } }), true)
+  assert.equal(sameInputFailure({ code: 'too-many-files', params: { max: 12 } }, { code: 'too-many-files', params: { max: 10 } }), false)
 })

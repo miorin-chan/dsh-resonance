@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { BYTE_LIMIT, MAX_FILES } from '../lib/core/contract.js'
+import { applyWatchEvent, BYTE_LIMIT, MAX_FILES, type WatchEvent, type WorkbenchSnapshot } from '../lib/core/contract.js'
 import { addAnnotation, addMaterial, editAnnotation, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
-import { mutation, selection, snapshot } from '../lib/core/schema.js'
+import { mutation, selection, snapshot, watchEvent } from '../lib/core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
 import { describeFile } from '../lib/host/materials.js'
 import { modelTools } from '../lib/host/model-tools.js'
@@ -257,7 +257,7 @@ test('native Send commits insight, markdown, and image once with short codes and
   assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, md.id, signal), fixture.fileBytes)
   assert.deepEqual(await fixture.host.readMaterial(fixture.agent.id, img.id, signal), fixture.imageBytes)
 
-  const stream = fixture.host.watch(fixture.agent.id, signal)[Symbol.asyncIterator]()
+  const stream = foldWatch(fixture.host.watch(fixture.agent.id, signal))[Symbol.asyncIterator]()
   const snap = (await stream.next()).value
   assert.equal(snapshot.safeParse(snap).success, true)
   assert.equal(snap.activity.run.kind, 'idle')
@@ -284,7 +284,7 @@ test('unrelated submissions stay outside the workbench and other presets keep th
 test('failed native saves keep input in queue and report failure until retry', async () => {
   const fixture = workbench()
   const message = native(textPart('try again'), { type: 'file', attachment: fixture.file })
-  const stream = fixture.host.watch(fixture.agent.id, signal)[Symbol.asyncIterator]()
+  const stream = foldWatch(fixture.host.watch(fixture.agent.id, signal))[Symbol.asyncIterator]()
   assert.equal((await stream.next()).value.inputError, undefined)
   fixture.claim(message)
   fixture.rejectWrites(true)
@@ -310,7 +310,7 @@ test('a corrected queued draft can be saved after a size rejection', async () =>
   const corrected = { ...message, content: [textPart('shortened draft')] }
   fixture.agent.inbox.nextTurn.splice(0, 1, corrected)
   fixture.discard(message)
-  const stream = fixture.host.watch(fixture.agent.id, signal)[Symbol.asyncIterator]()
+  const stream = foldWatch(fixture.host.watch(fixture.agent.id, signal))[Symbol.asyncIterator]()
   assert.deepEqual((await stream.next()).value.inputError, { code: 'text-too-long', params: { max: 20_000 } })
   await fixture.host.mutate(fixture.agent.id, { kind: 'retryInput' }, signal)
   assert.equal((await stream.next()).value.inputError, undefined)
@@ -611,8 +611,10 @@ test('concurrent writes preserve both annotations and failed transaction leaves 
     turnCreatedIds: [],
     turnUpdatedIds: [],
   }
-  const stream = store.watch('session', workspace, () => ({ activity: idle }), watchSignal.signal)[Symbol.asyncIterator]()
-  assert.deepEqual((await stream.next()).value.annotations, [])
+  const stream = store.watch('session', workspace, () => () => ({ kind: 'session', activity: idle }), watchSignal.signal)[Symbol.asyncIterator]()
+  const firstEvent = (await stream.next()).value
+  assert.equal(firstEvent.kind, 'snapshot')
+  assert.deepEqual(firstEvent.snapshot.annotations, [])
   await Promise.all([
     store.update(workspace, signal, async (record) => {
       await Promise.resolve()
@@ -622,7 +624,9 @@ test('concurrent writes preserve both annotations and failed transaction leaves 
       addAnnotation(record, insight('second'), 'model')
     }),
   ])
-  assert.deepEqual((await stream.next()).value.annotations.map((item) => item.text), ['first', 'second'])
+  const secondEvent = (await stream.next()).value
+  assert.equal(secondEvent.kind, 'snapshot')
+  assert.deepEqual(secondEvent.snapshot.annotations.map((item: any) => item.text), ['first', 'second'])
   rejectWrite = true
   await assert.rejects(store.update(workspace, signal, (record) => {
     addAnnotation(record, insight('third'), 'user')
@@ -684,7 +688,7 @@ test('missing or non-absolute workspace cwd is rejected', async (t) => {
   const fallbackWorkspace = mkdtempSync(join(tmpdir(), 'resonance-missing-cwd-'))
   t.after(() => rmSync(fallbackWorkspace, { recursive: true, force: true }))
   missingCwd.agent.session.header.cwd = fallbackWorkspace
-  const stream = missingCwd.host.watch(missingCwd.agent.id, signal)[Symbol.asyncIterator]()
+  const stream = foldWatch(missingCwd.host.watch(missingCwd.agent.id, signal))[Symbol.asyncIterator]()
   assert.deepEqual((await stream.next()).value.inputError, { code: 'workspace-required' })
   await stream.return?.()
 
@@ -853,7 +857,7 @@ test('oversized or excessive referenced @file submissions fail without partial m
   writeFileSync(hugePath, Buffer.alloc(BYTE_LIMIT + 1))
 
   const oversized = workbench('resonance', workspace)
-  const stream1 = oversized.host.watch(oversized.agent.id, signal)[Symbol.asyncIterator]()
+  const stream1 = foldWatch(oversized.host.watch(oversized.agent.id, signal))[Symbol.asyncIterator]()
   assert.equal((await stream1.next()).value.inputError, undefined)
 
   // File exceeding BYTE_LIMIT fails with file-too-large
@@ -865,7 +869,7 @@ test('oversized or excessive referenced @file submissions fail without partial m
 
   // Combined explicit attachments + referenced files exceeding MAX_FILES fails with too-many-files
   const excessive = workbench('resonance', workspace)
-  const stream2 = excessive.host.watch(excessive.agent.id, signal)[Symbol.asyncIterator]()
+  const stream2 = foldWatch(excessive.host.watch(excessive.agent.id, signal))[Symbol.asyncIterator]()
   assert.equal((await stream2.next()).value.inputError, undefined)
 
   const extraFiles: string[] = []
@@ -1075,7 +1079,7 @@ test('backupToWorkspace clones host paths or streams fallback bytes without touc
 
   // Initial watch reports global state for both
   const watchAc = new AbortController()
-  const stream = fixture.host.watch(fixture.agent.id, watchAc.signal)[Symbol.asyncIterator]()
+  const stream = foldWatch(fixture.host.watch(fixture.agent.id, watchAc.signal))[Symbol.asyncIterator]()
   const initialSnap = (await stream.next()).value
   assert.deepEqual(initialSnap.materials.map((m: any) => m.backupState), ['global', 'global'])
 
@@ -1326,6 +1330,16 @@ function multiWorkbench(workspaces: Readonly<Record<string, string>>, preset = '
   }
 }
 
+async function* foldWatch(source: AsyncIterable<WatchEvent>): AsyncIterable<WorkbenchSnapshot> {
+  let current: WorkbenchSnapshot | null = null
+  for await (const event of source) {
+    assert.equal(watchEvent.safeParse(event).success, true)
+    current = applyWatchEvent(current, event)
+    assert.ok(current)
+    yield current
+  }
+}
+
 async function readUntil<T>(stream: AsyncIterator<T>, predicate: (value: T) => boolean): Promise<T> {
   for (let i = 0; i < 32; i++) {
     const step = await stream.next()
@@ -1341,7 +1355,7 @@ test('different sessions in the same workspace share one canvas with path normal
 
   const mw = multiWorkbench({ 'session-a': workspace, 'session-b': join(workspace, '.') })
   const watchAc = new AbortController()
-  const streamB = mw.host.watch('session-b', watchAc.signal)[Symbol.asyncIterator]()
+  const streamB = foldWatch(mw.host.watch('session-b', watchAc.signal))[Symbol.asyncIterator]()
   const initB = (await streamB.next()).value
   assert.equal(initB.materials.length, 0)
   assert.equal(initB.annotations.length, 0)
@@ -1394,23 +1408,51 @@ test('split notifications avoid disk reads on session-only updates and broadcast
   const m1 = base.materials[0]!
 
   const watchAc = new AbortController()
-  const streamA = mw.host.watch('session-a', watchAc.signal)[Symbol.asyncIterator]()
-  const streamB = mw.host.watch('session-b', watchAc.signal)[Symbol.asyncIterator]()
-  const initA = (await streamA.next()).value
-  const initB = (await streamB.next()).value
-  assert.equal(initA.materials[0].backupState, 'global')
-  assert.equal(initB.materials[0].backupState, 'global')
+  const rawA = mw.host.watch('session-a', watchAc.signal)[Symbol.asyncIterator]()
+  const rawB = mw.host.watch('session-b', watchAc.signal)[Symbol.asyncIterator]()
+  const nextSnapshot = async (
+    stream: AsyncIterator<WatchEvent>,
+    state: { current: WorkbenchSnapshot | null },
+  ): Promise<{ readonly event: WatchEvent; readonly snapshot: WorkbenchSnapshot }> => {
+    const step = await stream.next()
+    assert.equal(step.done, false)
+    assert.equal(watchEvent.safeParse(step.value).success, true)
+    state.current = applyWatchEvent(state.current, step.value)
+    assert.ok(state.current)
+    return { event: step.value, snapshot: state.current }
+  }
+  const readRawUntil = async (
+    stream: AsyncIterator<WatchEvent>,
+    state: { current: WorkbenchSnapshot | null },
+    predicate: (snapshot: WorkbenchSnapshot, event: WatchEvent) => boolean,
+  ) => {
+    for (let i = 0; i < 32; i++) {
+      const res = await nextSnapshot(stream, state)
+      if (predicate(res.snapshot, res.event)) return res
+    }
+    assert.fail('Watch stream did not satisfy predicate within 32 events.')
+  }
+
+  const stateA: { current: WorkbenchSnapshot | null } = { current: null }
+  const stateB: { current: WorkbenchSnapshot | null } = { current: null }
+  const initA = await nextSnapshot(rawA, stateA)
+  const initB = await nextSnapshot(rawB, stateB)
+  assert.equal(initA.event.kind, 'snapshot')
+  assert.equal(initB.event.kind, 'snapshot')
+  assert.equal(initA.snapshot.materials[0].backupState, 'global')
+  assert.equal(initB.snapshot.materials[0].backupState, 'global')
 
   const readsBefore = mw.ioReads
   const lookupsBefore = mw.hostPathLookups
 
-  // Hold streamB.next() pending to assert session-a updates do not spuriously wake session-b
-  const nextBPromise = streamB.next()
+  // Hold rawB.next() pending to assert session-a updates do not spuriously wake session-b
+  const nextBPromise = rawB.next()
 
   // Session-only activity updates on session-a reuse cached canvas without watcher disk reads or stating backups
   await mw.host.summon('session-a', ['A1'], signal)
-  const snapARunning = (await streamA.next()).value
-  assert.equal(snapARunning.activity.run.kind, 'running')
+  const runA = await nextSnapshot(rawA, stateA)
+  assert.equal(runA.event.kind, 'session')
+  assert.equal(runA.snapshot.activity.run.kind, 'running')
   assert.equal(mw.ioReads, readsBefore + 1)
   assert.equal(mw.hostPathLookups, lookupsBefore)
   const [summonA] = mw.agent('session-a').inbox.nextTurn.splice(0, 1)
@@ -1433,16 +1475,21 @@ test('split notifications avoid disk reads on session-only updates and broadcast
     time: 2,
     chunk: { type: 'block-start', index: 1, blockType: 'tool-call' },
   })
-  const snapAReasoning = await readUntil(streamA, (snap) => snap.activity.reasoning === 'Reading M1 carefully.')
-  assert.equal(snapAReasoning.activity.reasoning, 'Reading M1 carefully.')
+  const reasonA1 = await readRawUntil(rawA, stateA, (snap) => snap.activity.reasoning === 'Reading M1 carefully.')
+  assert.equal(reasonA1.event.kind, 'reasoning-delta')
+  if (reasonA1.event.kind === 'reasoning-delta') {
+    assert.equal(reasonA1.event.delta, 'Reading M1 carefully.')
+    assert.equal(reasonA1.event.focus, undefined)
+  }
   assert.equal(mw.ioReads, readsBeforeStream)
   assert.equal(mw.hostPathLookups, lookupsBefore)
 
-  // Session-only inputError on session-a also avoids watcher disk reads and backup lookups
+  // Session-only inputError on session-a emits 'session' without watcher disk reads or backup lookups
   const readsBeforeError = mw.ioReads
   await mw.preStep('session-a', [native(textPart('x'.repeat(20_001)))])
-  const snapAError = await readUntil(streamA, (snap) => snap.inputError?.code === 'text-too-long')
-  assert.deepEqual(snapAError.inputError, { code: 'text-too-long', params: { max: 20_000 } })
+  const errA = await readRawUntil(rawA, stateA, (snap) => snap.inputError?.code === 'text-too-long')
+  assert.equal(errA.event.kind, 'session')
+  assert.deepEqual(errA.snapshot.inputError, { code: 'text-too-long', params: { max: 20_000 } })
   assert.equal(mw.ioReads, readsBeforeError + 2)
   assert.equal(mw.hostPathLookups, lookupsBefore)
 
@@ -1452,16 +1499,41 @@ test('split notifications avoid disk reads on session-only updates and broadcast
   ])
   assert.equal(bStatus, 'quiet')
 
-  // Session-b can concurrently start its own run while session-a is running, also without watcher disk reads
+  // Session-b concurrently starts its own run and advances an independent reasoning cursor
   const readsBeforeSummonB = mw.ioReads
   await mw.host.summon('session-b', ['A1'], signal)
-  const snapBRunning = (await nextBPromise).value
-  assert.equal(snapBRunning.activity.run.kind, 'running')
-  assert.equal(snapBRunning.inputError, undefined)
+  const firstB = await nextBPromise
+  assert.equal(firstB.done, false)
+  assert.equal(firstB.value.kind, 'session')
+  stateB.current = applyWatchEvent(stateB.current, firstB.value)
+  assert.equal(stateB.current?.activity.run.kind, 'running')
+  assert.equal(stateB.current?.inputError, undefined)
   assert.equal(mw.ioReads, readsBeforeSummonB + 1)
   assert.equal(mw.hostPathLookups, lookupsBefore)
 
-  // Workspace mutation via model tool in session-a reloads disk once per watcher and broadcasts to both sessions
+  const [summonB] = mw.agent('session-b').inbox.nextTurn.splice(0, 1)
+  await mw.preStep('session-b', [summonB], () => ({ kind: 'enter', messages: [summonB] }))
+  mw.streamFrame('session-b', {
+    type: 'chunk',
+    attemptId: 'att-b',
+    revision: 1,
+    index: 0,
+    time: 1,
+    chunk: { type: 'reasoning-delta', index: 0, text: 'Stream B token' },
+  })
+  mw.streamFrame('session-b', {
+    type: 'chunk',
+    attemptId: 'att-b',
+    revision: 1,
+    index: 1,
+    time: 2,
+    chunk: { type: 'block-start', index: 1, blockType: 'tool-call' },
+  })
+  const reasonB = await readRawUntil(rawB, stateB, (snap) => snap.activity.reasoning === 'Stream B token')
+  assert.equal(reasonB.event.kind, 'reasoning-delta')
+  assert.equal(stateA.current?.activity.reasoning, 'Reading M1 carefully.')
+
+  // Workspace mutation via model tool in session-a emits 'snapshot' across both sessions
   const readsBeforeAdd = mw.ioReads
   const added = await mw.tools.get('add_annotation')!.execute({
     text: 'Model A note',
@@ -1469,22 +1541,27 @@ test('split notifications avoid disk reads on session-only updates and broadcast
     anchor: null,
   }, mw.exec('session-a', 'c-add')) as any
 
-  const snapAAfterAdd = await readUntil(
-    streamA,
+  const snapAAfterAdd = await readRawUntil(
+    rawA,
+    stateA,
     (snap) => snap.annotations.some((item: any) => item.id === added.id) && snap.activity.turnCreatedIds.includes(added.id),
   )
-  const snapBAfterAdd = await readUntil(streamB, (snap) => snap.annotations.some((item: any) => item.id === added.id))
+  const snapBAfterAdd = await readRawUntil(rawB, stateB, (snap) => snap.annotations.some((item: any) => item.id === added.id))
+  assert.equal(snapAAfterAdd.event.kind, 'snapshot')
+  assert.equal(snapBAfterAdd.event.kind, 'snapshot')
   assert.ok(mw.ioReads >= readsBeforeAdd + 3)
   assert.equal(mw.hostPathLookups, lookupsBefore + 2)
-  assert.deepEqual(snapAAfterAdd.activity.turnCreatedIds, [added.id])
-  assert.deepEqual(snapBAfterAdd.activity.turnCreatedIds, [])
+  assert.deepEqual(snapAAfterAdd.snapshot.activity.turnCreatedIds, [added.id])
+  assert.deepEqual(snapBAfterAdd.snapshot.activity.turnCreatedIds, [])
 
-  // Workspace backup broadcast updates backupState on both watchers
+  // Workspace backup broadcast emits 'snapshot' updates for backupState on both watchers
   await mw.host.mutate('session-a', { kind: 'backupToWorkspace', materialId: m1.id }, signal)
-  const snapABacked = await readUntil(streamA, (snap) => snap.materials[0]?.backupState === 'workspace')
-  const snapBBacked = await readUntil(streamB, (snap) => snap.materials[0]?.backupState === 'workspace')
-  assert.equal(snapABacked.materials[0]?.backupState, 'workspace')
-  assert.equal(snapBBacked.materials[0]?.backupState, 'workspace')
+  const snapABacked = await readRawUntil(rawA, stateA, (snap) => snap.materials[0]?.backupState === 'workspace')
+  const snapBBacked = await readRawUntil(rawB, stateB, (snap) => snap.materials[0]?.backupState === 'workspace')
+  assert.equal(snapABacked.event.kind, 'snapshot')
+  assert.equal(snapBBacked.event.kind, 'snapshot')
+  assert.equal(snapABacked.snapshot.materials[0]?.backupState, 'workspace')
+  assert.equal(snapBBacked.snapshot.materials[0]?.backupState, 'workspace')
 
   mw.turnEnd('session-a', { kind: 'completed' })
   mw.turnEnd('session-b', { kind: 'completed' })

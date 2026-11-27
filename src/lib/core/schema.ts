@@ -168,6 +168,24 @@ export const snapshot = z.strictObject({
   inputError: inputFailure.optional(),
 })
 
+export const watchEvent = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('snapshot'),
+    snapshot,
+  }),
+  z.strictObject({
+    kind: z.literal('session'),
+    activity: liveActivity,
+    inputError: inputFailure.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('reasoning-delta'),
+    runId: id,
+    delta: z.string(),
+    focus: activityFocus.nullable().optional(),
+  }),
+])
+
 export const pdfAssetKind = z.enum(['display', 'worker', 'cmaps', 'standard_fonts'])
 export const pdfAssetName = z.string().min(1).max(128).regex(/^[A-Za-z0-9._-]+$/)
 

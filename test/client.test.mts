@@ -8,6 +8,20 @@ import { WORKBENCH_ERROR_CODES, WorkbenchError } from '../lib/core/errors.js'
 
 let activeEffectSink: (() => void)[] | null = null
 
+function findElements(root: any, pred: (el: any) => boolean, out: any[] = []): any[] {
+  if (!root || typeof root !== 'object') return out
+  if (Array.isArray(root)) {
+    for (const item of root) findElements(item, pred, out)
+    return out
+  }
+  if (pred(root)) out.push(root)
+  if (root.props?.children !== undefined) findElements(root.props.children, pred, out)
+  return out
+}
+
+const hasClass = (cls: string) => (el: any) =>
+  typeof el?.props?.className === 'string' && el.props.className.split(/\s+/).includes(cls)
+
 let moduleEntry: any
 const previousWindow = (globalThis as any).window
 ;(globalThis as any).window = { __ModuleLoader__: { load(entry: unknown) { moduleEntry = entry } } }
@@ -292,18 +306,6 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     ],
   })
   const { AnnotationNode } = await import(`data:text/javascript;base64,${Buffer.from(nodeBundle.outputFiles[0].text).toString('base64')}`)
-  const findElements = (root: any, pred: (el: any) => boolean, out: any[] = []): any[] => {
-    if (!root || typeof root !== 'object') return out
-    if (Array.isArray(root)) {
-      for (const item of root) findElements(item, pred, out)
-      return out
-    }
-    if (pred(root)) out.push(root)
-    if (root.props?.children !== undefined) findElements(root.props.children, pred, out)
-    return out
-  }
-  const hasClass = (cls: string) => (el: any) =>
-    typeof el?.props?.className === 'string' && el.props.className.split(/\s+/).includes(cls)
 
   const expandedMat = {
     id: 'm1', code: 'M1', name: 'paper.pdf', format: 'pdf', mediaType: 'application/pdf',
@@ -773,4 +775,155 @@ test('PdfBitmapCache, MaterialBytesCache, and PriorityRenderQueue manage LRU bud
   queue.notifyResume()
   await Promise.all([pFar, pNear])
   assert.deepEqual(order, ['near', 'far'])
+})
+
+test('createActivityStore isolates reasoning deltas from unrelated UI subscribers and ActivityDrawer collapses cleanly', async () => {
+  const storeBundle = await build({
+    entryPoints: [resolve(import.meta.dirname, '../src/client/canvas/activity-store.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+    plugins: [
+      {
+        name: 'stub-react-sync',
+        setup(b) {
+          b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'stub-react-sync' }))
+          b.onLoad({ filter: /.*/, namespace: 'stub-react-sync' }, () => ({
+            contents: 'export const useSyncExternalStore = (_sub, getSnap) => getSnap();',
+            loader: 'js',
+          }))
+        },
+      },
+    ],
+  })
+  const { createActivityStore } = await import(`data:text/javascript;base64,${Buffer.from(storeBundle.outputFiles[0].text).toString('base64')}`)
+  const store = createActivityStore(20)
+
+  let metaCalls = 0
+  let focusCalls = 0
+  let summaryCalls = 0
+  let reasoningCalls = 0
+  let inputErrorCalls = 0
+  store.subscribeMeta(() => { metaCalls++ })
+  store.subscribeFocus(() => { focusCalls++ })
+  store.subscribeSummary(() => { summaryCalls++ })
+  store.subscribeReasoning(() => { reasoningCalls++ })
+  store.subscribeInputError(() => { inputErrorCalls++ })
+
+  store.update({
+    run: { kind: 'running', id: 'run-1' },
+    reasoning: '',
+    focus: { kind: 'thinking', annotationIds: [] },
+    steps: [],
+    turnCreatedIds: [],
+    turnUpdatedIds: [],
+  })
+  assert.deepEqual({ metaCalls, focusCalls, summaryCalls, reasoningCalls, inputErrorCalls }, {
+    metaCalls: 1, focusCalls: 1, summaryCalls: 1, reasoningCalls: 0, inputErrorCalls: 0,
+  })
+
+  // First non-empty reasoning chunk flips hasReasoning false -> true, so summary notifies once
+  store.applyReasoningDelta('run-1', 'Step 1: ')
+  assert.deepEqual({ metaCalls, focusCalls, summaryCalls, reasoningCalls, inputErrorCalls }, {
+    metaCalls: 1, focusCalls: 1, summaryCalls: 2, reasoningCalls: 1, inputErrorCalls: 0,
+  })
+
+  // Subsequent reasoning chunks with unchanged focus MUST NOT fire meta, focus, summary, or inputError
+  store.applyReasoningDelta('run-1', 'analyze M1 ')
+  store.applyReasoningDelta('run-1', 'and tail trim')
+  assert.deepEqual({ metaCalls, focusCalls, summaryCalls, reasoningCalls, inputErrorCalls }, {
+    metaCalls: 1, focusCalls: 1, summaryCalls: 2, reasoningCalls: 3, inputErrorCalls: 0,
+  })
+  assert.equal(store.getSummary().hasReasoning, true)
+  assert.equal(store.getReasoning().length, 20)
+
+  // Stale runId is ignored cleanly
+  store.applyReasoningDelta('stale-run', 'ignored')
+  assert.equal(reasoningCalls, 3)
+
+  // Check ActivityDrawer isolates expanded reasoning into ActivityDrawerReasoning
+  const overlayBundle = await build({
+    entryPoints: [resolve(import.meta.dirname, '../src/client/canvas/ResonanceOverlay.tsx')],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    external: ['@deepseek-ai/*'],
+    write: false,
+    plugins: [
+      {
+        name: 'stub-react-overlay',
+        setup(b) {
+          b.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, (args) => ({ path: args.path, namespace: 'stub-react-overlay' }))
+          b.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'ui', namespace: 'stub-ui-overlay' }))
+          b.onLoad({ filter: /.*/, namespace: 'stub-react-overlay' }, (args) => ({
+            contents: args.path === 'react'
+              ? [
+                  'export const createContext = (val) => ({ _currentValue: val, Provider: (p) => p.children });',
+                  'export const memo = (fn) => fn;',
+                  'export const useCallback = (fn) => fn;',
+                  'export const useContext = (ctx) => ctx._currentValue;',
+                  'export const useEffect = () => {};',
+                  'export const useMemo = (fn) => fn();',
+                  'export const useRef = (init) => ({ current: init });',
+                  'export const useState = (init) => [globalThis.__overlayExpanded && init === false ? true : init, () => {}];',
+                  'export const useSyncExternalStore = (_sub, getSnap) => getSnap();',
+                ].join('\n')
+              : 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
+            loader: 'js',
+          }))
+          b.onLoad({ filter: /.*/, namespace: 'stub-ui-overlay' }, () => ({
+            contents: [
+              'const Comp = (name) => (props) => ({ type: name, props });',
+              'export const Button = Comp("Button");',
+              'export const IconChevronDownOutlineRegular = Comp("IconChevronDown");',
+              'export const IconChevronUpOutlineRegular = Comp("IconChevronUp");',
+              'export const IconCloseOutlineRegular = Comp("IconClose");',
+              'export const IconStopFillRegular = Comp("IconStop");',
+              'export const IconThinkOutlineRegular = Comp("IconThink");',
+              'export const MarkdownText = Comp("MarkdownText");',
+              'export const StateDot = Comp("StateDot");',
+              'export const TextShimmer = Comp("TextShimmer");',
+            ].join('\n'),
+            loader: 'js',
+          }))
+        },
+      },
+    ],
+  })
+  const { ActivityDrawer } = await import(`data:text/javascript;base64,${Buffer.from(overlayBundle.outputFiles[0].text).toString('base64')}`)
+  const t = (k: string) => k
+  ;(globalThis as any).__overlayExpanded = false
+  const collapsedTree = ActivityDrawer({
+    activityStore: store,
+    dismissedRunId: null,
+    onDismiss: () => {},
+    onStop: async () => {},
+    onJumpToTarget: () => {},
+    t,
+  })
+  assert.equal(findElements(collapsedTree, hasClass('rc-activity-body')).length, 0)
+  assert.equal(
+    findElements(collapsedTree, (el) => typeof el.type === 'function' && findElements(el.type(el.props), hasClass('rc-activity-reasoning')).length > 0).length,
+    0,
+  )
+
+  ;(globalThis as any).__overlayExpanded = true
+  try {
+    const expandedTree = ActivityDrawer({
+      activityStore: store,
+      dismissedRunId: null,
+      onDismiss: () => {},
+      onStop: async () => {},
+      onJumpToTarget: () => {},
+      t,
+    })
+    assert.equal(findElements(expandedTree, hasClass('rc-activity-body')).length, 1)
+    assert.equal(
+      findElements(expandedTree, (el) => typeof el.type === 'function' && findElements(el.type(el.props), hasClass('rc-activity-reasoning')).length > 0).length,
+      1,
+    )
+  } finally {
+    delete (globalThis as any).__overlayExpanded
+  }
 })

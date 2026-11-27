@@ -223,11 +223,113 @@ export interface InputFailure {
   readonly recordedInHistory?: boolean
 }
 
+export const MAX_REASONING_CHARS = 24_000
+
 export interface WorkbenchSnapshot {
   readonly materials: readonly MaterialSummary[]
   readonly annotations: readonly Annotation[]
   readonly activity: LiveActivity
   readonly inputError?: InputFailure
+}
+
+export type WatchEvent =
+  | { readonly kind: 'snapshot'; readonly snapshot: WorkbenchSnapshot }
+  | {
+      readonly kind: 'session'
+      readonly activity: LiveActivity
+      readonly inputError?: InputFailure
+    }
+  | {
+      readonly kind: 'reasoning-delta'
+      readonly runId: string
+      readonly delta: string
+      readonly focus?: ActivityFocus | null
+    }
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/** Structural equality check for `ActivityFocus | null`. */
+export function sameActivityFocus(a: ActivityFocus | null, b: ActivityFocus | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.kind !== b.kind) return false
+  if (!sameIds(a.annotationIds, b.annotationIds)) return false
+  switch (a.kind) {
+    case 'thinking':
+    case 'listing-annotations':
+    case 'listing-materials':
+    case 'writing-annotation':
+    case 'finishing':
+      return true
+    case 'reading-annotations':
+      return sameIds(a.codes, (b as Extract<ActivityFocus, { kind: 'reading-annotations' }>).codes)
+    case 'reading-material': {
+      const other = b as Extract<ActivityFocus, { kind: 'reading-material' }>
+      return a.materialId === other.materialId && a.materialCode === other.materialCode && a.page === other.page
+    }
+    case 'editing-annotation':
+      return a.targetCode === (b as Extract<ActivityFocus, { kind: 'editing-annotation' }>).targetCode
+    case 'flagging-deletion': {
+      const other = b as Extract<ActivityFocus, { kind: 'flagging-deletion' }>
+      return a.targetCode === other.targetCode && a.pending === other.pending
+    }
+  }
+}
+
+/** Structural equality check for `InputFailure | undefined`. */
+export function sameInputFailure(a: InputFailure | undefined, b: InputFailure | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.code !== b.code || a.message !== b.message || a.recordedInHistory !== b.recordedInHistory) return false
+  const ap = a.params
+  const bp = b.params
+  if (ap === bp) return true
+  if (!ap || !bp) return false
+  const aKeys = Object.keys(ap)
+  const bKeys = Object.keys(bp)
+  if (aKeys.length !== bKeys.length) return false
+  for (const key of aKeys) {
+    if (ap[key] !== bp[key]) return false
+  }
+  return true
+}
+
+/** Fold an incoming `WatchEvent` onto the previous committed `WorkbenchSnapshot`. */
+export function applyWatchEvent(
+  prev: WorkbenchSnapshot | null,
+  event: WatchEvent,
+  maxReasoningChars = MAX_REASONING_CHARS,
+): WorkbenchSnapshot | null {
+  if (event.kind === 'snapshot') return event.snapshot
+  if (!prev) return null
+  if (event.kind === 'session') {
+    const base: WorkbenchSnapshot = {
+      materials: prev.materials,
+      annotations: prev.annotations,
+      activity: event.activity,
+    }
+    return event.inputError === undefined ? base : { ...base, inputError: event.inputError }
+  }
+  if (prev.activity.run.kind !== 'running' || prev.activity.run.id !== event.runId) {
+    return prev
+  }
+  const combined = prev.activity.reasoning + event.delta
+  const reasoning = combined.length > maxReasoningChars ? combined.slice(-maxReasoningChars) : combined
+  const focus = event.focus !== undefined ? event.focus : prev.activity.focus
+  return {
+    ...prev,
+    activity: {
+      ...prev.activity,
+      reasoning,
+      focus,
+    },
+  }
 }
 
 export type PdfAssetKind = 'display' | 'worker' | 'cmaps' | 'standard_fonts'
@@ -257,8 +359,8 @@ export type Mutation =
     }
 
 export interface WorkbenchApi {
-  /** Every subscription starts with the latest committed snapshot. */
-  watch(signal: AbortSignal): AsyncIterable<WorkbenchSnapshot>
+  /** Every subscription starts with a `'snapshot'` event containing the latest committed snapshot. */
+  watch(signal: AbortSignal): AsyncIterable<WatchEvent>
   mutate(operation: Mutation): Promise<void>
   readMaterial(materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>
   readPdfAsset(kind: PdfAssetKind, name: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>

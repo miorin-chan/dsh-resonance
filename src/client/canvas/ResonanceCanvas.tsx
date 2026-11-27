@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
   ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
   hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
   READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor, sameAnnotation, sameMaterialSummary,
-  type Anchor, type Annotation, type AnnotationInput, type LiveActivity,
-  type MaterialPresentation, type MaterialSummary, type Mutation, type WorkbenchApi, type WorkbenchSnapshot,
+  type Anchor, type Annotation, type AnnotationInput,
+  type MaterialPresentation, type MaterialSummary, type Mutation, type WorkbenchApi,
 } from '../../lib/core/contract.js'
 import {
   boxIntersectsRect, boxVisibleInViewport, clampZoom, descendantIdsOf, fitBoundsCamera, focusTopReadableCamera,
@@ -28,6 +28,9 @@ import { ReaderFrame, type ReaderFocusRequest } from './ReaderFrame.js'
 import { ReaderToolbar, type ReaderToolbarState } from './ReaderToolbar.js'
 import { ActivityDrawer, ModelFocusNode } from './ResonanceOverlay.js'
 import { SelectionBar } from './SelectionBar.js'
+import {
+  createActivityStore, useActivityFocus, useCanvasActivityMeta, useInputError, type ActivityStore,
+} from './activity-store.js'
 import { createZoomScaleRegistry, ZoomRegistryContext } from './zoom-registry.js'
 
 const EMPTY_MATERIALS: readonly MaterialSummary[] = []
@@ -137,9 +140,9 @@ function saveSessionView(sessionId: string | undefined, state: SessionViewState)
 }
 
 type Connection =
-  | { kind: 'loading'; snapshot: WorkbenchSnapshot | null }
-  | { kind: 'live'; snapshot: WorkbenchSnapshot }
-  | { kind: 'error'; snapshot: WorkbenchSnapshot | null; error?: unknown }
+  | { readonly kind: 'loading'; readonly hasSnapshot: boolean; readonly materials: readonly MaterialSummary[]; readonly annotations: readonly Annotation[] }
+  | { readonly kind: 'live'; readonly hasSnapshot: true; readonly materials: readonly MaterialSummary[]; readonly annotations: readonly Annotation[] }
+  | { readonly kind: 'error'; readonly hasSnapshot: boolean; readonly materials: readonly MaterialSummary[]; readonly annotations: readonly Annotation[]; readonly error?: unknown }
 
 type InlineErrorState =
   | { readonly kind: 'key'; readonly key: WorkbenchKey }
@@ -188,14 +191,180 @@ type UndoEntry =
   | { readonly kind: 'presentMaterial'; readonly materialId: string; readonly before: MaterialPresentation; readonly after: MaterialPresentation; readonly excerpt?: string }
   | { readonly kind: 'deleteAnnotation'; readonly deleted: Annotation; readonly restoredAt?: number }
 
-const IDLE_ACTIVITY: LiveActivity = {
-  run: { kind: 'idle' },
-  reasoning: '',
-  focus: null,
-  steps: [],
-  turnCreatedIds: [],
-  turnUpdatedIds: [],
-}
+const FocusActiveButton = memo(function FocusActiveButton({
+  activityStore,
+  activeSelected,
+  focusedId,
+  annotationAnchorBoxes,
+  annotationBoxes,
+  materialBoxes,
+  materialGeometries,
+  materialsById,
+  viewportSizeRef,
+  getViewportInsets,
+  panToBox,
+  focusMaterialTop,
+  updateCamera,
+  t,
+}: {
+  readonly activityStore: ActivityStore
+  readonly activeSelected: readonly Annotation[]
+  readonly focusedId: string | null
+  readonly annotationAnchorBoxes: ReadonlyMap<string, Box>
+  readonly annotationBoxes: ReadonlyMap<string, Box>
+  readonly materialBoxes: ReadonlyMap<string, Box>
+  readonly materialGeometries: ReadonlyMap<string, MaterialAnchorGeometry>
+  readonly materialsById: ReadonlyMap<string, MaterialSummary>
+  readonly viewportSizeRef: { readonly current: { readonly width: number; readonly height: number } }
+  readonly getViewportInsets: () => ViewportInsets
+  readonly panToBox: (box: Box) => void
+  readonly focusMaterialTop: (box: Box) => void
+  readonly updateCamera: (next: Camera, mode?: 'immediate' | 'interactive') => void
+  readonly t: Translate
+}) {
+  const { run, focus } = useActivityFocus(activityStore)
+
+  const activeFocusBoxes = useMemo(() => {
+    const boxes: Box[] = []
+    if (activeSelected.length > 0) {
+      for (const item of activeSelected) {
+        const b = annotationAnchorBoxes.get(item.id)
+        if (b) boxes.push(b)
+      }
+      return boxes
+    }
+    if (focusedId) {
+      const b = annotationAnchorBoxes.get(focusedId)
+      if (b) return [b]
+    }
+    if (run.kind === 'running' && focus) {
+      if ('materialId' in focus) {
+        const mat = materialsById.get(focus.materialId)
+        let b = mat?.presentation === 'expanded'
+          ? materialBoxes.get(mat.id)
+          : mat?.articleAnnotationId
+            ? annotationBoxes.get(mat.articleAnnotationId)
+            : undefined
+        if (b && mat?.presentation === 'expanded' && 'page' in focus && focus.page !== undefined) {
+          const geom = materialGeometries.get(mat.id)
+          if (geom?.kind === 'pdf') {
+            const pageSlot = geom.pages.get(focus.page)
+            if (pageSlot) {
+              b = { x: b.x + pageSlot.x, y: b.y + geom.headerHeight + pageSlot.y, width: pageSlot.width, height: pageSlot.height }
+            }
+          }
+        }
+        if (b) boxes.push(b)
+      }
+      for (const id of focus.annotationIds) {
+        const b = annotationAnchorBoxes.get(id)
+        if (b) boxes.push(b)
+      }
+    }
+    return boxes
+  }, [activeSelected, focusedId, run.kind, focus, annotationAnchorBoxes, annotationBoxes, materialBoxes, materialGeometries, materialsById])
+
+  const focusActive = useCallback(() => {
+    if (activeFocusBoxes.length === 0) return
+    if (activeFocusBoxes.length === 1) {
+      const only = activeFocusBoxes[0]!
+      if (only.height > 1100) focusMaterialTop(only)
+      else panToBox(only)
+      return
+    }
+    const { width, height } = viewportSizeRef.current
+    if (width <= 0 || height <= 0) return
+    updateCamera(fitBoundsCamera(activeFocusBoxes, width, height, getViewportInsets()), 'immediate')
+  }, [activeFocusBoxes, viewportSizeRef, panToBox, focusMaterialTop, getViewportInsets, updateCamera])
+
+  if (activeFocusBoxes.length === 0) return null
+  return (
+    <Tooltip label={t('focusActive')} portal>
+      <button type="button" className="rc-hud-btn rc-hud-icon-btn" aria-label={t('focusActive')} onClick={focusActive}>
+        <IconGoalOutlineRegular size={14} />
+      </button>
+    </Tooltip>
+  )
+})
+
+const BannerStack = memo(function BannerStack({
+  activityStore,
+  connection,
+  mutationError,
+  deleteToast,
+  undoBusy,
+  onUndo,
+  onDismissDeleteToast,
+  onRetryConnection,
+  onRetryInput,
+  onDismissMutationError,
+  t,
+}: {
+  readonly activityStore: ActivityStore
+  readonly connection: Connection
+  readonly mutationError: { readonly error: unknown; readonly fallback: WorkbenchKey } | null
+  readonly deleteToast: { readonly code: string } | null
+  readonly undoBusy: boolean
+  readonly onUndo: () => Promise<void>
+  readonly onDismissDeleteToast: () => void
+  readonly onRetryConnection: () => void
+  readonly onRetryInput: () => void
+  readonly onDismissMutationError: () => void
+  readonly t: Translate
+}) {
+  const inputError = useInputError(activityStore)
+  if (connection.kind === 'live' && !inputError && !mutationError && !deleteToast) return null
+  return (
+    <div className="rc-banner-stack">
+      {deleteToast && (
+        <div className="rc-banner" role="status">
+          <span>{t('deletedUndoHint', { code: deleteToast.code })}</span>
+          <Button variant="outline" size="sm" disabled={undoBusy} onClick={() => void onUndo()}>
+            {t('undo')}
+          </Button>
+          <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={onDismissDeleteToast}>
+            <IconCloseOutlineRegular size={14} />
+          </button>
+        </div>
+      )}
+      {connection.kind !== 'live' && (
+        <div className="rc-banner rc-banner-top" role={connection.kind === 'error' ? 'alert' : 'status'}>
+          {connection.kind === 'loading' ? (
+            <span>{t('loading')}</span>
+          ) : (
+            <>
+              <span className="rc-error-text">
+                {connection.error !== undefined ? formatWorkbenchError(connection.error, 'watchError', t) : t('watchError')}
+              </span>
+              <Button variant="outline" size="sm" onClick={onRetryConnection}>{t('retry')}</Button>
+            </>
+          )}
+        </div>
+      )}
+
+      {(inputError || mutationError) && (
+        <div className="rc-banner rc-banner-error" role="alert">
+          <span className="rc-error-text">
+            {inputError
+              ? formatInputError(inputError, t)
+              : mutationError
+                ? formatWorkbenchError(mutationError.error, mutationError.fallback, t)
+                : ''}
+          </span>
+          {inputError ? (
+            <Button variant="outline" size="sm" onClick={onRetryInput}>
+              {t('retry')}
+            </Button>
+          ) : (
+            <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={onDismissMutationError}>
+              <IconCloseOutlineRegular size={14} />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+})
 
 function UndoIcon() {
   return (
@@ -249,23 +418,53 @@ function isSpaceInteractiveTarget(target: EventTarget | null): boolean {
     && Boolean(target.closest('button, a, summary, [role="button"], [role="link"]'))
 }
 
-function useWorkbenchWatch(api: WorkbenchApi) {
-  const [connection, setConnection] = useState<Connection>({ kind: 'loading', snapshot: null })
+function useWorkbenchWatch(api: WorkbenchApi, activityStore: ActivityStore) {
+  const [connection, setConnection] = useState<Connection>({
+    kind: 'loading',
+    hasSnapshot: false,
+    materials: EMPTY_MATERIALS,
+    annotations: EMPTY_ANNOTATIONS,
+  })
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     const fail = (error?: unknown) => {
-      if (!signal.aborted) setConnection(({ snapshot }) => ({ kind: 'error', snapshot, error }))
+      if (!signal.aborted) {
+        setConnection((prev) => ({
+          kind: 'error',
+          hasSnapshot: prev.hasSnapshot,
+          materials: prev.materials,
+          annotations: prev.annotations,
+          error,
+        }))
+      }
     }
 
-    setConnection(({ snapshot }) => ({ kind: 'loading', snapshot }))
+    setConnection((prev) => ({
+      kind: 'loading',
+      hasSnapshot: prev.hasSnapshot,
+      materials: prev.materials,
+      annotations: prev.annotations,
+    }))
     void (async () => {
       try {
-        for await (const snapshot of api.watch(signal)) {
+        for await (const event of api.watch(signal)) {
           if (signal.aborted) return
-          setConnection({ kind: 'live', snapshot })
+          if (event.kind === 'snapshot') {
+            activityStore.update(event.snapshot.activity, event.snapshot.inputError)
+            setConnection({
+              kind: 'live',
+              hasSnapshot: true,
+              materials: event.snapshot.materials,
+              annotations: event.snapshot.annotations,
+            })
+          } else if (event.kind === 'session') {
+            activityStore.update(event.activity, event.inputError)
+          } else {
+            activityStore.applyReasoningDelta(event.runId, event.delta, event.focus)
+          }
         }
         fail()
       } catch (error) {
@@ -274,9 +473,9 @@ function useWorkbenchWatch(api: WorkbenchApi) {
     })()
 
     return () => controller.abort()
-  }, [api, attempt])
+  }, [api, activityStore, attempt])
 
-  return { connection, retry: () => setAttempt((n) => n + 1) }
+  return { connection, retry: useCallback(() => setAttempt((n) => n + 1), []) }
 }
 
 function sameBoxRect(
@@ -317,12 +516,13 @@ function sameMaterialGeometry(a: MaterialAnchorGeometry | undefined, b: Material
 
 export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const cachedView = sessionId ? sessionViewCache.get(sessionId) : undefined
-  const { connection, retry } = useWorkbenchWatch(api)
-  const snapshot = connection.snapshot
+  const activityStore = useMemo(() => createActivityStore(), [api])
+  const { connection, retry } = useWorkbenchWatch(api, activityStore)
+  const activityMeta = useCanvasActivityMeta(activityStore)
   const ready = connection.kind === 'live'
-  const rawMaterials = snapshot?.materials ?? EMPTY_MATERIALS
-  const rawAnnotations = snapshot?.annotations ?? EMPTY_ANNOTATIONS
-  const activity = snapshot?.activity ?? IDLE_ACTIVITY
+  const hasSnapshot = connection.hasSnapshot
+  const rawMaterials = connection.materials
+  const rawAnnotations = connection.annotations
 
   const prevMaterialsMapRef = useRef(new Map<string, MaterialSummary>())
   const prevMaterialsListRef = useRef<readonly MaterialSummary[]>(EMPTY_MATERIALS)
@@ -1137,7 +1337,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [])
 
   useEffect(() => {
-    if (!snapshot) return
+    if (!hasSnapshot) return
     const prevMats = seenMaterialIdsRef.current
     const prevAnns = seenAnnotationIdsRef.current
     if (!prevMats || !prevAnns) {
@@ -1178,7 +1378,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       : fitBoundsCamera(boxes, viewportSize.width, viewportSize.height, getViewportInsets())
     updateCamera(nextCam, 'immediate')
     saveSessionView(sessionId, { camera: nextCam, didAutoFit: true, dismissedRunId })
-  }, [snapshot, materials, annotations, viewportSize.width, viewportSize.height, materialBoxes, annotationBoxes, getViewportInsets, panToBox, focusMaterialTop, updateCamera, sessionId, dismissedRunId])
+  }, [hasSnapshot, materials, annotations, viewportSize.width, viewportSize.height, materialBoxes, annotationBoxes, getViewportInsets, panToBox, focusMaterialTop, updateCamera, sessionId, dismissedRunId])
 
   useEffect(() => {
     const el = viewportRef.current
@@ -2195,59 +2395,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
   }, [showDeleteToast])
 
-  const activeFocusBoxes = useMemo(() => {
-    const boxes: Box[] = []
-    if (activeSelected.length > 0) {
-      for (const item of activeSelected) {
-        const b = annotationAnchorBoxes.get(item.id)
-        if (b) boxes.push(b)
-      }
-      return boxes
-    }
-    if (focusedId) {
-      const b = annotationAnchorBoxes.get(focusedId)
-      if (b) return [b]
-    }
-    if (activity.run.kind === 'running' && activity.focus) {
-      if ('materialId' in activity.focus) {
-        const mat = materialsById.get(activity.focus.materialId)
-        let b = mat?.presentation === 'expanded'
-          ? materialBoxes.get(mat.id)
-          : mat?.articleAnnotationId
-            ? annotationBoxes.get(mat.articleAnnotationId)
-            : undefined
-        if (b && mat?.presentation === 'expanded' && 'page' in activity.focus && activity.focus.page !== undefined) {
-          const geom = materialGeometries.get(mat.id)
-          if (geom?.kind === 'pdf') {
-            const pageSlot = geom.pages.get(activity.focus.page)
-            if (pageSlot) {
-              b = { x: b.x + pageSlot.x, y: b.y + geom.headerHeight + pageSlot.y, width: pageSlot.width, height: pageSlot.height }
-            }
-          }
-        }
-        if (b) boxes.push(b)
-      }
-      for (const id of activity.focus.annotationIds) {
-        const b = annotationAnchorBoxes.get(id)
-        if (b) boxes.push(b)
-      }
-    }
-    return boxes
-  }, [activeSelected, focusedId, activity.run.kind, activity.focus, annotationAnchorBoxes, annotationBoxes, materialBoxes, materialGeometries, materialsById])
-
-  const focusActive = useCallback(() => {
-    if (activeFocusBoxes.length === 0) return
-    if (activeFocusBoxes.length === 1) {
-      const only = activeFocusBoxes[0]!
-      if (only.height > 1100) focusMaterialTop(only)
-      else panToBox(only)
-      return
-    }
-    const { width, height } = viewportSizeRef.current
-    if (width <= 0 || height <= 0) return
-    updateCamera(fitBoundsCamera(activeFocusBoxes, width, height, getViewportInsets()), 'immediate')
-  }, [activeFocusBoxes, panToBox, focusMaterialTop, getViewportInsets, updateCamera])
-
   const handleTidyLayout = useCallback(async () => {
     if (!ready || (materials.length === 0 && annotations.length === 0)) return
     const before: TidyLayoutPlan = {
@@ -2296,14 +2443,17 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
   }, [ready, materials, annotations, measuredHeights, materialHeights, materialGeometries, materialsById, runMutation, pushUndo, getViewportInsets, updateCamera])
 
-  const createdTurnSet = useMemo(() => new Set(activity.turnCreatedIds), [activity.turnCreatedIds])
-  const updatedTurnSet = useMemo(() => new Set(activity.turnUpdatedIds), [activity.turnUpdatedIds])
+  const createdTurnSet = useMemo(() => new Set(activityMeta.turnCreatedIds), [activityMeta.turnCreatedIds])
+  const updatedTurnSet = useMemo(() => new Set(activityMeta.turnUpdatedIds), [activityMeta.turnUpdatedIds])
   const turnAnnotationSet = useMemo(
-    () => new Set([...activity.turnCreatedIds, ...activity.turnUpdatedIds]),
-    [activity.turnCreatedIds, activity.turnUpdatedIds],
+    () => new Set([...activityMeta.turnCreatedIds, ...activityMeta.turnUpdatedIds]),
+    [activityMeta.turnCreatedIds, activityMeta.turnUpdatedIds],
   )
+  const activeSelectedIds = useMemo(() => activeSelected.map((a) => a.id), [activeSelected])
+  const fallbackAnnotationIds = lastSummonIds.length > 0 ? lastSummonIds : activeSelectedIds
+  const running = activityMeta.run.kind === 'running'
   const isEmpty = ready && materials.length === 0 && annotations.length === 0
-  const activityVisible = activity.run.kind !== 'idle' && (activity.run.kind === 'running' || dismissedRunId !== activity.run.id)
+  const activityVisible = activityMeta.run.kind !== 'idle' && (running || dismissedRunId !== activityMeta.run.id)
   const showComposerHint = !isEmpty && ready && !composerHintDismissed && activeSelected.length === 0 && !selecting && !activityVisible
 
   const prevLineageByMatRef = useRef(new Map<string, ReadonlySet<string>>())
@@ -2349,12 +2499,12 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           }}
         >
           <ModelFocusNode
-            activity={activity}
+            activityStore={activityStore}
             materialsById={materialsById}
             materialBoxes={materialBoxes}
             materialGeometries={materialGeometries}
             annotationBoxes={annotationAnchorBoxes}
-            fallbackAnnotationIds={lastSummonIds.length > 0 ? lastSummonIds : activeSelected.map((a) => a.id)}
+            fallbackAnnotationIds={fallbackAnnotationIds}
             t={t}
           />
 
@@ -2382,7 +2532,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 front={frontMaterialId === material.id}
                 selecting={selecting}
                 busy={!ready}
-                running={activity.run.kind === 'running'}
+                running={running}
                 camera={material.format === 'pdf' ? camera : null}
                 viewportSize={material.format === 'pdf' ? viewportSize : null}
                 isCameraMovingRef={material.format === 'pdf' ? cameraMovingRef : undefined}
@@ -2470,7 +2620,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 showMaterialCode={showMaterialCode}
                 sourceTargetActive={sourceTargetActive}
                 busy={!ready}
-                running={activity.run.kind === 'running'}
+                running={running}
                 getReplyOptions={getReplyOptions}
                 onSelectToggle={handleSelectToggle}
                 onFocus={handleAnnotationFocus}
@@ -2707,13 +2857,22 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 <IconFullscreenOutlineRegular size={14} />
               </button>
             </Tooltip>
-            {activeFocusBoxes.length > 0 && (
-              <Tooltip label={t('focusActive')} portal>
-                <button type="button" className="rc-hud-btn rc-hud-icon-btn" aria-label={t('focusActive')} onClick={focusActive}>
-                  <IconGoalOutlineRegular size={14} />
-                </button>
-              </Tooltip>
-            )}
+            <FocusActiveButton
+              activityStore={activityStore}
+              activeSelected={activeSelected}
+              focusedId={focusedId}
+              annotationAnchorBoxes={annotationAnchorBoxes}
+              annotationBoxes={annotationBoxes}
+              materialBoxes={materialBoxes}
+              materialGeometries={materialGeometries}
+              materialsById={materialsById}
+              viewportSizeRef={viewportSizeRef}
+              getViewportInsets={getViewportInsets}
+              panToBox={panToBox}
+              focusMaterialTop={focusMaterialTop}
+              updateCamera={updateCamera}
+              t={t}
+            />
           </div>
         </div>
 
@@ -2805,56 +2964,19 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           />
         )}
 
-        {(connection.kind !== 'live' || snapshot?.inputError || mutationError || deleteToast) && (
-          <div className="rc-banner-stack">
-            {deleteToast && (
-              <div className="rc-banner" role="status">
-                <span>{t('deletedUndoHint', { code: deleteToast.code })}</span>
-                <Button variant="outline" size="sm" disabled={undoBusy} onClick={() => void handleUndo()}>
-                  {t('undo')}
-                </Button>
-                <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => setDeleteToast(null)}>
-                  <IconCloseOutlineRegular size={14} />
-                </button>
-              </div>
-            )}
-            {connection.kind !== 'live' && (
-              <div className="rc-banner rc-banner-top" role={connection.kind === 'error' ? 'alert' : 'status'}>
-                {connection.kind === 'loading' ? (
-                  <span>{t('loading')}</span>
-                ) : (
-                  <>
-                    <span className="rc-error-text">
-                      {connection.error !== undefined ? formatWorkbenchError(connection.error, 'watchError', t) : t('watchError')}
-                    </span>
-                    <Button variant="outline" size="sm" onClick={retry}>{t('retry')}</Button>
-                  </>
-                )}
-              </div>
-            )}
-
-            {(snapshot?.inputError || mutationError) && (
-              <div className="rc-banner rc-banner-error" role="alert">
-                <span className="rc-error-text">
-                  {snapshot?.inputError
-                    ? formatInputError(snapshot.inputError, t)
-                    : mutationError
-                      ? formatWorkbenchError(mutationError.error, mutationError.fallback, t)
-                      : ''}
-                </span>
-                {snapshot?.inputError ? (
-                  <Button variant="outline" size="sm" onClick={() => void runMutation({ kind: 'retryInput' })}>
-                    {t('retry')}
-                  </Button>
-                ) : (
-                  <button type="button" className="rc-icon-btn" aria-label={t('dismiss')} onClick={() => setMutationError(null)}>
-                    <IconCloseOutlineRegular size={14} />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+        <BannerStack
+          activityStore={activityStore}
+          connection={connection}
+          mutationError={mutationError}
+          deleteToast={deleteToast}
+          undoBusy={undoBusy}
+          onUndo={handleUndo}
+          onDismissDeleteToast={() => setDeleteToast(null)}
+          onRetryConnection={retry}
+          onRetryInput={() => void runMutation({ kind: 'retryInput' })}
+          onDismissMutationError={() => setMutationError(null)}
+          t={t}
+        />
 
         {isEmpty && (
           <div className="rc-empty-state">
@@ -2883,7 +3005,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           <SelectionBar
             selected={activeSelected}
             selecting={selecting}
-            running={activity.run.kind === 'running'}
+            running={running}
             summonError={summonError ? formatWorkbenchError(summonError.error, 'summonError', t) : null}
             onSummon={handleSummon}
             onReplySelection={async (ids, text) => {
@@ -2897,7 +3019,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             t={t}
           />
           <ActivityDrawer
-            activity={activity}
+            activityStore={activityStore}
             dismissedRunId={dismissedRunId}
             onDismiss={(id) => setDismissedRunId(id)}
             onStop={async () => {

@@ -1,11 +1,33 @@
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
-import type { ActivityFocus, ActivityStep, ActivityStepDetail, LiveActivity, RunState } from '../core/contract.js'
+import {
+  MAX_REASONING_CHARS, sameActivityFocus,
+  type ActivityFocus, type ActivityStep, type ActivityStepDetail, type LiveActivity, type RunState,
+} from '../core/contract.js'
 import type { WorkbenchErrorCode, WorkbenchErrorParams } from '../core/errors.js'
 
-const MAX_REASONING_CHARS = 24_000
+export { MAX_REASONING_CHARS }
+
 const MAX_STEPS = 32
 const STREAM_NOTIFY_MS = 80
+
+export interface ActivityCursor {
+  readonly runId: string | null
+  readonly structureVersion: number
+  readonly reasoningSeq: number
+  readonly focus: ActivityFocus | null
+}
+
+export type ActivityWatchDelta =
+  | { readonly kind: 'none'; readonly cursor: ActivityCursor }
+  | { readonly kind: 'session'; readonly activity: LiveActivity; readonly cursor: ActivityCursor }
+  | {
+      readonly kind: 'reasoning-delta'
+      readonly runId: string
+      readonly delta: string
+      readonly focus?: ActivityFocus | null
+      readonly cursor: ActivityCursor
+    }
 
 interface MutableActivity {
   run: RunState
@@ -14,9 +36,11 @@ interface MutableActivity {
   steps: ActivityStep[]
   turnCreatedIds: string[]
   turnUpdatedIds: string[]
+  structureVersion: number
+  reasoningSeq: number
 }
 
-function idleActivity(): MutableActivity {
+function idleMutable(): MutableActivity {
   return {
     run: { kind: 'idle' },
     reasoning: '',
@@ -24,25 +48,74 @@ function idleActivity(): MutableActivity {
     steps: [],
     turnCreatedIds: [],
     turnUpdatedIds: [],
+    structureVersion: 0,
+    reasoningSeq: 0,
+  }
+}
+
+function toSnapshot(state: MutableActivity): LiveActivity {
+  return {
+    run: state.run,
+    reasoning: state.reasoning,
+    focus: state.focus,
+    steps: [...state.steps],
+    turnCreatedIds: [...state.turnCreatedIds],
+    turnUpdatedIds: [...state.turnUpdatedIds],
+  }
+}
+
+function toCursor(state: MutableActivity): ActivityCursor {
+  return {
+    runId: state.run.kind === 'idle' ? null : state.run.id,
+    structureVersion: state.structureVersion,
+    reasoningSeq: state.reasoningSeq,
+    focus: state.focus,
   }
 }
 
 export class ActivityTracker {
   private readonly sessions = new Map<string, MutableActivity>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private nextVersion = 1
 
   constructor(private readonly notify: (sessionId: string) => void) {}
 
   snapshot(sessionId: string): LiveActivity {
     const state = this.sessions.get(sessionId)
-    if (!state) return idleActivity()
+    return state ? toSnapshot(state) : toSnapshot(idleMutable())
+  }
+
+  snapshotWithCursor(sessionId: string): { readonly activity: LiveActivity; readonly cursor: ActivityCursor } {
+    const state = this.sessions.get(sessionId) ?? idleMutable()
+    return { activity: toSnapshot(state), cursor: toCursor(state) }
+  }
+
+  /** Compute either a structural session snapshot or a compact reasoning delta relative to a watcher cursor. */
+  readForWatcher(sessionId: string, cursor: ActivityCursor | null): ActivityWatchDelta {
+    const state = this.sessions.get(sessionId) ?? idleMutable()
+    const currentCursor = toCursor(state)
+    if (
+      !cursor
+      || cursor.structureVersion !== state.structureVersion
+      || cursor.runId !== currentCursor.runId
+      || cursor.reasoningSeq > state.reasoningSeq
+    ) {
+      return { kind: 'session', activity: toSnapshot(state), cursor: currentCursor }
+    }
+    const unseen = state.reasoningSeq - cursor.reasoningSeq
+    const focusChanged = !sameActivityFocus(cursor.focus, state.focus)
+    if (unseen === 0 && !focusChanged) {
+      return { kind: 'none', cursor: currentCursor }
+    }
+    if (unseen > state.reasoning.length || state.run.kind !== 'running') {
+      return { kind: 'session', activity: toSnapshot(state), cursor: currentCursor }
+    }
     return {
-      run: state.run,
-      reasoning: state.reasoning,
-      focus: state.focus,
-      steps: [...state.steps],
-      turnCreatedIds: [...state.turnCreatedIds],
-      turnUpdatedIds: [...state.turnUpdatedIds],
+      kind: 'reasoning-delta',
+      runId: state.run.id,
+      delta: unseen === 0 ? '' : state.reasoning.slice(-unseen),
+      ...(focusChanged ? { focus: state.focus } : {}),
+      cursor: currentCursor,
     }
   }
 
@@ -55,6 +128,8 @@ export class ActivityTracker {
       steps: [],
       turnCreatedIds: [],
       turnUpdatedIds: [],
+      structureVersion: this.nextVersion++,
+      reasoningSeq: 0,
     })
     this.notify(sessionId)
   }
@@ -63,6 +138,7 @@ export class ActivityTracker {
     const state = this.sessions.get(sessionId)
     if (!state || state.run.kind !== 'running' || frame.type !== 'chunk') return
     if (frame.chunk.type === 'reasoning-delta') {
+      state.reasoningSeq += frame.chunk.text.length
       const combined = state.reasoning + frame.chunk.text
       state.reasoning = combined.length > MAX_REASONING_CHARS ? combined.slice(-MAX_REASONING_CHARS) : combined
       if (!state.steps.some((step) => step.status === 'running')) {
@@ -81,6 +157,7 @@ export class ActivityTracker {
     const state = this.ensureSession(sessionId)
     state.steps = [...state.steps.slice(-(MAX_STEPS - 1)), { ...step, status: 'running' }]
     state.focus = focus
+    state.structureVersion = this.nextVersion++
     this.notify(sessionId)
   }
 
@@ -120,6 +197,7 @@ export class ActivityTracker {
     if (!state.steps.some((step) => step.status === 'running') && state.run.kind === 'running') {
       state.focus = { kind: 'thinking', annotationIds: [] }
     }
+    state.structureVersion = this.nextVersion++
     this.notify(sessionId)
   }
 
@@ -131,6 +209,7 @@ export class ActivityTracker {
     state.steps = state.steps.map((step) => (
       step.status === 'running' ? { ...step, status: run.kind === 'completed' ? 'done' : 'error' } : step
     ))
+    state.structureVersion = this.nextVersion++
     this.notify(sessionId)
   }
 
@@ -142,7 +221,7 @@ export class ActivityTracker {
   private ensureSession(sessionId: string): MutableActivity {
     let state = this.sessions.get(sessionId)
     if (!state) {
-      state = idleActivity()
+      state = idleMutable()
       this.sessions.set(sessionId, state)
     }
     return state

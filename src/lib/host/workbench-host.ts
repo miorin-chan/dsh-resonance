@@ -9,7 +9,7 @@ import type { GenerateOptions, MessageId, StreamChunk, UserMessage } from '@deep
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { MAX_FILES, MAX_TEXT, PRESET, type Annotation, type AnnotationInput, type InputFailure, type MaterialCode, type PdfAssetKind, type RunState } from '../core/contract.js'
+import { MAX_FILES, MAX_TEXT, PRESET, sameInputFailure, type Annotation, type AnnotationInput, type InputFailure, type MaterialCode, type PdfAssetKind, type RunState, type WatchEvent } from '../core/contract.js'
 import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, addMaterial, applyLayout, checkAnnotation, deleteAnnotation, editAnnotation,
@@ -19,7 +19,7 @@ import {
 import { applyResolvedMentions, scanFileMentions } from '../core/mentions.js'
 import { mutation, type WorkbenchRecord } from '../core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from '../core/turn.js'
-import { ActivityTracker } from './activity.js'
+import { ActivityTracker, type ActivityCursor } from './activity.js'
 import {
   backupMaterialToWorkspace, describeFile, describeImage, ingestHostFile,
   inspectMaterialBackupState, readOriginal, removeMaterialWorkspaceBackup, resolveCandidateFile,
@@ -84,12 +84,34 @@ export class WorkbenchHost {
     return result.agent
   }
 
-  async *watch(id: SessionId, signal: AbortSignal) {
+  async *watch(id: SessionId, signal: AbortSignal): AsyncIterable<WatchEvent> {
     const cwd = await this.assertSession(id, signal)
     yield* this.store.watch(id, cwd, () => {
-      const activity = this.activity.snapshot(id)
-      const inputError = this.inputFailures.get(id)?.values().next().value
-      return inputError === undefined ? { activity } : { activity, inputError }
+      let cursor: ActivityCursor | null = null
+      let lastError: InputFailure | undefined
+      return (full) => {
+        const inputError = this.inputFailures.get(id)?.values().next().value
+        const errorChanged = !sameInputFailure(lastError, inputError)
+        if (full || errorChanged) {
+          const snap = this.activity.snapshotWithCursor(id)
+          cursor = snap.cursor
+          lastError = inputError
+          return inputError === undefined
+            ? { kind: 'session', activity: snap.activity }
+            : { kind: 'session', activity: snap.activity, inputError }
+        }
+        const delta = this.activity.readForWatcher(id, cursor)
+        cursor = delta.cursor
+        if (delta.kind === 'none') return null
+        if (delta.kind === 'session') {
+          return inputError === undefined
+            ? { kind: 'session', activity: delta.activity }
+            : { kind: 'session', activity: delta.activity, inputError }
+        }
+        return delta.focus !== undefined
+          ? { kind: 'reasoning-delta', runId: delta.runId, delta: delta.delta, focus: delta.focus }
+          : { kind: 'reasoning-delta', runId: delta.runId, delta: delta.delta }
+      }
     }, signal, (material) => inspectMaterialBackupState(this.ctx.attachments, material, cwd))
   }
 
