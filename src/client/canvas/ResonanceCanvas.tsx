@@ -344,7 +344,15 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const cameraRafRef = useRef(0)
   const cameraMovingRef = useRef(false)
   const cameraSettleTimerRef = useRef<number | undefined>(undefined)
+  const cameraSettleListenersRef = useRef(new Set<() => void>())
   const lastInteractiveSyncRef = useRef(0)
+
+  const subscribeCameraSettle = useCallback((listener: () => void) => {
+    cameraSettleListenersRef.current.add(listener)
+    return () => {
+      cameraSettleListenersRef.current.delete(listener)
+    }
+  }, [])
 
   const viewportRef = useRef<HTMLDivElement>(null)
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 })
@@ -890,6 +898,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       if (sectionRef.current) delete sectionRef.current.dataset.moving
       committedCameraRef.current = next
       setCamera(next)
+      for (const listener of cameraSettleListenersRef.current) listener()
       return
     }
     cameraMovingRef.current = true
@@ -911,6 +920,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       applyCameraToDom(cameraRef.current, false)
       committedCameraRef.current = cameraRef.current
       setCamera(cameraRef.current)
+      for (const listener of cameraSettleListenersRef.current) listener()
     }, 140)
   }, [applyCameraToDom])
 
@@ -2165,6 +2175,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 running={activity.run.kind === 'running'}
                 camera={material.format === 'pdf' ? camera : null}
                 viewportSize={material.format === 'pdf' ? viewportSize : null}
+                isCameraMovingRef={material.format === 'pdf' ? cameraMovingRef : undefined}
+                onCameraSettleSubscribe={material.format === 'pdf' ? subscribeCameraSettle : undefined}
                 readMaterial={api.readMaterial}
                 readPdfAsset={api.readPdfAsset}
                 onReplaceMaterial={api.replaceMaterial}

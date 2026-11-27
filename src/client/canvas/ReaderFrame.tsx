@@ -7,9 +7,10 @@ import {
 } from '../../lib/core/contract.js'
 import { classifyWorkbenchError } from '../../lib/core/errors.js'
 import {
-  boxIntersectsRect, computePdfPageLayout, effectivePdfRenderZoom, findPageSearchMatches,
-  findTextAnchorMatch, screenToWorld, shouldMountPdfTextLayer, shouldRenderPdfBitmap, visibleWorldRect,
-  type Camera, type MaterialAnchorGeometry, type PdfSearchMatch,
+  boxIntersectsRect, computePdfCanvasDimensions, computePdfPageLayout, computePdfPageVisibility,
+  effectivePdfRenderZoom, findPageSearchMatches, findTextAnchorMatch, PDF_MAX_CANVAS_AXIS,
+  PDF_MAX_CANVAS_PIXELS, screenToWorld, shouldMountPdfTextLayer, shouldRenderPdfBitmap,
+  visibleWorldRect, type Camera, type MaterialAnchorGeometry, type PdfSearchMatch,
 } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 import {
@@ -19,7 +20,10 @@ import {
   ImageLightbox, MarkdownText, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
-import { createPdfDataFactory, loadPdfRuntime, type PdfJsModule } from './pdf-runtime.js'
+import {
+  createPdfDataFactory, loadPdfRuntime, materialBytesCache, pdfBitmapCache, PriorityRenderQueue,
+  type PdfJsModule,
+} from './pdf-runtime.js'
 import type { FlatOutlineItem, ReaderToolbarState } from './ReaderToolbar.js'
 
 export interface ReaderFocusRequest {
@@ -49,6 +53,8 @@ export interface ReaderFrameProps {
   readonly running?: boolean
   readonly camera: Camera | null
   readonly viewportSize: { readonly width: number; readonly height: number } | null
+  readonly isCameraMovingRef?: RefObject<boolean>
+  readonly onCameraSettleSubscribe?: (listener: () => void) => () => void
   readonly readMaterial: WorkbenchApi['readMaterial']
   readonly readPdfAsset: WorkbenchApi['readPdfAsset']
   onReplaceMaterial(materialId: string, file: File): Promise<void>
@@ -90,35 +96,12 @@ type Content =
   | { kind: 'error'; url?: string }
 
 const PDF_RECT_LIMIT = 200
-const MAX_CANVAS_AXIS = 8192
-const MAX_CANVAS_PIXELS = 16 * 1024 * 1024
+const MAX_CANVAS_AXIS = PDF_MAX_CANVAS_AXIS
+const MAX_CANVAS_PIXELS = PDF_MAX_CANVAS_PIXELS
 const EMPTY_ANNOTATIONS: readonly Annotation[] = []
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 const DEFAULT_CAMERA: Camera = { x: 0, y: 0, zoom: 1 }
 const EMPTY_VIEWPORT = { width: 0, height: 0 } as const
-
-function createRenderQueue(concurrency = 2) {
-  let active = 0
-  const waiters: (() => void)[] = []
-  return {
-    async acquire(): Promise<() => void> {
-      if (active >= concurrency) {
-        await new Promise<void>((resolve) => waiters.push(resolve))
-      }
-      active++
-      let released = false
-      return () => {
-        if (released) return
-        released = true
-        active--
-        const next = waiters.shift()
-        if (next) next()
-      }
-    },
-  }
-}
-
-type PdfRenderQueue = ReturnType<typeof createRenderQueue>
 
 function rasterMime(bytes: Uint8Array): string | null {
   const has = (signature: number[], offset = 0) => signature.every((value, index) => bytes[offset + index] === value)
@@ -357,7 +340,7 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
     focusedAnnotationId, selectedIds, lineageActiveIds,
     sourceHighlightAnnotationId = null, pulsedAnnotationId = null,
     focusRequest, dim, front, selecting = false, busy = false, running = false,
-    camera, viewportSize, readMaterial, readPdfAsset,
+    camera, viewportSize, isCameraMovingRef, onCameraSettleSubscribe, readMaterial, readPdfAsset,
     onReplaceMaterial, onInteract, onStartMove, onStartResize, onStepWidth,
     onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
     onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation,
@@ -418,12 +401,21 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
   useEffect(() => {
     const lifetime = new AbortController()
     let url: string | undefined
-    setContent(null)
-    bodyGeomRef.current = null
+    const cacheKey = `${material.id}:${material.bytes}:${material.name}:${material.mediaType}`
+    if (reloadSeq > 0) {
+      materialBytesCache.deleteByMaterialId(material.id)
+      pdfBitmapCache.clearDoc(material.id)
+    }
+    const cachedBytes = reloadSeq === 0 && material.backupState !== 'missing' ? materialBytesCache.get(cacheKey) : undefined
+    if (!cachedBytes) {
+      setContent(null)
+      bodyGeomRef.current = null
+    }
     void (async () => {
       try {
-        const bytes = await readMaterial(material.id, lifetime.signal)
+        const bytes = cachedBytes ?? await readMaterial(material.id, lifetime.signal)
         if (lifetime.signal.aborted) return
+        if (!cachedBytes) materialBytesCache.set(cacheKey, material.id, bytes)
         const mime = material.format === 'image' ? rasterMime(bytes) : null
         url = URL.createObjectURL(new Blob([bytes], { type: mime ?? 'application/octet-stream' }))
         if (material.format === 'text' || material.format === 'markdown') {
@@ -726,6 +718,8 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
             headerHeight={headerHeight}
             camera={camera}
             viewportSize={viewportSize}
+            isCameraMovingRef={isCameraMovingRef}
+            onCameraSettleSubscribe={onCameraSettleSubscribe}
             annotations={ownAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
@@ -1469,6 +1463,7 @@ function findTextLayerMatchRects(
 
 const PdfViewer = memo(function PdfViewer({
   material, bytes, readerX, readerY, readerWidth, headerHeight, camera, viewportSize,
+  isCameraMovingRef, onCameraSettleSubscribe,
   annotations, focusedAnnotationId, selectedIds, lineageActiveIds, pulsedAnnotationId, focusRequest,
   selecting, busy, running, readPdfAsset,
   onCreateAnchor, onFocusAnnotation, onSelectToggle, onHoverAnnotation,
@@ -1483,6 +1478,8 @@ const PdfViewer = memo(function PdfViewer({
   headerHeight: number
   camera: Camera | null
   viewportSize: { readonly width: number; readonly height: number } | null
+  isCameraMovingRef?: RefObject<boolean>
+  onCameraSettleSubscribe?: (listener: () => void) => () => void
   annotations: readonly Annotation[]
   focusedAnnotationId: string | null
   selectedIds: ReadonlySet<string>
@@ -1607,7 +1604,7 @@ const PdfViewer = memo(function PdfViewer({
           standardFontDataUrl: 'standard_fonts/',
           BinaryDataFactory,
           maxImageSize: MAX_CANVAS_PIXELS,
-          disableFontFace: true,
+          disableFontFace: false,
           useSystemFonts: true,
         })
         const document = await task.promise
@@ -1898,7 +1895,22 @@ const PdfViewer = memo(function PdfViewer({
     searchOpen, searchQuery, searchMatches, activeMatchIdx, searchIndexing, regionMode,
   ])
 
-  const renderQueue = useMemo(() => createRenderQueue(2), [pdf])
+  const renderQueue = useMemo(
+    () => new PriorityRenderQueue({ concurrency: 1, isPaused: () => isCameraMovingRef?.current === true }),
+    [pdf, isCameraMovingRef],
+  )
+  const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null)
+
+  useEffect(() => onCameraSettleSubscribe?.(() => renderQueue.notifyResume()), [onCameraSettleSubscribe, renderQueue])
+
+  useEffect(() => () => {
+    const scratch = scratchCanvasRef.current
+    if (scratch) {
+      scratch.width = 0
+      scratch.height = 0
+      scratchCanvasRef.current = null
+    }
+  }, [])
 
   const prevPageAnnsRef = useRef(new Map<number, readonly Annotation[]>())
   const annotationsByPage = useMemo(() => {
@@ -1974,10 +1986,15 @@ const PdfViewer = memo(function PdfViewer({
   const activeMatch = searchOpen && searchMatches.length > 0 ? searchMatches[activeMatchIdx] : undefined
   const activeQuery = searchOpen ? searchQuery.trim() : ''
   const hasSearchQuery = activeQuery.length > 0
-  const padScreen = activeCamera.zoom < 0.5 ? 120 : 420
-  const paddedVisibleWorld = activeViewport.width > 0 && activeViewport.height > 0
-    ? visibleWorldRect(activeViewport.width, activeViewport.height, activeCamera, padScreen)
+  const enterPad = activeCamera.zoom < 0.5 ? 160 : 420
+  const keepPad = activeCamera.zoom < 0.5 ? 480 : 1200
+  const enterWorld = activeViewport.width > 0 && activeViewport.height > 0
+    ? visibleWorldRect(activeViewport.width, activeViewport.height, activeCamera, enterPad)
     : null
+  const keepWorld = activeViewport.width > 0 && activeViewport.height > 0
+    ? visibleWorldRect(activeViewport.width, activeViewport.height, activeCamera, keepPad)
+    : null
+  const docCacheKey = `${material.id}:${material.bytes}`
 
   return (
     <div
@@ -1999,17 +2016,13 @@ const PdfViewer = memo(function PdfViewer({
       )}
       {layout.pages.map((slot) => {
         const pageNumber = slot.page
-        const pageWorldBox: Box = {
-          x: readerX + slot.x,
-          y: readerY + headerHeight + slot.surfaceY,
-          width: slot.width,
-          height: slot.height,
-        }
-        const inViewport = paddedVisibleWorld
-          ? boxIntersectsRect(pageWorldBox, paddedVisibleWorld)
-          : pageNumber <= 2
+        const visibility = enterWorld && keepWorld
+          ? computePdfPageVisibility(slot, readerX, readerY, headerHeight, enterWorld, keepWorld)
+          : { inEnter: pageNumber <= 2, inKeep: pageNumber <= 2, centerDistSq: pageNumber }
+        const inViewport = visibility.inEnter
         const pageScreenWidth = slot.width * activeCamera.zoom
         const renderBitmap = inViewport && shouldRenderPdfBitmap(pageScreenWidth, hasSearchQuery)
+        const keepBitmap = visibility.inKeep && shouldRenderPdfBitmap(pageScreenWidth, hasSearchQuery)
         const pageActiveForText = activeTextPage === pageNumber || selectedPageInfo?.page === pageNumber
         const enableTextLayer = renderBitmap && shouldMountPdfTextLayer(pageScreenWidth, pageActiveForText, hasSearchQuery)
         const pageAnnotations = annotationsByPage.get(pageNumber) ?? EMPTY_ANNOTATIONS
@@ -2026,11 +2039,15 @@ const PdfViewer = memo(function PdfViewer({
           <PdfPageItem
             key={pageNumber}
             pdf={pdf}
+            docCacheKey={docCacheKey}
             renderQueue={renderQueue}
+            scratchCanvasRef={scratchCanvasRef}
             pageNumber={pageNumber}
             slot={slot}
             inViewport={inViewport}
             renderBitmap={renderBitmap}
+            keepBitmap={keepBitmap}
+            renderPriority={visibility.centerDistSq}
             renderZoom={renderZoom}
             enableTextLayer={enableTextLayer}
             totalPages={pdf.document.numPages}
@@ -2067,7 +2084,8 @@ const PdfViewer = memo(function PdfViewer({
 })
 
 const PdfPageItem = memo(function PdfPageItem({
-  pdf, renderQueue, pageNumber, slot, inViewport, renderBitmap, renderZoom, enableTextLayer, totalPages, annotations,
+  pdf, docCacheKey, renderQueue, scratchCanvasRef, pageNumber, slot, inViewport, renderBitmap, keepBitmap,
+  renderPriority, renderZoom, enableTextLayer, totalPages, annotations,
   focusedAnnotationId, selectedIds, lineageActiveIds, pulsedAnnotationId, selecting, busy, running,
   searchQuery, activeMatchOccurrence, regionMode,
   onPageSize, registerLayer, onPagePointerEnter, onAddRegion, onCancelRegion,
@@ -2075,11 +2093,15 @@ const PdfPageItem = memo(function PdfPageItem({
   onStartReply, onSummonOne, onKeepAnnotation, onDeleteAnnotation, onPanToMatchHit, t,
 }: {
   pdf: PdfDocState
-  renderQueue: PdfRenderQueue
+  docCacheKey: string
+  renderQueue: PriorityRenderQueue
+  scratchCanvasRef: RefObject<HTMLCanvasElement | null>
   pageNumber: number
   slot: { readonly page: number; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly surfaceY: number; readonly scale: number }
   inViewport: boolean
   renderBitmap: boolean
+  keepBitmap: boolean
+  renderPriority: number
   renderZoom: number
   enableTextLayer: boolean
   totalPages: number
@@ -2119,6 +2141,9 @@ const PdfPageItem = memo(function PdfPageItem({
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
+  const hasPaintedRef = useRef(false)
+  const renderPriorityRef = useRef(renderPriority)
+  renderPriorityRef.current = renderPriority
   const onPageSizeRef = useRef(onPageSize)
   onPageSizeRef.current = onPageSize
   const registerLayerRef = useRef(registerLayer)
@@ -2126,6 +2151,8 @@ const PdfPageItem = memo(function PdfPageItem({
   const instructionsId = useId()
 
   const { width, height, scale } = slot
+  const fullKey = `${docCacheKey}:p${pageNumber}`
+  const thumbKey = `${docCacheKey}:thumb:p${pageNumber}`
 
   useEffect(() => {
     if (!renderBitmap) return
@@ -2148,67 +2175,145 @@ const PdfPageItem = memo(function PdfPageItem({
   }, [proxy, scale])
 
   useEffect(() => {
-    if (renderBitmap) return
+    if (keepBitmap) return
+    hasPaintedRef.current = false
     const bitmap = canvasRef.current
     if (bitmap && (bitmap.width !== 0 || bitmap.height !== 0)) {
       bitmap.width = 0
       bitmap.height = 0
     }
     setBitmapReady(false)
-  }, [renderBitmap])
+    setProxy((prev) => (prev === null ? prev : null))
+  }, [keepBitmap])
+
+  useLayoutEffect(() => {
+    const bitmap = canvasRef.current
+    if (!keepBitmap || !bitmap || hasPaintedRef.current) return
+    const cached = pdfBitmapCache.get(fullKey, 'full') ?? pdfBitmapCache.get(thumbKey, 'thumb')
+    if (!cached) return
+    bitmap.width = cached.width
+    bitmap.height = cached.height
+    bitmap.getContext('2d')?.drawImage(cached.bitmap, 0, 0)
+    hasPaintedRef.current = true
+    setBitmapReady(true)
+  }, [keepBitmap, fullKey, thumbKey])
 
   useEffect(() => {
     const bitmap = canvasRef.current
     if (!renderBitmap || !proxy || !viewport || !bitmap) return
 
-    let disposed = false
+    const dpr = window.devicePixelRatio || 1
+    const target = computePdfCanvasDimensions(
+      viewport.width,
+      viewport.height,
+      dpr,
+      renderZoom,
+      MAX_CANVAS_AXIS,
+      MAX_CANVAS_PIXELS,
+    )
+    const cachedFull = pdfBitmapCache.get(fullKey, 'full')
+    if (
+      cachedFull
+      && cachedFull.width === target.width
+      && cachedFull.height === target.height
+      && Math.abs(cachedFull.zoom - renderZoom) < 0.001
+    ) {
+      if (!hasPaintedRef.current || bitmap.width !== cachedFull.width || bitmap.height !== cachedFull.height) {
+        bitmap.width = cachedFull.width
+        bitmap.height = cachedFull.height
+        bitmap.getContext('2d')?.drawImage(cachedFull.bitmap, 0, 0)
+        hasPaintedRef.current = true
+      }
+      setBitmapReady(true)
+      return
+    }
+
+    if (!hasPaintedRef.current) {
+      const placeholder = cachedFull ?? pdfBitmapCache.get(thumbKey, 'thumb')
+      if (placeholder) {
+        bitmap.width = placeholder.width
+        bitmap.height = placeholder.height
+        bitmap.getContext('2d')?.drawImage(placeholder.bitmap, 0, 0)
+        hasPaintedRef.current = true
+        setBitmapReady(true)
+      }
+    }
+
+    const controller = new AbortController()
     let task: RenderTask | undefined
-    let offscreen: HTMLCanvasElement | undefined
 
     void (async () => {
       let releaseSlot: (() => void) | undefined
       try {
-        releaseSlot = await renderQueue.acquire()
-        if (disposed) return
-        const dpr = Math.min(
-          (window.devicePixelRatio || 1) * renderZoom,
-          MAX_CANVAS_AXIS / viewport.width,
-          MAX_CANVAS_AXIS / viewport.height,
-          Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height)),
-        )
-        offscreen = bitmap.ownerDocument.createElement('canvas')
-        offscreen.width = Math.max(1, Math.floor(viewport.width * dpr))
-        offscreen.height = Math.max(1, Math.floor(viewport.height * dpr))
+        releaseSlot = await renderQueue.enqueue(renderPriorityRef.current, controller.signal)
+        if (controller.signal.aborted) return
+        const scratch = scratchCanvasRef.current ?? (scratchCanvasRef.current = bitmap.ownerDocument.createElement('canvas'))
+        scratch.width = target.width
+        scratch.height = target.height
         task = proxy.render({
-          canvas: offscreen,
+          canvas: scratch,
           viewport,
           annotationMode: pdf.pdfjs.AnnotationMode.DISABLE,
-          transform: [offscreen.width / viewport.width, 0, 0, offscreen.height / viewport.height, 0, 0],
+          transform: [target.width / viewport.width, 0, 0, target.height / viewport.height, 0, 0],
         })
         await task.promise
         task = undefined
-        if (!disposed) {
-          bitmap.width = offscreen.width
-          bitmap.height = offscreen.height
-          bitmap.getContext('2d')?.drawImage(offscreen, 0, 0)
-          setBitmapReady(true)
+        if (controller.signal.aborted) return
+        bitmap.width = target.width
+        bitmap.height = target.height
+        bitmap.getContext('2d')?.drawImage(scratch, 0, 0)
+        hasPaintedRef.current = true
+        setBitmapReady(true)
+        if (typeof createImageBitmap === 'function') {
+          try {
+            const fullBmp = await createImageBitmap(scratch)
+            if (controller.signal.aborted) {
+              fullBmp.close?.()
+            } else {
+              pdfBitmapCache.set(fullKey, {
+                bitmap: fullBmp,
+                width: target.width,
+                height: target.height,
+                zoom: renderZoom,
+                byteSize: target.width * target.height * 4,
+              }, 'full')
+            }
+            if (!controller.signal.aborted && !pdfBitmapCache.get(thumbKey, 'thumb')) {
+              const thumbW = Math.min(220, target.width)
+              const thumbH = Math.max(1, Math.round(target.height * (thumbW / target.width)))
+              const thumbBmp = await createImageBitmap(scratch, {
+                resizeWidth: thumbW,
+                resizeHeight: thumbH,
+                resizeQuality: 'medium',
+              })
+              if (controller.signal.aborted) {
+                thumbBmp.close?.()
+              } else {
+                pdfBitmapCache.set(thumbKey, {
+                  bitmap: thumbBmp,
+                  width: thumbW,
+                  height: thumbH,
+                  zoom: 0.25,
+                  byteSize: thumbW * thumbH * 4,
+                }, 'thumb')
+              }
+            }
+          } catch {
+            // Ignore ImageBitmap creation failures in constrained runtimes
+          }
         }
       } catch {
         // Ignore cancelled/aborted page renders; keep previous bitmap intact
       } finally {
-        if (offscreen) {
-          offscreen.width = 0
-          offscreen.height = 0
-        }
         releaseSlot?.()
       }
     })()
 
     return () => {
-      disposed = true
+      controller.abort()
       task?.cancel()
     }
-  }, [renderBitmap, proxy, viewport, pdf, renderQueue, renderZoom])
+  }, [renderBitmap, proxy, viewport, pdf, renderQueue, renderZoom, fullKey, thumbKey, scratchCanvasRef])
 
   useEffect(() => {
     const layer = textLayerRef.current
@@ -2325,15 +2430,17 @@ const PdfPageItem = memo(function PdfPageItem({
           }
         }}
       >
-        {inViewport && !renderBitmap && <div className="rc-pdf-skeleton" aria-hidden="true" />}
-        {renderBitmap && (
+        {inViewport && !keepBitmap && <div className="rc-pdf-skeleton" aria-hidden="true" />}
+        {keepBitmap && (
           <>
             <canvas className="rc-pdf-bitmap" ref={canvasRef} aria-hidden="true" />
-            <div
-              className="rc-pdf-text-layer"
-              ref={textLayerRef}
-              style={{ '--total-scale-factor': (viewport?.scale ?? scale) * (viewport?.userUnit ?? 1) } as CSSProperties}
-            />
+            {renderBitmap && (
+              <div
+                className="rc-pdf-text-layer"
+                ref={textLayerRef}
+                style={{ '--total-scale-factor': (viewport?.scale ?? scale) * (viewport?.userUnit ?? 1) } as CSSProperties}
+              />
+            )}
           </>
         )}
         {inViewport && annotations.length > 0 && (

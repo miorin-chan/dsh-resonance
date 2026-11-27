@@ -104,6 +104,8 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(/\bon[A-Z]\w*=\{(?:async )?\(/.test(readerJsx), false, 'ReaderFrame must receive stable memoized callbacks')
   assert.equal(canvasSrc.includes('.backgroundPosition'), false, 'Dot grid backdrop must translate on GPU rather than repainting backgroundPosition')
   assert.ok(pdfViewerSrc.includes('shouldRenderPdfBitmap') && pdfViewerSrc.includes('shouldMountPdfTextLayer'), 'PdfViewer must enforce distance LOD and lazy TextLayer mounting')
+  assert.equal(pdfViewerSrc.includes('disableFontFace: false'), true, 'PdfViewer must enable native FontFace rendering')
+  assert.equal(pdfViewerSrc.includes('disableFontFace: true'), false, 'PdfViewer must not force JS vector path glyphs via disableFontFace: true')
   assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
   assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')
@@ -665,4 +667,58 @@ test('client formatters localize every activity state, run failure, and domain e
     formatMod.formatWorkbenchError(new Error('This PDF has 4 pages.'), 'annotationError', zh),
     '该 PDF 共有 4 页。',
   )
+})
+
+test('PdfBitmapCache, MaterialBytesCache, and PriorityRenderQueue manage LRU budgets and priority scheduling', async () => {
+  const runtimeBundle = buildSync({
+    entryPoints: [resolve(import.meta.dirname, '../src/client/canvas/pdf-runtime.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+  })
+  const runtimeMod = await import(`data:text/javascript;base64,${Buffer.from(runtimeBundle.outputFiles[0].text).toString('base64')}`)
+  const { MaterialBytesCache, PdfBitmapCache, PriorityRenderQueue } = runtimeMod
+
+  const bytesCache = new MaterialBytesCache(10)
+  bytesCache.set('m1:4:a', 'm1', new Uint8Array([1, 2, 3, 4]))
+  bytesCache.set('m2:4:b', 'm2', new Uint8Array([5, 6, 7, 8]))
+  assert.ok(bytesCache.get('m1:4:a')) // promote m1
+  bytesCache.set('m3:4:c', 'm3', new Uint8Array([9, 10, 11, 12])) // evicts m2
+  assert.equal(bytesCache.get('m2:4:b'), undefined)
+  assert.ok(bytesCache.get('m1:4:a'))
+  bytesCache.deleteByMaterialId('m1')
+  assert.equal(bytesCache.get('m1:4:a'), undefined)
+
+  const closed: string[] = []
+  const mkBmp = (name: string) => ({ close() { closed.push(name) } })
+  const bmpCache = new PdfBitmapCache({ fullMaxBytes: 200, thumbMaxBytes: 100 })
+  bmpCache.set('doc1:p1', { bitmap: mkBmp('p1'), width: 10, height: 2, zoom: 1, byteSize: 80 }, 'full')
+  bmpCache.set('doc1:p2', { bitmap: mkBmp('p2'), width: 10, height: 2, zoom: 1, byteSize: 80 }, 'full')
+  assert.ok(bmpCache.get('doc1:p1', 'full')) // touch p1 -> p2 becomes oldest
+  bmpCache.set('doc1:p3', { bitmap: mkBmp('p3'), width: 10, height: 2, zoom: 1, byteSize: 80 }, 'full')
+  assert.equal(bmpCache.get('doc1:p2', 'full'), undefined)
+  assert.deepEqual(closed, ['p2'])
+  bmpCache.set('doc1:thumb:p1', { bitmap: mkBmp('t1'), width: 5, height: 2, zoom: 0.25, byteSize: 40 }, 'thumb')
+  bmpCache.clearDoc('doc1')
+  assert.equal(bmpCache.stats().fullCount, 0)
+  assert.equal(bmpCache.stats().thumbCount, 0)
+  assert.deepEqual(closed.sort(), ['p1', 'p2', 'p3', 't1'])
+
+  let paused = true
+  const queue = new PriorityRenderQueue({ concurrency: 1, isPaused: () => paused })
+  const order: string[] = []
+  const ac = new AbortController()
+  const pFar = queue.enqueue(500).then((release: () => void) => { order.push('far'); release() })
+  const pAbort = queue.enqueue(10, ac.signal)
+  const pNear = queue.enqueue(5).then((release: () => void) => { order.push('near'); release() })
+  ac.abort('cancelled')
+  await assert.rejects(pAbort, /cancelled/)
+  await Promise.resolve()
+  assert.deepEqual(order, []) // still paused
+
+  paused = false
+  queue.notifyResume()
+  await Promise.all([pFar, pNear])
+  assert.deepEqual(order, ['near', 'far'])
 })

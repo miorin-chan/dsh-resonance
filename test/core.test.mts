@@ -12,10 +12,11 @@ import {
   moveAnnotation, moveMaterial, presentMaterial, replaceMaterial, resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../lib/core/graph.js'
 import {
-  anchorWorldRect, boxIntersectsRect, boxVisibleInViewport, clampZoom, computePdfPageLayout,
-  cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
-  findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
-  screenToWorld, shouldMountPdfTextLayer, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, zoomAtPoint,
+  anchorWorldRect, boxIntersectsRect, boxVisibleInViewport, clampZoom, computePdfCanvasDimensions,
+  computePdfPageLayout, computePdfPageVisibility, cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom,
+  filterAnnotations, findPageSearchMatches, findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera,
+  focusWorldPoint, gridStepForZoom, lineageOf, PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, screenToWorld,
+  shouldMountPdfTextLayer, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, zoomAtPoint,
   type MaterialAnchorGeometry,
 } from '../lib/core/geometry.js'
 import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps, type Box } from '../lib/core/layout.js'
@@ -583,6 +584,29 @@ test('in-place anchor annotations, unrolled PDF geometry, readable top focus, an
   assert.equal(gridStepForZoom(2.5), 30)
   assert.equal(gridStepForZoom(Number.NaN), 24)
   assert.equal(gridStepForZoom(-1), 24)
+
+  // Capped PDF canvas dimensions & hysteresis visibility
+  const normalDims = computePdfCanvasDimensions(600, 800, 1, 1)
+  assert.deepEqual(normalDims, { width: 600, height: 800 })
+  const retinaZoomDims = computePdfCanvasDimensions(1000, 1400, 2, 2.5)
+  assert.ok(retinaZoomDims.width * retinaZoomDims.height <= PDF_MAX_CANVAS_PIXELS)
+  assert.ok(retinaZoomDims.width <= PDF_MAX_CANVAS_AXIS && retinaZoomDims.height <= PDF_MAX_CANVAS_AXIS)
+  const wideDims = computePdfCanvasDimensions(2000, 500, 3, 2)
+  assert.ok(wideDims.width <= PDF_MAX_CANVAS_AXIS && wideDims.height <= PDF_MAX_CANVAS_AXIS)
+  assert.deepEqual(computePdfCanvasDimensions(0, -10, Number.NaN, Number.NaN), { width: 1, height: 1 })
+
+  const slots = computePdfPageLayout(
+    Array.from({ length: 5 }, () => ({ width: 600, height: 800 })),
+    628,
+  ).pages
+  const enterWorld = { x: 0, y: 1800, width: 800, height: 800 }
+  const keepWorld = { x: 0, y: 1000, width: 800, height: 2200 }
+  const visList = slots.map((slot) => computePdfPageVisibility(slot, 0, 0, 40, enterWorld, keepWorld))
+  assert.equal(visList[0]!.inEnter, false)
+  assert.equal(visList[1]!.inKeep, true)
+  assert.equal(visList[2]!.inEnter, true)
+  assert.equal(visList[4]!.inKeep, false)
+  assert.ok(visList[2]!.centerDistSq < visList[0]!.centerDistSq)
 })
 
 test('snapshot equality helpers detect all field mutations and match cloned identical snapshots', () => {

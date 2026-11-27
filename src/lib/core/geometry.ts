@@ -35,6 +35,8 @@ export const ZOOM_MIN = 0.1
 export const ZOOM_MAX = 2.5
 export const PDF_BITMAP_MIN_SCREEN_WIDTH = 280
 export const PDF_TEXT_LAYER_MIN_SCREEN_WIDTH = 300
+export const PDF_MAX_CANVAS_AXIS = 4096
+export const PDF_MAX_CANVAS_PIXELS = 4_500_000
 
 export function effectivePdfRenderZoom(cameraZoom: number): number {
   if (!Number.isFinite(cameraZoom)) return 1
@@ -43,6 +45,58 @@ export function effectivePdfRenderZoom(cameraZoom: number): number {
   if (cameraZoom <= 0.55) return 0.5
   if (cameraZoom <= 0.85) return 0.75
   return Math.min(ZOOM_MAX, Math.max(1, Math.round(cameraZoom * 4) / 4))
+}
+
+export function computePdfCanvasDimensions(
+  viewportWidth: number,
+  viewportHeight: number,
+  devicePixelRatio: number,
+  renderZoom: number,
+  maxAxis = PDF_MAX_CANVAS_AXIS,
+  maxPixels = PDF_MAX_CANVAS_PIXELS,
+): { readonly width: number; readonly height: number } {
+  const safeW = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1
+  const safeH = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 1
+  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
+  const safeZoom = Number.isFinite(renderZoom) && renderZoom > 0 ? renderZoom : 1
+  const targetScale = Math.max(1, safeDpr) * Math.max(0.25, safeZoom)
+  const dpr = Math.min(
+    targetScale,
+    maxAxis / safeW,
+    maxAxis / safeH,
+    Math.sqrt(maxPixels / (safeW * safeH)),
+  )
+  return {
+    width: Math.max(1, Math.floor(safeW * dpr)),
+    height: Math.max(1, Math.floor(safeH * dpr)),
+  }
+}
+
+export function computePdfPageVisibility(
+  slot: PdfPageSlot,
+  readerX: number,
+  readerY: number,
+  headerHeight: number,
+  enterWorld: Box,
+  keepWorld: Box,
+): { readonly inEnter: boolean; readonly inKeep: boolean; readonly centerDistSq: number } {
+  const box: Box = {
+    x: readerX + slot.x,
+    y: readerY + headerHeight + slot.surfaceY,
+    width: slot.width,
+    height: slot.height,
+  }
+  const cx = box.x + box.width / 2
+  const cy = box.y + box.height / 2
+  const ecx = enterWorld.x + enterWorld.width / 2
+  const ecy = enterWorld.y + enterWorld.height / 2
+  const dx = cx - ecx
+  const dy = cy - ecy
+  return {
+    inEnter: boxIntersectsRect(box, enterWorld),
+    inKeep: boxIntersectsRect(box, keepWorld),
+    centerDistSq: dx * dx + dy * dy,
+  }
 }
 
 export function shouldRenderPdfTextLayer(renderZoom: number, hasSearchQuery: boolean): boolean {
