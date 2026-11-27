@@ -35,9 +35,9 @@ export const ZOOM_MIN = 0.1
 export const ZOOM_MAX = 2.5
 export const PDF_BITMAP_MIN_SCREEN_WIDTH = 280
 export const PDF_TEXT_LAYER_MIN_SCREEN_WIDTH = 300
-export const PDF_MAX_CANVAS_AXIS = 4096
-export const PDF_MAX_CANVAS_PIXELS = 4_500_000
-export const PDF_PROGRESSIVE_PASS_MIN_PIXELS = 1_200_000
+export const PDF_MAX_CANVAS_AXIS = 8192
+export const PDF_MAX_CANVAS_PIXELS = 16 * 1024 * 1024
+export const PDF_PROGRESSIVE_PASS_MIN_PIXELS = 4_500_000
 export const ANNOTATION_LOD_MIN_ZOOM = 0.34
 
 export function shouldRenderAnnotationBody(zoom: number, focused: boolean, editing: boolean): boolean {
@@ -45,12 +45,15 @@ export function shouldRenderAnnotationBody(zoom: number, focused: boolean, editi
 }
 
 export function effectivePdfRenderZoom(cameraZoom: number): number {
-  if (!Number.isFinite(cameraZoom)) return 1
-  if (cameraZoom <= 0.2) return 0.25
-  if (cameraZoom <= 0.35) return 0.35
-  if (cameraZoom <= 0.55) return 0.5
-  if (cameraZoom <= 0.85) return 0.75
-  return Math.min(ZOOM_MAX, Math.max(1, Math.round(cameraZoom * 4) / 4))
+  if (!Number.isFinite(cameraZoom) || cameraZoom <= 0) return 1
+  const clamped = Math.min(ZOOM_MAX, Math.max(0.25, cameraZoom))
+  return Math.round(clamped * 1000) / 1000
+}
+
+export function snapToDevicePixel(value: number, devicePixelRatio = 1): number {
+  if (!Number.isFinite(value)) return 0
+  const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
+  return Math.round(value * dpr) / dpr
 }
 
 export function computePdfCanvasDimensions(
@@ -72,10 +75,15 @@ export function computePdfCanvasDimensions(
     maxAxis / safeH,
     Math.sqrt(maxPixels / (safeW * safeH)),
   )
-  return {
-    width: Math.max(1, Math.floor(safeW * dpr)),
-    height: Math.max(1, Math.floor(safeH * dpr)),
+  let width = Math.max(1, Math.round(safeW * dpr))
+  let height = Math.max(1, Math.round(safeH * dpr))
+  if (width > maxAxis) width = Math.max(1, Math.floor(safeW * dpr))
+  if (height > maxAxis) height = Math.max(1, Math.floor(safeH * dpr))
+  if (width * height > maxPixels) {
+    width = Math.max(1, Math.floor(safeW * dpr))
+    height = Math.max(1, Math.floor(safeH * dpr))
   }
+  return { width, height }
 }
 
 /** Return half-resolution preview dimensions when a full PDF render exceeds the pixel threshold. */

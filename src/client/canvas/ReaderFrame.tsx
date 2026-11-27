@@ -2304,7 +2304,7 @@ const PdfPageItem = memo(function PdfPageItem({
       cachedFast
       && Math.abs(cachedFast.width - expectedTarget.width) <= 2
       && Math.abs(cachedFast.height - expectedTarget.height) <= 2
-      && Math.abs(cachedFast.zoom - renderZoom) < 0.001
+      && Math.abs(cachedFast.zoom - renderZoom) < 0.0005
     ) {
       if (!hasPaintedRef.current || bitmap.width !== cachedFast.width || bitmap.height !== cachedFast.height) {
         bitmap.width = cachedFast.width
@@ -2358,9 +2358,10 @@ const PdfPageItem = memo(function PdfPageItem({
           const baseVp = pageProxy.getViewport({ scale: 1 })
           onPageSizeRef.current(pageNumber, { width: baseVp.width, height: baseVp.height })
           const vp = pageProxy.getViewport({ scale })
+          const alignedToSlot = Math.abs(vp.width - width) <= 2 && Math.abs(vp.height - height) <= 2
           const target = computePdfCanvasDimensions(
-            vp.width,
-            vp.height,
+            alignedToSlot ? width : vp.width,
+            alignedToSlot ? height : vp.height,
             dpr,
             renderZoom,
             MAX_CANVAS_AXIS,
@@ -2371,7 +2372,7 @@ const PdfPageItem = memo(function PdfPageItem({
             cachedFull
             && cachedFull.width === target.width
             && cachedFull.height === target.height
-            && Math.abs(cachedFull.zoom - renderZoom) < 0.001
+            && Math.abs(cachedFull.zoom - renderZoom) < 0.0005
           ) {
             if (!hasPaintedRef.current || bitmap.width !== cachedFull.width || bitmap.height !== cachedFull.height) {
               bitmap.width = cachedFull.width
@@ -2390,11 +2391,6 @@ const PdfPageItem = memo(function PdfPageItem({
           const scratch = scratchCanvasRef.current ?? (scratchCanvasRef.current = bitmap.ownerDocument.createElement('canvas'))
           scratch.width = activeTarget.width
           scratch.height = activeTarget.height
-          const scratchCtx = scratch.getContext('2d', { alpha: false })
-          if (scratchCtx) {
-            scratchCtx.fillStyle = '#ffffff'
-            scratchCtx.fillRect(0, 0, activeTarget.width, activeTarget.height)
-          }
 
           task = pageProxy.render({
             canvas: scratch,

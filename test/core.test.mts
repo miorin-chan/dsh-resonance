@@ -20,7 +20,7 @@ import {
   cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
   findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
   PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, PDF_PROGRESSIVE_PASS_MIN_PIXELS, screenToWorld, shouldMountPdfTextLayer,
-  shouldRenderAnnotationBody, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, zoomAtPoint,
+  shouldRenderAnnotationBody, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, snapToDevicePixel, zoomAtPoint,
   type MaterialAnchorGeometry,
 } from '../lib/core/geometry.js'
 import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps, type Box } from '../lib/core/layout.js'
@@ -582,15 +582,21 @@ test('in-place anchor annotations, unrolled PDF geometry, readable top focus, an
   const summonPrompt = buildSummonPrompt(record, [regionMark.id])
   assert.match(summonPrompt, /region highlight on M1 \(paper\.pdf\), p\.1 \[x=25%-75%, y=30%-70%\]/)
 
-  // Adaptive PDF render zoom and TextLayer skipping at bird's-eye zoom
+  // 1:1 settled PDF render zoom and TextLayer skipping at bird's-eye zoom
   assert.equal(effectivePdfRenderZoom(0.15), 0.25)
-  assert.equal(effectivePdfRenderZoom(0.3), 0.35)
+  assert.equal(effectivePdfRenderZoom(0.3), 0.3)
   assert.equal(effectivePdfRenderZoom(0.5), 0.5)
   assert.equal(effectivePdfRenderZoom(0.75), 0.75)
+  assert.equal(effectivePdfRenderZoom(0.85), 0.85)
+  assert.equal(effectivePdfRenderZoom(0.95), 0.95)
   assert.equal(effectivePdfRenderZoom(1.0), 1)
+  assert.equal(effectivePdfRenderZoom(1.12), 1.12)
   assert.equal(effectivePdfRenderZoom(1.5), 1.5)
+  assert.equal(effectivePdfRenderZoom(1.1236), 1.124)
   assert.equal(effectivePdfRenderZoom(3.0), 2.5)
   assert.equal(effectivePdfRenderZoom(Number.NaN), 1)
+  assert.equal(effectivePdfRenderZoom(0), 1)
+  assert.equal(effectivePdfRenderZoom(-1), 1)
   assert.equal(shouldRenderPdfTextLayer(0.25, false), false)
   assert.equal(shouldRenderPdfTextLayer(0.35, false), false)
   assert.equal(shouldRenderPdfTextLayer(0.35, true), true)
@@ -615,21 +621,37 @@ test('in-place anchor annotations, unrolled PDF geometry, readable top focus, an
   assert.equal(gridStepForZoom(Number.NaN), 24)
   assert.equal(gridStepForZoom(-1), 24)
 
+  assert.equal(snapToDevicePixel(10.26, 2), 10.5)
+  assert.equal(snapToDevicePixel(10.24, 2), 10)
+  assert.equal(snapToDevicePixel(10.6, 1), 11)
+  assert.equal(snapToDevicePixel(Number.NaN, 2), 0)
+  assert.equal(snapToDevicePixel(10.6, 0), 11)
+
   // Capped PDF canvas dimensions & hysteresis visibility
+  assert.equal(PDF_MAX_CANVAS_AXIS, 8192)
+  assert.equal(PDF_MAX_CANVAS_PIXELS, 16 * 1024 * 1024)
   const normalDims = computePdfCanvasDimensions(600, 800, 1, 1)
   assert.deepEqual(normalDims, { width: 600, height: 800 })
+  assert.deepEqual(computePdfCanvasDimensions(650, 920, 2, 1.5), { width: 1950, height: 2760 })
+  assert.deepEqual(computePdfCanvasDimensions(1050, 1485, 2, 1), { width: 2100, height: 2970 })
+  assert.deepEqual(computePdfCanvasDimensions(649.99999, 919.99999, 2, 1), { width: 1300, height: 1840 })
   const retinaZoomDims = computePdfCanvasDimensions(1000, 1400, 2, 2.5)
   assert.ok(retinaZoomDims.width * retinaZoomDims.height <= PDF_MAX_CANVAS_PIXELS)
   assert.ok(retinaZoomDims.width <= PDF_MAX_CANVAS_AXIS && retinaZoomDims.height <= PDF_MAX_CANVAS_AXIS)
-  const wideDims = computePdfCanvasDimensions(2000, 500, 3, 2)
+  const extremeRetinaDims = computePdfCanvasDimensions(2000, 2800, 2, 2.5)
+  assert.ok(extremeRetinaDims.width * extremeRetinaDims.height <= PDF_MAX_CANVAS_PIXELS)
+  assert.ok(extremeRetinaDims.width <= PDF_MAX_CANVAS_AXIS && extremeRetinaDims.height <= PDF_MAX_CANVAS_AXIS)
+  const wideDims = computePdfCanvasDimensions(5000, 500, 3, 2)
   assert.ok(wideDims.width <= PDF_MAX_CANVAS_AXIS && wideDims.height <= PDF_MAX_CANVAS_AXIS)
+  assert.ok(wideDims.width * wideDims.height <= PDF_MAX_CANVAS_PIXELS)
   assert.deepEqual(computePdfCanvasDimensions(0, -10, Number.NaN, Number.NaN), { width: 1, height: 1 })
-  assert.equal(computePdfProgressivePreviewDimensions(800, 1000), null)
-  assert.deepEqual(computePdfProgressivePreviewDimensions(1200, 1000), { width: 600, height: 500 })
-  assert.deepEqual(computePdfProgressivePreviewDimensions(1501, 2001), { width: 750, height: 1000 })
+  assert.equal(PDF_PROGRESSIVE_PASS_MIN_PIXELS, 4_500_000)
+  assert.equal(computePdfProgressivePreviewDimensions(1300, 1840), null)
+  assert.deepEqual(computePdfProgressivePreviewDimensions(2000, 2500), { width: 1000, height: 1250 })
+  assert.deepEqual(computePdfProgressivePreviewDimensions(2001, 2501), { width: 1000, height: 1250 })
   assert.equal(computePdfProgressivePreviewDimensions(Number.NaN, 1200), null)
-  assert.equal(computePdfProgressivePreviewDimensions(0, 1_500_000), null)
-  assert.equal(PDF_PROGRESSIVE_PASS_MIN_PIXELS, 1_200_000)
+  assert.equal(computePdfProgressivePreviewDimensions(0, 5_000_000), null)
+  assert.equal(computePdfProgressivePreviewDimensions(-2000, 2500), null)
 
   const slots = computePdfPageLayout(
     Array.from({ length: 5 }, () => ({ width: 600, height: 800 })),

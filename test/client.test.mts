@@ -136,6 +136,8 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.ok(pdfViewerSrc.includes('shouldRenderPdfBitmap') && pdfViewerSrc.includes('shouldMountPdfTextLayer'), 'PdfViewer must enforce distance LOD and lazy TextLayer mounting')
   assert.equal(pdfViewerSrc.includes('disableFontFace: false'), true, 'PdfViewer must enable native FontFace rendering')
   assert.equal(pdfViewerSrc.includes('disableFontFace: true'), false, 'PdfViewer must not force JS vector path glyphs via disableFontFace: true')
+  assert.equal(pdfViewerSrc.includes("scratch.getContext('2d', { alpha: false })"), false, 'PdfViewer must let PDF.js initialize scratch canvas context')
+  assert.ok(canvasSrc.includes('snapToDevicePixel'), 'ResonanceCanvas must snap settled world translations to device pixels')
   assert.equal(pdfViewerSrc.includes('renderPriority={visibility.centerDistSq}'), false, 'PdfViewer must not bust PdfPageItem memoization with renderPriority prop')
   assert.equal(pdfViewerSrc.includes('setRenderZoom'), false, 'PdfViewer must not double-debounce camera zoom')
   assert.ok(pdfViewerSrc.includes('onCameraMoveStartSubscribe') && pdfViewerSrc.includes('pauseAndCancelActive'), 'PdfViewer must cancel active renders on camera motion start')
@@ -772,6 +774,11 @@ test('PdfBitmapCache, MaterialBytesCache, and PriorityRenderQueue manage LRU bud
   assert.equal(bmpCache.stats().fullCount, 0)
   assert.equal(bmpCache.stats().thumbCount, 0)
   assert.deepEqual(closed.sort(), ['p1', 'p2', 'p3', 't1'])
+
+  const defaultBmpCache = new PdfBitmapCache()
+  defaultBmpCache.set('doc2:p1', { bitmap: mkBmp('hi-res'), width: 3200, height: 3200, zoom: 1.5, byteSize: 40 * 1024 * 1024 }, 'full')
+  assert.ok(defaultBmpCache.get('doc2:p1', 'full'), 'Default PdfBitmapCache budget must retain a 40 MiB full-resolution page')
+  defaultBmpCache.clearDoc('doc2')
 
   let paused = true
   const queue = new PriorityRenderQueue({ concurrency: 1, isPaused: () => paused })

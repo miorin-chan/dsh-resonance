@@ -333,7 +333,7 @@ export class PdfBitmapCache {
   private readonly thumbMaxBytes: number
 
   constructor(options?: { readonly fullMaxBytes?: number; readonly thumbMaxBytes?: number }) {
-    this.fullMaxBytes = options?.fullMaxBytes ?? 80 * 1024 * 1024
+    this.fullMaxBytes = options?.fullMaxBytes ?? 128 * 1024 * 1024
     this.thumbMaxBytes = options?.thumbMaxBytes ?? 12 * 1024 * 1024
   }
 

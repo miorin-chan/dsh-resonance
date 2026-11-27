@@ -9,8 +9,8 @@ import {
 } from '../../lib/core/contract.js'
 import {
   boxIntersectsRect, boxVisibleInViewport, clampZoom, descendantIdsOf, fitBoundsCamera, focusTopReadableCamera,
-  focusWorldPoint, gridStepForZoom, lineageOf, screenToWorld, shouldRenderAnnotationBody, visibleWorldRect,
-  zoomAtPoint, anchorWorldRect, type Camera, type MaterialAnchorGeometry, type ViewportInsets,
+  focusWorldPoint, gridStepForZoom, lineageOf, screenToWorld, shouldRenderAnnotationBody, snapToDevicePixel,
+  visibleWorldRect, zoomAtPoint, anchorWorldRect, type Camera, type MaterialAnchorGeometry, type ViewportInsets,
 } from '../../lib/core/geometry.js'
 import { computeTidyLayout, type Box, type TidyLayoutPlan } from '../../lib/core/layout.js'
 import { formatInputError, formatWorkbenchError, type Translate } from '../format.js'
@@ -1175,7 +1175,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const applyCameraToDom = useCallback((cam: Camera, moving: boolean) => {
     const world = worldRef.current
     if (world) {
-      world.style.transform = `translate3d(${cam.x}px, ${cam.y}px, 0) scale(${cam.zoom})`
+      const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1
+      const tx = moving ? cam.x : snapToDevicePixel(cam.x, dpr)
+      const ty = moving ? cam.y : snapToDevicePixel(cam.y, dpr)
+      world.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${cam.zoom})`
     }
     zoomRegistry.setZoom(cam.zoom)
     if (gridRef.current) {
@@ -1278,7 +1281,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const { width, height } = viewportSizeRef.current
     if (width <= 0 || height <= 0) return
     const insets = getViewportInsets()
-    updateCamera((prev) => focusTopReadableCamera(box, width, height, insets, Math.max(0.85, prev.zoom)), 'immediate')
+    updateCamera((prev) => focusTopReadableCamera(box, width, height, insets, Math.max(1, prev.zoom)), 'immediate')
   }, [getViewportInsets, updateCamera])
 
   const panToWorldRect = useCallback((worldBox: Box, alignTop = false) => {
@@ -1396,7 +1399,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const expandedBoxes = [...materialBoxes.values()]
     const boxes = [...expandedBoxes, ...annotationBoxes.values()]
     const nextCam = expandedBoxes.length > 0 && Math.max(...expandedBoxes.map((b) => b.height)) > 1100
-      ? focusTopReadableCamera(expandedBoxes[0]!, viewportSize.width, viewportSize.height, getViewportInsets(), 0.95)
+      ? focusTopReadableCamera(expandedBoxes[0]!, viewportSize.width, viewportSize.height, getViewportInsets(), 1)
       : fitBoundsCamera(boxes, viewportSize.width, viewportSize.height, getViewportInsets())
     updateCamera(nextCam, 'immediate')
     saveSessionView(sessionId, { camera: nextCam, didAutoFit: true, dismissedRunId })
@@ -2594,7 +2597,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         const focusTarget: Box = marginNotes.length > 0
           ? { x: first.x, y: first.y, width: first.width + 52 + marginMaxWidth, height: first.height }
           : first
-        updateCamera(focusTopReadableCamera(focusTarget, width, height, getViewportInsets(), 0.95), 'immediate')
+        updateCamera(focusTopReadableCamera(focusTarget, width, height, getViewportInsets(), 1), 'immediate')
       } else if (nextBoxes.length > 0) {
         updateCamera(fitBoundsCamera(nextBoxes, width, height, getViewportInsets()), 'immediate')
       }
@@ -2622,6 +2625,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const focusedMaterialId = focusedId ? (annotationsById.get(focusedId)?.anchor?.materialId ?? null) : null
   const showMaterialCode = materials.length >= 2
   const liveCamera = cameraRef.current
+  const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1
+  const worldTx = cameraMovingRef.current ? liveCamera.x : snapToDevicePixel(liveCamera.x, dpr)
+  const worldTy = cameraMovingRef.current ? liveCamera.y : snapToDevicePixel(liveCamera.y, dpr)
   const gridStep = lastGridStepRef.current
   const cullRect = viewportSize.width > 0 && viewportSize.height > 0
     ? visibleWorldRect(viewportSize.width, viewportSize.height, camera, 960)
@@ -2653,7 +2659,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           ref={worldRef}
           className="rc-world"
           style={{
-            transform: `translate3d(${liveCamera.x}px, ${liveCamera.y}px, 0) scale(${liveCamera.zoom})`,
+            transform: `translate3d(${worldTx}px, ${worldTy}px, 0) scale(${liveCamera.zoom})`,
           }}
         >
           <ModelFocusNode
