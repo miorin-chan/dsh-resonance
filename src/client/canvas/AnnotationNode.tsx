@@ -5,9 +5,32 @@ import {
   IconChevronDownOutlineRegular, IconCloseOutlineRegular, IconEditOutlineRegular,
   IconThinkOutlineRegular, IconTrashOutlineRegular, MarkdownText,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { Anchor, Annotation, AnnotationCode, AnnotationInput, MaterialSummary } from '../../lib/core/contract.js'
+import {
+  ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS, ANNOTATION_BODY_SOFT_MAX_HEIGHT, ANNOTATION_EDIT_MIN_WIDTH,
+  type Anchor, type Annotation, type AnnotationCode, type AnnotationInput, type MaterialSummary,
+} from '../../lib/core/contract.js'
+import { defaultAnnotationWidth } from '../../lib/core/layout.js'
 import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
+
+export type AnnotationResizeAxis = 'width' | 'height' | 'both'
+
+const bodyInnerCallbacks = new WeakMap<Element, (height: number) => void>()
+let bodyInnerObserver: ResizeObserver | null = null
+
+function getBodyInnerObserver(): ResizeObserver | null {
+  if (bodyInnerObserver || typeof ResizeObserver === 'undefined') return bodyInnerObserver
+  bodyInnerObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const cb = bodyInnerCallbacks.get(entry.target)
+      if (!cb) continue
+      const borderBlock = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+      const height = Math.round(borderBlock > 0 ? borderBlock : (entry.target as HTMLElement).offsetHeight)
+      cb(height)
+    }
+  })
+  return bodyInnerObserver
+}
 
 type EditErrorState =
   | { readonly kind: 'key'; readonly key: WorkbenchKey }
@@ -54,8 +77,8 @@ export interface AnnotationNodeProps {
   onHover(id: string | null): void
   onHoverSource?(target: { readonly materialId: string; readonly annotationId: string } | null): void
   onStartMove(id: string, event: PointerEvent<HTMLElement>): void
-  onStartResize(id: string, event: PointerEvent<HTMLElement>): void
-  onResetSize(id: string): void
+  onStartResize(id: string, event: PointerEvent<HTMLElement>, axis?: AnnotationResizeAxis): void
+  onResetSize(id: string, axis?: AnnotationResizeAxis): void
   onStartReply(annotation: Annotation): void
   onSummonOne?(id: string): void
   onJumpToAnchor(annotation: Annotation): void
@@ -128,14 +151,12 @@ const AnnotationMarkdownBody = memo(function AnnotationMarkdownBody({
   readonly labels: ReturnType<typeof markdownLabels>
 }) {
   return (
-    <div className="rc-node-body rc-markdown-selectable">
-      <MarkdownText
-        text={text}
-        labels={labels}
-        variant="compact"
-        omitHtml
-      />
-    </div>
+    <MarkdownText
+      text={text}
+      labels={labels}
+      variant="compact"
+      omitHtml
+    />
   )
 })
 
@@ -171,7 +192,11 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
   const [editError, setEditError] = useState<EditErrorState>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
+  const [bodyExpanded, setBodyExpanded] = useState(false)
+  const [bodyOverflows, setBodyOverflows] = useState(false)
   const cardRef = useRef<HTMLElement>(null)
+  const bodyInnerRef = useRef<HTMLDivElement>(null)
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null)
   const lastMeasuredRef = useRef(-1)
   const mdLabels = useMemo(() => markdownLabels(t), [t])
   const compactView = lodCompact && !editing && !focused
@@ -179,6 +204,45 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     () => (compactView ? annotationPreview(annotation, material, t) : ''),
     [compactView, annotation, material, t],
   )
+
+  const resolvedWidth = useMemo(
+    () => width ?? defaultAnnotationWidth(annotation, { isMaterialProxy }),
+    [width, annotation, isMaterialProxy],
+  )
+  const renderWidth = editing ? Math.max(resolvedWidth, ANNOTATION_EDIT_MIN_WIDTH) : resolvedWidth
+  const useFixedHeight = height !== undefined && !editing && !confirmDelete && !pendingDeletion
+  const showBodyText = Boolean(text && (!isMaterialProxy || text !== material?.name))
+  const canSoftFold = showBodyText && !editing && !compactView && !useFixedHeight
+
+  useLayoutEffect(() => {
+    const inner = bodyInnerRef.current
+    if (!canSoftFold || !inner) {
+      setBodyOverflows(false)
+      return
+    }
+    const syncOverflow = (measured: number) => {
+      const next = measured > ANNOTATION_BODY_SOFT_MAX_HEIGHT + ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS
+      setBodyOverflows((prev) => (prev === next ? prev : next))
+    }
+    syncOverflow(Math.round(inner.offsetHeight))
+    const observer = getBodyInnerObserver()
+    if (!observer) return
+    bodyInnerCallbacks.set(inner, syncOverflow)
+    observer.observe(inner)
+    return () => {
+      observer.unobserve(inner)
+      bodyInnerCallbacks.delete(inner)
+    }
+  }, [canSoftFold, text, resolvedWidth])
+
+  useLayoutEffect(() => {
+    if (!editing) return
+    const textarea = editTextareaRef.current
+    if (!textarea) return
+    textarea.style.height = 'auto'
+    const nextHeight = Math.min(320, Math.max(76, textarea.scrollHeight + 2))
+    textarea.style.height = `${nextHeight}px`
+  }, [editing, draftText, renderWidth])
 
   useLayoutEffect(() => {
     const el = cardRef.current
@@ -278,8 +342,9 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     ? (editError.kind === 'key' ? t(editError.key) : formatWorkbenchError(editError.error, 'annotationError', t))
     : null
 
-  const useFixedHeight = height !== undefined && !editing && !confirmDelete && !pendingDeletion
   const lodMinHeight = compactView && height === undefined ? measuredHeight : undefined
+  const showFoldControl = bodyOverflows && canSoftFold
+  const softFolded = showFoldControl && !bodyExpanded
 
   return (
     <article
@@ -288,7 +353,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       style={{
         left: x,
         top: y,
-        ...(width !== undefined ? { width } : {}),
+        width: renderWidth,
         ...(height !== undefined
           ? (useFixedHeight ? { height } : { minHeight: height })
           : lodMinHeight !== undefined
@@ -306,6 +371,8 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       data-editing={editing || undefined}
       data-lod-compact={compactView || undefined}
       data-custom-height={useFixedHeight || undefined}
+      data-soft-folded={softFolded || undefined}
+      data-body-expanded={(showFoldControl && bodyExpanded) || undefined}
       data-resizing={resizing || undefined}
       data-lineage={lineageState}
       data-turn-badge={turnBadge ?? undefined}
@@ -443,6 +510,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       {editing ? (
         <div className="rc-node-editor" onPointerDown={(e) => e.stopPropagation()} data-no-drag>
           <textarea
+            ref={editTextareaRef}
             className="rc-textarea"
             rows={3}
             autoFocus
@@ -514,11 +582,35 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
           </div>
         </div>
       ) : (
-        text && (!isMaterialProxy || text !== material?.name) && (
+        showBodyText && (
           compactView ? (
             <div className="rc-node-body rc-node-body-lod">{preview}</div>
           ) : (
-            <AnnotationMarkdownBody text={text} labels={mdLabels} />
+            <div className="rc-node-body-wrap">
+              <div className="rc-node-body rc-markdown-selectable">
+                <div ref={bodyInnerRef} className="rc-node-body-inner">
+                  <AnnotationMarkdownBody text={text} labels={mdLabels} />
+                </div>
+              </div>
+              {showFoldControl && (
+                <button
+                  type="button"
+                  className="rc-body-fold-btn"
+                  aria-expanded={bodyExpanded}
+                  onPointerDown={(e) => {
+                    if (!selecting && !e.shiftKey) e.stopPropagation()
+                  }}
+                  onClick={(e) => {
+                    if (selecting || e.shiftKey) return
+                    e.stopPropagation()
+                    setBodyExpanded((v) => !v)
+                  }}
+                >
+                  <IconChevronDownOutlineRegular size={12} className="rc-body-fold-icon" />
+                  <span>{t(bodyExpanded ? 'collapseAnnotation' : 'expandAnnotation')}</span>
+                </button>
+              )}
+            </div>
           )
         )
       )}
@@ -574,30 +666,78 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       )}
 
       {!editing && (
-        <div
-          className="rc-annotation-resize"
-          role="separator"
-          aria-label={t('resizeAnnotation')}
-          title={t('resizeAnnotation')}
-          data-no-drag=""
-          onPointerDown={(event) => {
-            if (event.button !== 0 || selecting || event.shiftKey) return
-            event.stopPropagation()
-            event.preventDefault()
-            onStartResize(id, event)
-          }}
-          onClick={(event) => {
-            if (selecting || event.shiftKey) return
-            event.stopPropagation()
-          }}
-          onDoubleClick={(event) => {
-            if (selecting || event.shiftKey) return
-            event.stopPropagation()
-            onResetSize(id)
-          }}
-        >
-          <ResizeCornerIcon />
-        </div>
+        <>
+          <div
+            className="rc-annotation-resize-width"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('resizeAnnotationWidth')}
+            title={t('resizeAnnotationWidth')}
+            data-no-drag=""
+            onPointerDown={(event) => {
+              if (event.button !== 0 || selecting || event.shiftKey) return
+              event.stopPropagation()
+              event.preventDefault()
+              onStartResize(id, event, 'width')
+            }}
+            onClick={(event) => {
+              if (selecting || event.shiftKey) return
+              event.stopPropagation()
+            }}
+            onDoubleClick={(event) => {
+              if (selecting || event.shiftKey) return
+              event.stopPropagation()
+              onResetSize(id, 'width')
+            }}
+          />
+          <div
+            className="rc-annotation-resize-height"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={t('resizeAnnotationHeight')}
+            title={t('resizeAnnotationHeight')}
+            data-no-drag=""
+            onPointerDown={(event) => {
+              if (event.button !== 0 || selecting || event.shiftKey) return
+              event.stopPropagation()
+              event.preventDefault()
+              onStartResize(id, event, 'height')
+            }}
+            onClick={(event) => {
+              if (selecting || event.shiftKey) return
+              event.stopPropagation()
+            }}
+            onDoubleClick={(event) => {
+              if (selecting || event.shiftKey) return
+              event.stopPropagation()
+              onResetSize(id, 'height')
+            }}
+          />
+          <div
+            className="rc-annotation-resize"
+            role="separator"
+            aria-label={t('resizeAnnotation')}
+            title={t('resizeAnnotation')}
+            data-no-drag=""
+            onPointerDown={(event) => {
+              if (event.button !== 0 || selecting || event.shiftKey) return
+              event.stopPropagation()
+              event.preventDefault()
+              onStartResize(id, event, 'both')
+            }}
+            onClick={(event) => {
+              if (selecting || event.shiftKey) return
+              event.stopPropagation()
+            }}
+            onDoubleClick={(event) => {
+              if (selecting || event.shiftKey) return
+              event.stopPropagation()
+              onResetSize(id, 'both')
+            }}
+          >
+            <ResizeCornerIcon />
+          </div>
+        </>
       )}
     </article>
   )

@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import {
-  ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, applyWatchEvent,
-  hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation, MAX_REASONING_CHARS,
+  ANNOTATION_BODY_SOFT_MAX_HEIGHT, ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH,
+  ANNOTATION_CARD_WIDTH_READING, ANNOTATION_CARD_WIDTH_WIDE, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
+  applyWatchEvent, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation, MAX_REASONING_CHARS,
   READER_MAX_SIZE, READER_MIN_SIZE, sameActivityFocus, sameAnnotation, sameInputFailure, sameMaterialSummary,
   type WorkbenchSnapshot,
 } from '../lib/core/contract.js'
@@ -23,7 +24,10 @@ import {
   shouldRenderAnnotationBody, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, snapToDevicePixel, zoomAtPoint,
   type MaterialAnchorGeometry,
 } from '../lib/core/geometry.js'
-import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps, type Box } from '../lib/core/layout.js'
+import {
+  annotationWidthOf, computeTidyLayout, defaultAnnotationWidth, estimateAnnotationHeight, occupiedBoxes, overlaps,
+  snapAnnotationWidth, type Box,
+} from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
 import { describeFile, describeImage } from '../lib/host/materials.js'
 
@@ -126,7 +130,7 @@ test('spatial layout avoids overlaps, cascades replies, respects pinned coordina
       assert.equal(overlaps(boxes[i], boxes[j], 1), false, `Boxes ${i} and ${j} overlapped`)
     }
   }
-  assert.ok(estimateAnnotationHeight(r3) >= 148)
+  assert.ok(estimateAnnotationHeight(r3) >= ANNOTATION_CARD_MIN_HEIGHT)
 
   // Collapse in place, move collapsed card, then expand in place
   moveMaterial(record, m2.id, 1400, 300)
@@ -184,7 +188,9 @@ test('spatial layout avoids overlaps, cascades replies, respects pinned coordina
     })
   const tidyAnnBoxes = tidy.annotations.map((a) => {
     const src = record.annotations.find((item) => item.id === a.id)!
-    return { x: a.x, y: a.y, width: ANNOTATION_CARD_WIDTH, height: estimateAnnotationHeight(src) }
+    const isMaterialProxy = record.materials.some((m) => m.presentation !== 'expanded' && m.articleAnnotationId === src.id)
+    const width = annotationWidthOf(src, { isMaterialProxy })
+    return { x: a.x, y: a.y, width, height: estimateAnnotationHeight(src, { isMaterialProxy, width }) }
   })
   const allTidyBoxes = [...tidyMatBoxes, ...tidyAnnBoxes]
   for (let i = 0; i < allTidyBoxes.length; i++) {
@@ -741,11 +747,13 @@ function assertNoTidyOverlaps(
   }
   for (const a of plan.annotations) {
     const src = annById.get(a.id)!
+    const isMaterialProxy = record.materials.some((m) => m.presentation !== 'expanded' && m.articleAnnotationId === src.id)
+    const width = annotationWidthOf(src, { isMaterialProxy })
     const box: Box = {
       x: a.x,
       y: a.y,
-      width: src.layout.width ?? ANNOTATION_CARD_WIDTH,
-      height: measuredHeights?.get(a.id) ?? src.layout.height ?? estimateAnnotationHeight(src),
+      width,
+      height: measuredHeights?.get(a.id) ?? src.layout.height ?? estimateAnnotationHeight(src, { isMaterialProxy, width }),
     }
     boxes.set(a.id, box)
     all.push({ label: src.code, box })
@@ -1151,6 +1159,102 @@ test('annotation resize clamps bounds, preserves shape across moves and collapse
   assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true })
   assert.equal('width' in article.layout, false)
   assert.equal('height' in article.layout, false)
+
+  // Decoupled width-only and height-only resizing preserves or clears each axis independently
+  resizeAnnotation(record, article.id, 480, null)
+  assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true, width: 480 })
+  assert.equal('height' in article.layout, false)
+
+  resizeAnnotation(record, article.id, 480, 240)
+  assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true, width: 480, height: 240 })
+
+  resizeAnnotation(record, article.id, null, 240)
+  assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true, height: 240 })
+  assert.equal('width' in article.layout, false)
+
+  resizeAnnotation(record, article.id, null, null)
+  assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true })
+})
+
+test('content-aware 3-tier default widths, snapping, width-aware height estimation, and mixed-tier tidy layout', () => {
+  // 1. Default widths across short, reading prose (CJK & English), and wide Markdown structures
+  assert.equal(defaultAnnotationWidth(insight('')), ANNOTATION_CARD_WIDTH)
+  assert.equal(defaultAnnotationWidth(insight('简短批注：这里缺一个前提假设。')), ANNOTATION_CARD_WIDTH)
+  assert.equal(
+    defaultAnnotationWidth(insight('这是一段较长的中文精读分析，用来检验当批注包含多句深入论证和推导步骤时，卡片是否会自动切换到更适合持续阅读的中宽档位，从而避免过窄导致频繁折行和过高的卡片形态。'.repeat(2))),
+    ANNOTATION_CARD_WIDTH_READING,
+  )
+  assert.equal(
+    defaultAnnotationWidth(insight('Line one observation with enough context\nLine two methodological detail and assumptions\nLine three cross-section synthesis notes\nLine four extra experimental validation notes.')),
+    ANNOTATION_CARD_WIDTH_READING,
+  )
+  assert.equal(
+    defaultAnnotationWidth(insight('| Metric | Baseline | Proposed |\n| --- | --- | --- |\n| Latency | 42ms | 18ms |')),
+    ANNOTATION_CARD_WIDTH_WIDE,
+  )
+  assert.equal(
+    defaultAnnotationWidth(insight('```ts\nconst result = computeTidyLayout(record, measuredHeights, materialHeights)\n```')),
+    ANNOTATION_CARD_WIDTH_WIDE,
+  )
+  assert.equal(
+    defaultAnnotationWidth(insight('$$\n\\mathcal{L}(\\theta) = \\sum_{i=1}^{N} \\log p_\\theta(x_i \\mid z_i) - D_{\\mathrm{KL}}(q(z_i) \\parallel p(z_i))\n$$')),
+    ANNOTATION_CARD_WIDTH_WIDE,
+  )
+
+  // 2. Magnetic width snapping & clamping
+  assert.equal(snapAnnotationWidth(328), 320)
+  assert.equal(snapAnnotationWidth(311), 320)
+  assert.equal(snapAnnotationWidth(422), 430)
+  assert.equal(snapAnnotationWidth(549), 540)
+  assert.equal(snapAnnotationWidth(365), 365)
+  assert.equal(snapAnnotationWidth(328, true), 328)
+  assert.equal(snapAnnotationWidth(120), ANNOTATION_MIN_SIZE.width)
+  assert.equal(snapAnnotationWidth(1400), ANNOTATION_MAX_SIZE.width)
+  assert.equal(snapAnnotationWidth(Number.NaN), ANNOTATION_CARD_WIDTH)
+
+  // 3. Width-aware & CJK-aware height estimation with soft cap
+  const shortEst = estimateAnnotationHeight(insight('Short note'))
+  assert.ok(shortEst >= ANNOTATION_CARD_MIN_HEIGHT && shortEst < 120, `Short note estimate should be compact, got ${shortEst}`)
+
+  const cjkLine = '中文每个汉字约占一点八倍宽，同字数需更多行高。'.repeat(6)
+  const asciiLine = 'abcd efgh ijkl mnop qr '.repeat(6)
+  assert.equal(cjkLine.length, asciiLine.length)
+  assert.ok(
+    estimateAnnotationHeight(insight(cjkLine), { width: 320 }) > estimateAnnotationHeight(insight(asciiLine), { width: 320 }),
+  )
+
+  const longProse = 'Detailed derivation step explaining every term in the bound clearly.\n'.repeat(20)
+  assert.ok(
+    estimateAnnotationHeight(insight(longProse), { width: 540, uncapped: true })
+      < estimateAnnotationHeight(insight(longProse), { width: 320, uncapped: true }),
+  )
+  const cappedEst = estimateAnnotationHeight(insight(longProse), { width: 320 })
+  const uncappedEst = estimateAnnotationHeight(insight(longProse), { width: 320, uncapped: true })
+  assert.ok(cappedEst <= 48 + 8 + ANNOTATION_BODY_SOFT_MAX_HEIGHT + 28)
+  assert.ok(uncappedEst > cappedEst)
+
+  // 4. Mixed auto-tiered (320 / 430 / 540) cards place & tidy without overlap
+  const record = emptyRecord()
+  const aShort = addAnnotation(record, insight('Brief check'), 'user', { now: 1 })
+  const aTable = addAnnotation(record, insight('| A | B |\n| --- | --- |\n| 1 | 2 |', [aShort.id]), 'model', { now: 2 })
+  const aReading = addAnnotation(
+    record,
+    insight('这是一段需要较宽行宽来维持舒适阅读节奏的多行中文深入回应内容，补充说明了表格中的关键数据对比结论与潜在偏差来源。'.repeat(3), [aTable.id]),
+    'model',
+    { now: 3 },
+  )
+  const aFollowup = addAnnotation(record, insight('Follow-up', [aTable.id]), 'user', { now: 4 })
+
+  assert.equal(annotationWidthOf(aShort), ANNOTATION_CARD_WIDTH)
+  assert.equal(annotationWidthOf(aTable), ANNOTATION_CARD_WIDTH_WIDE)
+  assert.equal(annotationWidthOf(aReading), ANNOTATION_CARD_WIDTH_READING)
+  assert.ok(aReading.layout.x >= aTable.layout.x + ANNOTATION_CARD_WIDTH_WIDE + 64)
+
+  const plan = computeTidyLayout(record)
+  const boxes = assertNoTidyOverlaps(record, plan)
+  assert.equal(boxes.get(aTable.id)!.width, ANNOTATION_CARD_WIDTH_WIDE)
+  assert.equal(boxes.get(aReading.id)!.width, ANNOTATION_CARD_WIDTH_READING)
+  assert.ok(boxes.get(aFollowup.id)!.x >= boxes.get(aTable.id)!.x + ANNOTATION_CARD_WIDTH_WIDE + 64)
 })
 
 test('watchEvent schema and applyWatchEvent handle snapshot, session transitions, reasoning tail clamping, and rejections', () => {

@@ -12,7 +12,18 @@ export const READER_DEFAULT_SIZE = { width: 680, height: 880 } as const
 export const READER_MIN_SIZE = { width: 340, height: 320 } as const
 export const READER_MAX_SIZE = { width: 1600, height: 1400 } as const
 export const ANNOTATION_CARD_WIDTH = 320
-export const ANNOTATION_CARD_MIN_HEIGHT = 148
+export const ANNOTATION_CARD_WIDTH_READING = 430
+export const ANNOTATION_CARD_WIDTH_WIDE = 540
+export const ANNOTATION_CARD_WIDTH_SNAP_TARGETS = [
+  ANNOTATION_CARD_WIDTH,
+  ANNOTATION_CARD_WIDTH_READING,
+  ANNOTATION_CARD_WIDTH_WIDE,
+] as const
+export const ANNOTATION_CARD_WIDTH_SNAP_THRESHOLD = 10
+export const ANNOTATION_CARD_MIN_HEIGHT = 84
+export const ANNOTATION_BODY_SOFT_MAX_HEIGHT = 440
+export const ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS = 40
+export const ANNOTATION_EDIT_MIN_WIDTH = 400
 export const ANNOTATION_MIN_SIZE = { width: 220, height: 72 } as const
 export const ANNOTATION_MAX_SIZE = { width: 960, height: 1200 } as const
 

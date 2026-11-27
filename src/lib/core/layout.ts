@@ -1,6 +1,9 @@
 import {
-  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
-  READER_DEFAULT_SIZE, type Anchor, type Annotation, type AnnotationInput, type AnnotationLayout, type MaterialLayout,
+  ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS, ANNOTATION_BODY_SOFT_MAX_HEIGHT, ANNOTATION_CARD_MIN_HEIGHT,
+  ANNOTATION_CARD_WIDTH, ANNOTATION_CARD_WIDTH_READING, ANNOTATION_CARD_WIDTH_SNAP_TARGETS,
+  ANNOTATION_CARD_WIDTH_SNAP_THRESHOLD, ANNOTATION_CARD_WIDTH_WIDE, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
+  hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation, READER_DEFAULT_SIZE,
+  type Anchor, type Annotation, type AnnotationInput, type AnnotationLayout, type MaterialLayout,
   type MaterialSummary,
 } from './contract.js'
 import { anchorWorldRect, type MaterialAnchorGeometry } from './geometry.js'
@@ -14,6 +17,81 @@ export interface Box {
 }
 
 const DEFAULT_GAP = 28
+const CJK_OR_FULLWIDTH_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFFEF\u3000-\u303F]/
+const MARKDOWN_TABLE_RE = /\|.+\|\r?\n\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?/
+const DISPLAY_MATH_RE = /\$\$[\s\S]{36,}\$\$/
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})/
+
+/** Count visual column units where CJK and fullwidth glyphs occupy ~1.8× ASCII width. */
+export function visualCharUnits(text: string): number {
+  let units = 0
+  for (const ch of text) {
+    units += CJK_OR_FULLWIDTH_RE.test(ch) ? 1.8 : 1
+  }
+  return units
+}
+
+/** Detect wide Markdown structures (tables, substantial code blocks, long display math) that benefit from a 540px card. */
+export function hasWideMarkdownStructure(text: string): boolean {
+  if (MARKDOWN_TABLE_RE.test(text) || DISPLAY_MATH_RE.test(text)) return true
+  const lines = text.split(/\r?\n/)
+  let fenceChar: string | null = null
+  let fenceLen = 0
+  let codeLines = 0
+  let hasWideCodeLine = false
+  for (const line of lines) {
+    if (fenceChar === null) {
+      const open = line.match(FENCE_OPEN_RE)
+      if (open) {
+        fenceChar = open[1]![0]!
+        fenceLen = open[1]!.length
+        codeLines = 0
+        hasWideCodeLine = false
+      }
+      continue
+    }
+    const trimmed = line.trim()
+    const isClosing = trimmed.length >= fenceLen
+      && [...trimmed].every((ch) => ch === fenceChar)
+    if (isClosing) {
+      if (hasWideCodeLine || codeLines >= 4) return true
+      fenceChar = null
+      fenceLen = 0
+      continue
+    }
+    if (trimmed.length > 0) {
+      codeLines++
+      if (visualCharUnits(line) >= 36) hasWideCodeLine = true
+    }
+  }
+  if (fenceChar !== null && (hasWideCodeLine || codeLines >= 4)) return true
+  return false
+}
+
+/** Choose a 3-tier default card width (320 / 430 / 540) from annotation content when width is unpinned. */
+export function defaultAnnotationWidth(
+  input: Pick<AnnotationInput, 'text' | 'anchor'>,
+  _options?: { readonly isMaterialProxy?: boolean },
+): number {
+  const trimmed = input.text.trim()
+  if (!trimmed) return ANNOTATION_CARD_WIDTH
+  if (hasWideMarkdownStructure(trimmed)) return ANNOTATION_CARD_WIDTH_WIDE
+  const units = visualCharUnits(trimmed)
+  const nonEmptyLines = trimmed.split(/\r?\n/).filter((line) => line.trim().length > 0).length
+  if (units >= 220 || (units >= 160 && nonEmptyLines >= 4)) return ANNOTATION_CARD_WIDTH_READING
+  return ANNOTATION_CARD_WIDTH
+}
+
+/** Clamp an annotation width to valid domain bounds and optionally snap to standard reading tiers. */
+export function snapAnnotationWidth(width: number, disableSnap = false): number {
+  if (!Number.isFinite(width)) return ANNOTATION_CARD_WIDTH
+  const clamped = Math.round(Math.min(ANNOTATION_MAX_SIZE.width, Math.max(ANNOTATION_MIN_SIZE.width, width)))
+  if (disableSnap) return clamped
+  for (const target of ANNOTATION_CARD_WIDTH_SNAP_TARGETS) {
+    if (Math.abs(clamped - target) <= ANNOTATION_CARD_WIDTH_SNAP_THRESHOLD) return target
+  }
+  return clamped
+}
 
 export function estimateAnnotationHeight(
   input: {
@@ -21,22 +99,47 @@ export function estimateAnnotationHeight(
     readonly anchor: Anchor | null
     readonly replyTo: readonly string[]
   },
-  options?: { readonly isMaterialProxy?: boolean },
+  options?: {
+    readonly isMaterialProxy?: boolean
+    readonly width?: number
+    readonly uncapped?: boolean
+  },
 ): number {
-  let height = 74
-  if (input.anchor?.kind === 'article' && (options?.isMaterialProxy ?? true)) height += 28
-  if (input.anchor?.kind === 'text' || input.anchor?.kind === 'pdf-text') height += 54
-  if (input.replyTo.length > 0) height += 24 + Math.min(input.replyTo.length, 3) * 18
+  const isMaterialProxy = options?.isMaterialProxy ?? true
+  const effectiveWidth = options?.width ?? defaultAnnotationWidth(input, { isMaterialProxy: options?.isMaterialProxy })
+  let height = 48
+
+  if (input.anchor?.kind === 'article' && isMaterialProxy) height += 46
+  if (input.anchor?.kind === 'text' || input.anchor?.kind === 'pdf-text') {
+    const quoteUnitsPerLine = Math.max(12, Math.floor((effectiveWidth - 36) / 6.8))
+    const quoteUnits = visualCharUnits(input.anchor.quote.trim())
+    const quoteLines = Math.min(3, Math.max(1, Math.ceil(quoteUnits / quoteUnitsPerLine)))
+    height += 8 + quoteLines * 18
+  }
 
   const trimmed = input.text.trim()
   if (trimmed) {
+    const unitsPerLine = Math.max(16, Math.floor((effectiveWidth - 26) / 7.2))
     let lines = 0
-    for (const rawLine of trimmed.split('\n')) {
-      lines += Math.max(1, Math.ceil(rawLine.length / 34))
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      if (rawLine.trim().length === 0) lines += 0.6
+      else lines += Math.max(1, Math.ceil(visualCharUnits(rawLine) / unitsPerLine))
     }
-    height += Math.min(lines, 10) * 20
+    const rawBodyHeight = Math.ceil(lines * 20)
+    if (!options?.uncapped && rawBodyHeight > ANNOTATION_BODY_SOFT_MAX_HEIGHT + ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS) {
+      height += 8 + ANNOTATION_BODY_SOFT_MAX_HEIGHT + 28
+    } else {
+      height += 8 + rawBodyHeight
+    }
   }
-  return Math.max(ANNOTATION_CARD_MIN_HEIGHT, Math.min(340, height))
+
+  if (input.replyTo.length > 0) {
+    const chipsPerRow = Math.max(2, Math.floor((effectiveWidth - 24) / 62))
+    const rows = Math.ceil(input.replyTo.length / chipsPerRow)
+    height += 8 + rows * 22 + (rows - 1) * 5
+  }
+
+  return Math.max(ANNOTATION_CARD_MIN_HEIGHT, Math.round(height))
 }
 
 export function overlaps(a: Box, b: Box, gap = DEFAULT_GAP): boolean {
@@ -48,8 +151,11 @@ export function overlaps(a: Box, b: Box, gap = DEFAULT_GAP): boolean {
   )
 }
 
-export function annotationWidthOf(annotation: Pick<Annotation, 'layout'>): number {
-  return annotation.layout.width ?? ANNOTATION_CARD_WIDTH
+export function annotationWidthOf(
+  annotation: Pick<Annotation, 'text' | 'anchor' | 'layout'>,
+  options?: { readonly isMaterialProxy?: boolean },
+): number {
+  return annotation.layout.width ?? defaultAnnotationWidth(annotation, options)
 }
 
 export function occupiedBoxes(
@@ -75,11 +181,13 @@ export function occupiedBoxes(
   }
   for (const annotation of record.annotations) {
     if (annotation.id === exclude?.annotationId || isInPlaceAnchorAnnotation(annotation) || hiddenArticles.has(annotation.id)) continue
+    const isMaterialProxy = collapsedArticleIds.has(annotation.id)
+    const width = annotationWidthOf(annotation, { isMaterialProxy })
     boxes.push({
       x: annotation.layout.x,
       y: annotation.layout.y,
-      width: annotationWidthOf(annotation),
-      height: annotation.layout.height ?? estimateAnnotationHeight(annotation, { isMaterialProxy: collapsedArticleIds.has(annotation.id) }),
+      width,
+      height: annotation.layout.height ?? estimateAnnotationHeight(annotation, { isMaterialProxy, width }),
     })
   }
   return boxes
@@ -146,9 +254,11 @@ export function placeNewAnnotation(
   preferred?: { readonly x: number; readonly y: number },
   sizeOverride?: { readonly width?: number; readonly height?: number },
 ): AnnotationLayout {
+  const defaultW = defaultAnnotationWidth(input, { isMaterialProxy: false })
+  const width = sizeOverride?.width ?? defaultW
   const size = {
-    width: sizeOverride?.width ?? ANNOTATION_CARD_WIDTH,
-    height: sizeOverride?.height ?? estimateAnnotationHeight(input, { isMaterialProxy: false }),
+    width,
+    height: sizeOverride?.height ?? estimateAnnotationHeight(input, { isMaterialProxy: false, width }),
   }
   const occupied = occupiedBoxes(record)
 
@@ -156,6 +266,11 @@ export function placeNewAnnotation(
 
   if (!target && input.replyTo.length > 0) {
     const hiddenArticles = hiddenExpandedArticleAnnotationIds(record.materials)
+    const collapsedArticleIds = new Set(
+      record.materials
+        .filter((m) => m.presentation !== 'expanded' && m.articleAnnotationId !== null)
+        .map((m) => m.articleAnnotationId!),
+    )
     const parents = input.replyTo
       .map((targetId) => record.annotations.find((item) => item.id === targetId))
       .filter((item): item is WorkbenchRecord['annotations'][number] => item !== undefined)
@@ -169,11 +284,14 @@ export function placeNewAnnotation(
           if (material?.articleAnnotationId) {
             const article = record.annotations.find((item) => item.id === material.articleAnnotationId)
             if (article) {
-              return { rightX: article.layout.x + annotationWidthOf(article) + 64, y: article.layout.y }
+              return { rightX: article.layout.x + annotationWidthOf(article, { isMaterialProxy: true }) + 64, y: article.layout.y }
             }
           }
         }
-        return { rightX: parent.layout.x + annotationWidthOf(parent) + 64, y: parent.layout.y }
+        return {
+          rightX: parent.layout.x + annotationWidthOf(parent, { isMaterialProxy: collapsedArticleIds.has(parent.id) }) + 64,
+          y: parent.layout.y,
+        }
       })
       const x = Math.max(...parentEdges.map((edge) => edge.rightX))
       const y = parentEdges.reduce((sum, edge) => sum + edge.y, 0) / parentEdges.length
@@ -966,10 +1084,12 @@ export function computeTidyLayout(
   const widthsById = new Map<string, number>()
   const heightsById = new Map<string, number>()
   for (const ann of graph.visibleAnns) {
-    widthsById.set(ann.id, ann.layout.width ?? ANNOTATION_CARD_WIDTH)
+    const isMaterialProxy = collapsedArticleIds.has(ann.id)
+    const width = annotationWidthOf(ann, { isMaterialProxy })
+    widthsById.set(ann.id, width)
     heightsById.set(
       ann.id,
-      measuredHeights?.get(ann.id) ?? ann.layout.height ?? estimateAnnotationHeight(ann, { isMaterialProxy: collapsedArticleIds.has(ann.id) }),
+      measuredHeights?.get(ann.id) ?? ann.layout.height ?? estimateAnnotationHeight(ann, { isMaterialProxy, width }),
     )
   }
 

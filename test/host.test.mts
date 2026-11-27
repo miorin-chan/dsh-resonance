@@ -544,6 +544,18 @@ test('annotation resize persists across disk reload, survives moves and applyLay
   const rawJson = JSON.parse(readFileSync(workbenchFilePath(workspace), 'utf8'))
   assert.deepEqual(rawJson.record.annotations[0].layout, { x: 180, y: 120, pinned: false })
 
+  // Decoupled width-only and height-only mutations persist only the specified dimension across reload
+  await fixture.host.mutate(fixture.agent.id, { kind: 'resizeAnnotation', id: a1.id, width: 460, height: null }, signal)
+  let partialJson = JSON.parse(readFileSync(workbenchFilePath(workspace), 'utf8'))
+  assert.deepEqual(partialJson.record.annotations[0].layout, { x: 180, y: 120, pinned: false, width: 460 })
+  await fixture.host.mutate(fixture.agent.id, { kind: 'resizeAnnotation', id: a1.id, width: null, height: 220 }, signal)
+  partialJson = JSON.parse(readFileSync(workbenchFilePath(workspace), 'utf8'))
+  assert.deepEqual(partialJson.record.annotations[0].layout, { x: 180, y: 120, pinned: false, height: 220 })
+  const reopenedPartial = new WorkbenchStore()
+  const reloadedPartial = await reopenedPartial.read(workspace, signal)
+  assert.deepEqual(reloadedPartial.annotations[0]!.layout, { x: 180, y: 120, pinned: false, height: 220 })
+  await reopenedPartial.close()
+
   // Backward compatibility: legacy workbench JSON without width/height parses cleanly
   const legacyWorkspace = mkdtempSync(join(tmpdir(), 'resonance-legacy-layout-'))
   t.after(() => rmSync(legacyWorkspace, { recursive: true, force: true }))

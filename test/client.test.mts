@@ -168,6 +168,18 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const hudZ = zIndexOf('.dsh-resonance-canvas .rc-hud-bar')
   assert.ok(edgesZ > worldZ && edgesZ < hudZ, `Expected .rc-edges-layer z-index (${edgesZ}) strictly between .rc-world (${worldZ}) and .rc-hud-bar (${hudZ})`)
   assert.match(ruleBlock('.dsh-resonance-canvas .rc-annotation-resize'), /\bcursor:\s*nwse-resize\s*;/)
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-annotation-resize-width'), /\bcursor:\s*ew-resize\s*;/)
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-annotation-resize-height'), /\bcursor:\s*ns-resize\s*;/)
+  assert.match(
+    ruleBlock(".dsh-resonance-canvas .rc-annotation-node[data-custom-height='true'] .rc-node-body"),
+    /\boverflow-y:\s*auto\s*;/,
+  )
+  assert.match(
+    ruleBlock(".dsh-resonance-canvas .rc-annotation-node[data-soft-folded='true'] .rc-node-body"),
+    /\bmax-block-size:\s*440px\s*;[\s\S]*\boverflow:\s*hidden\s*;/,
+  )
+  assert.match(canvasSrc, /\.rc-annotation-node\[data-focused="true"\]\[data-custom-height="true"\] \.rc-node-body/)
+  assert.equal(/target\?\.closest\(['"]\.rc-node-body['"]\)/.test(canvasSrc), false, 'Unfocused cards must not hijack canvas wheel panning')
 
   const edgesIdx = canvasSrc.indexOf('<EdgesLayer')
   const readerIdx = canvasSrc.indexOf('<ReaderFrame')
@@ -348,6 +360,10 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     textHighlight: 'Text highlight',
     regionHighlight: 'Region',
     resizeAnnotation: 'Resize annotation (double-click to reset)',
+    resizeAnnotationWidth: 'Resize annotation width (double-click to reset)',
+    resizeAnnotationHeight: 'Resize annotation height (double-click for auto height)',
+    expandAnnotation: 'Show more',
+    collapseAnnotation: 'Show less',
   })
   const baseNodeProps = {
     x: 0,
@@ -452,15 +468,75 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(findElements(proxyTree, hasClass('rc-article-jump-btn')).length, 1)
   assert.equal(findElements(proxyTree, hasClass('rc-source-jump-btn')).length, 0)
 
-  // 5. Every AnnotationNode renders a bottom-right rounded-corner resize handle and honors custom width/height/resizing props
+  // 5. Every AnnotationNode renders decoupled width, height, and corner resize handles, applies 3-tier default widths, and honors width-only/both-axis props
+  const startedResizes: string[] = []
+  const resetResizes: string[] = []
   for (const tree of [singleMatTree, proxyTree]) {
-    const handles = findElements(tree, hasClass('rc-annotation-resize'))
-    assert.equal(handles.length, 1)
-    assert.equal(handles[0].props['data-no-drag'], '')
-    assert.equal(handles[0].props.title, 'Resize annotation (double-click to reset)')
-    assert.equal(handles[0].props['aria-label'], 'Resize annotation (double-click to reset)')
-    assert.equal(findElements(handles[0].props.children.type(), hasClass('rc-annotation-resize-icon')).length, 1)
+    for (const [cls, label] of [
+      ['rc-annotation-resize-width', 'Resize annotation width (double-click to reset)'],
+      ['rc-annotation-resize-height', 'Resize annotation height (double-click for auto height)'],
+      ['rc-annotation-resize', 'Resize annotation (double-click to reset)'],
+    ] as const) {
+      const handles = findElements(tree, hasClass(cls))
+      assert.equal(handles.length, 1, `Expected handle ${cls}`)
+      assert.equal(handles[0].props['data-no-drag'], '')
+      assert.equal(handles[0].props.title, label)
+      assert.equal(handles[0].props['aria-label'], label)
+      if (cls === 'rc-annotation-resize') {
+        assert.equal(findElements(handles[0].props.children.type(), hasClass('rc-annotation-resize-icon')).length, 1)
+      }
+    }
   }
+
+  const spyTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: articleNote,
+    material: expandedMat,
+    replyTargets: [],
+    onStartResize: (_id: string, _event: unknown, axis = 'both') => startedResizes.push(axis),
+    onResetSize: (_id: string, axis = 'both') => resetResizes.push(axis),
+  })
+  for (const cls of ['rc-annotation-resize-width', 'rc-annotation-resize-height', 'rc-annotation-resize']) {
+    const handle = findElements(spyTree, hasClass(cls))[0]
+    handle.props.onPointerDown({ button: 0, shiftKey: false, stopPropagation() {}, preventDefault() {} })
+    handle.props.onDoubleClick({ shiftKey: false, stopPropagation() {} })
+  }
+  assert.deepEqual(startedResizes, ['width', 'height', 'both'])
+  assert.deepEqual(resetResizes, ['width', 'height', 'both'])
+
+  assert.equal(singleMatTree.props.style.width, 320)
+  const readingTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: {
+      ...articleNote,
+      text: 'This is a multi-sentence reading annotation explaining the derivation steps and experimental nuances across sections in detail.'.repeat(2),
+    },
+    material: expandedMat,
+    replyTargets: [],
+  })
+  assert.equal(readingTree.props.style.width, 430)
+
+  const tableTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: {
+      ...articleNote,
+      text: '| Metric | Base | New |\n| --- | --- | --- |\n| Speed | 10ms | 4ms |',
+    },
+    material: expandedMat,
+    replyTargets: [],
+  })
+  assert.equal(tableTree.props.style.width, 540)
+
+  const widthOnlyResizedTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: articleNote,
+    material: expandedMat,
+    replyTargets: [],
+    width: 480,
+  })
+  assert.equal(widthOnlyResizedTree.props.style.width, 480)
+  assert.equal(widthOnlyResizedTree.props.style.height, undefined)
+  assert.equal(widthOnlyResizedTree.props['data-custom-height'], undefined)
 
   const resizedTree = AnnotationNode({
     ...baseNodeProps,
@@ -536,6 +612,8 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const nodeBodyRule = ruleBlock('.dsh-resonance-canvas .rc-node-body')
   assert.match(nodeBodyRule, /\buser-select:\s*none\s*;/)
   assert.equal(/\buser-select:\s*text\s*;/.test(nodeBodyRule), false)
+  assert.equal(/\bmax-block-size:\s*360px\b/.test(nodeBodyRule), false)
+  assert.equal(/\boverflow-y:\s*auto\b/.test(nodeBodyRule), false)
   assert.match(
     canvasStyleSrc,
     /\.dsh-resonance-canvas \.rc-annotation-node:not\(\[data-focused='true'\]\) \.rc-node-body \*[\s\S]*?\.dsh-resonance-canvas \.rc-annotation-node:not\(\[data-focused='true'\]\) \.rc-node-quote[\s\S]*?\{[^}]*\buser-select:\s*none\s*;/,
