@@ -648,6 +648,40 @@ interface DagLayoutResult {
   readonly height: number
 }
 
+/** Count pairwise edge crossings between adjacent layers using a Fenwick tree. */
+function countAdjacentCrossings(
+  upper: readonly string[],
+  lower: readonly string[],
+  succs: ReadonlyMap<string, readonly string[]>,
+): number {
+  if (upper.length <= 1 || lower.length <= 1) return 0
+  const lowerPos = new Map<string, number>()
+  for (let i = 0; i < lower.length; i++) lowerPos.set(lower[i]!, i)
+
+  const tree = new Int32Array(lower.length + 1)
+  let seen = 0
+  let crossings = 0
+
+  for (const u of upper) {
+    const targets: number[] = []
+    for (const v of succs.get(u) ?? []) {
+      const pos = lowerPos.get(v)
+      if (pos !== undefined) targets.push(pos)
+    }
+    if (targets.length === 0) continue
+    if (targets.length > 1) targets.sort((a, b) => a - b)
+
+    for (const p of targets) {
+      let le = 0
+      for (let idx = p + 1; idx > 0; idx -= idx & -idx) le += tree[idx]!
+      crossings += seen - le
+      seen++
+      for (let idx = p + 1; idx < tree.length; idx += idx & -idx) tree[idx]! += 1
+    }
+  }
+  return crossings
+}
+
 function layoutLayeredDag(options: {
   readonly nodeIds: readonly string[]
   readonly parentsById: ReadonlyMap<string, readonly string[]>
@@ -805,7 +839,7 @@ function layoutLayeredDag(options: {
     const arr = sweepLayers[layerIdx]!
     if (arr.length <= 1) return
 
-    const barycenterOf = (id: string, fallback: number): number => {
+    const barycenterOf = (id: string): number | null => {
       const ns = neighborsOf(id)
       let sum = 0
       let cnt = 0
@@ -816,65 +850,156 @@ function layoutLayeredDag(options: {
           cnt++
         }
       }
-      return cnt > 0 ? sum / cnt : fallback
+      return cnt > 0 ? sum / cnt : null
     }
+
+    const currentIdx = new Map(arr.map((id, idx) => [id, idx]))
 
     if (preserveAnchoredL0) {
       const isAnchored = (id: string) => !isDummy.has(id) && (anchorCenterY.has(id) || (pinnedL0Ids?.has(id) ?? false))
       const anchored = arr.filter(isAnchored)
-      const unanchored = arr.filter((id) => !isAnchored(id))
-      if (unanchored.length === 0) return
+      if (anchored.length === arr.length) return
+
+      const rawBary = new Map<string, number | null>(arr.map((id) => [id, barycenterOf(id)]))
+      const activeSlots: number[] = []
+      const activeIds: string[] = []
+      for (let i = 0; i < arr.length; i++) {
+        const id = arr[i]!
+        if (isAnchored(id) || rawBary.get(id) !== null) {
+          activeSlots.push(i)
+          activeIds.push(id)
+        }
+      }
+      if (activeIds.length <= 1) return
+
+      const childedIndices: number[] = []
+      for (let i = 0; i < anchored.length; i++) {
+        if (rawBary.get(anchored[i]!) !== null) childedIndices.push(i)
+      }
+
+      if (childedIndices.length === 0) {
+        const movableSlots: number[] = []
+        const movableIds: string[] = []
+        for (let i = 0; i < arr.length; i++) {
+          const id = arr[i]!
+          if (!isAnchored(id) && rawBary.get(id) !== null) {
+            movableSlots.push(i)
+            movableIds.push(id)
+          }
+        }
+        if (movableIds.length <= 1) return
+        movableIds.sort((a, b) => (rawBary.get(a)! - rawBary.get(b)!) || (currentIdx.get(a)! - currentIdx.get(b)!))
+        for (let k = 0; k < movableSlots.length; k++) arr[movableSlots[k]!] = movableIds[k]!
+        return
+      }
+
+      const monBary = new Map<number, number>()
+      let runningMax = -Infinity
+      for (const i of childedIndices) {
+        const b = rawBary.get(anchored[i]!)!
+        runningMax = Math.max(runningMax, b)
+        monBary.set(i, runningMax)
+      }
+
+      const effectiveBary = new Map<string, number>()
+      let cursor = 0
+      for (let i = 0; i < anchored.length; i++) {
+        while (cursor < childedIndices.length && childedIndices[cursor]! < i) cursor++
+        const id = anchored[i]!
+        if (monBary.has(i)) {
+          effectiveBary.set(id, monBary.get(i)!)
+        } else if (i < childedIndices[0]!) {
+          const firstIdx = childedIndices[0]!
+          effectiveBary.set(id, monBary.get(firstIdx)! - (firstIdx - i) * 1e-3)
+        } else if (i > childedIndices[childedIndices.length - 1]!) {
+          const lastIdx = childedIndices[childedIndices.length - 1]!
+          effectiveBary.set(id, monBary.get(lastIdx)! + (i - lastIdx) * 1e-3)
+        } else {
+          const prev = childedIndices[cursor - 1]!
+          const next = childedIndices[cursor]!
+          const bPrev = monBary.get(prev)!
+          const bNext = monBary.get(next)!
+          effectiveBary.set(id, bPrev + (bNext - bPrev) * ((i - prev) / (next - prev)))
+        }
+      }
+
+      for (const id of activeIds) {
+        if (!isAnchored(id)) effectiveBary.set(id, rawBary.get(id)!)
+      }
 
       const anchoredOrder = new Map(anchored.map((id, idx) => [id, idx]))
-      const effectiveBary = new Map<string, number>()
-      let runningMax = -1
-      for (let i = 0; i < anchored.length; i++) {
-        const id = anchored[i]!
-        const fallback = (i + 0.5) * Math.max(1, (sweepLayers[layerIdx + 1]?.length ?? 1) / Math.max(1, anchored.length))
-        const b = Math.max(runningMax, barycenterOf(id, fallback))
-        runningMax = b
-        effectiveBary.set(id, b)
-      }
-      arr.forEach((id, idx) => {
-        if (!isAnchored(id)) effectiveBary.set(id, barycenterOf(id, idx))
-      })
-
-      arr.sort((a, b) => {
+      activeIds.sort((a, b) => {
         const ba = effectiveBary.get(a)!
         const bb = effectiveBary.get(b)!
         if (ba !== bb) return ba - bb
         const aa = anchoredOrder.get(a)
         const ab = anchoredOrder.get(b)
         if (aa !== undefined && ab !== undefined) return aa - ab
-        if (isDummy.has(a) || isDummy.has(b)) return 0
-        return compareAnnotations(annById.get(a), annById.get(b))
+        return currentIdx.get(a)! - currentIdx.get(b)!
       })
+      for (let k = 0; k < activeSlots.length; k++) {
+        arr[activeSlots[k]!] = activeIds[k]!
+      }
       return
     }
 
-    const currentIdx = new Map(arr.map((id, idx) => [id, idx]))
-    arr.sort((a, b) => {
-      const ba = barycenterOf(a, currentIdx.get(a)!)
-      const bb = barycenterOf(b, currentIdx.get(b)!)
-      if (ba !== bb) return ba - bb
-      if (isDummy.has(a) || isDummy.has(b)) return currentIdx.get(a)! - currentIdx.get(b)!
-      return compareAnnotations(annById.get(a), annById.get(b))
-    })
+    const movableSlots: number[] = []
+    const movableIds: string[] = []
+    const bary = new Map<string, number>()
+    for (let i = 0; i < arr.length; i++) {
+      const id = arr[i]!
+      const b = barycenterOf(id)
+      if (b !== null) {
+        movableSlots.push(i)
+        movableIds.push(id)
+        bary.set(id, b)
+      }
+    }
+    if (movableIds.length <= 1) return
+
+    movableIds.sort((a, b) => (bary.get(a)! - bary.get(b)!) || (currentIdx.get(a)! - currentIdx.get(b)!))
+    for (let k = 0; k < movableSlots.length; k++) {
+      arr[movableSlots[k]!] = movableIds[k]!
+    }
   }
+
+  const countTotalCrossings = (layers: readonly (readonly string[])[]): number => {
+    let total = 0
+    for (let l = 0; l < layers.length - 1; l++) {
+      total += countAdjacentCrossings(layers[l]!, layers[l + 1]!, sweepSuccs)
+    }
+    return total
+  }
+
+  let bestCrossings = Infinity
+  let bestLayers: string[][] | null = null
 
   for (let iter = 0; iter < 6 && maxLayer > 0; iter++) {
     for (let l = 1; l <= maxLayer; l++) {
       const prevIdx = new Map(sweepLayers[l - 1]!.map((id, idx) => [id, idx]))
       orderSweepLayer(l, prevIdx, (id) => sweepPreds.get(id) ?? [], false)
     }
+    const cf = countTotalCrossings(sweepLayers)
+    if (cf < bestCrossings) {
+      bestCrossings = cf
+      bestLayers = sweepLayers.map((arr) => [...arr])
+    }
+
     for (let l = maxLayer - 1; l >= 0; l--) {
       const nextIdx = new Map(sweepLayers[l + 1]!.map((id, idx) => [id, idx]))
       orderSweepLayer(l, nextIdx, (id) => sweepSuccs.get(id) ?? [], l === 0 && lockAnchoredL0Order)
     }
+    const cb = countTotalCrossings(sweepLayers)
+    if (cb < bestCrossings || (cb === 0 && bestCrossings === 0)) {
+      bestCrossings = cb
+      bestLayers = sweepLayers.map((arr) => [...arr])
+    }
+    if (bestCrossings === 0) break
   }
 
+  const chosenLayers = bestLayers ?? sweepLayers
   for (let l = 0; l <= maxLayer; l++) {
-    realLayers[l] = sweepLayers[l]!.filter((id) => !isDummy.has(id))
+    realLayers[l] = chosenLayers[l]!.filter((id) => !isDummy.has(id))
   }
 
   // Vertical coordinate assignment via iterative exact 1D PAVA

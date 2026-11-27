@@ -1392,3 +1392,143 @@ test('watchEvent schema and applyWatchEvent handle snapshot, session transitions
   assert.equal(sameInputFailure({ code: 'too-many-files', params: { max: 12 } }, { code: 'too-many-files', params: { max: 12 } }), true)
   assert.equal(sameInputFailure({ code: 'too-many-files', params: { max: 12 } }, { code: 'too-many-files', params: { max: 10 } }), false)
 })
+
+test('tidy layout preserves vertical order across uneven-depth threads, locked L0 co-parents, and real crossing swaps', () => {
+  const buildPdfWorkbench = (pagesCount = 5) => {
+    const record = emptyRecord()
+    const pdf = addMaterial(record, describeFile({ name: 'paper.pdf', bytes: 8192, attachmentId: 'att-uneven' }))
+    const pageLayout = computePdfPageLayout(
+      Array.from({ length: pagesCount }, () => ({ width: 600, height: 800 })),
+      pdf.layout.width,
+    )
+    const pageMap = new Map(pageLayout.pages.map((p) => [p.page, { x: p.x, y: p.surfaceY, width: p.width, height: p.height }]))
+    const matHeights = new Map([[pdf.id, pageLayout.totalHeight + 42]])
+    const matGeoms = new Map<string, MaterialAnchorGeometry>([[pdf.id, { kind: 'pdf', headerHeight: 42, pages: pageMap }]])
+    const mark = (page: number, y: number, quote: string, now: number) =>
+      addAnnotation(record, {
+        text: '',
+        replyTo: [],
+        anchor: { kind: 'pdf-text', materialId: pdf.id, page, quote, rects: [{ x: 0.1, y, width: 0.4, height: 0.04 }] },
+      }, 'user', { now })
+    return { record, matHeights, matGeoms, mark }
+  }
+
+  // 1. Uneven-depth anchored reply threads (only middle branch continues to L2/L3)
+  {
+    const { record, matHeights, matGeoms, mark } = buildPdfWorkbench(5)
+    const h1 = mark(1, 0.1, 'Title claim', 10)
+    const h2 = mark(1, 0.5, 'Intro balance', 20)
+    const h3 = mark(2, 0.5, 'Cut formula', 30)
+    const h4 = mark(3, 0.2, 'Low-level IR', 40)
+    const h5 = mark(3, 0.6, 'AxCut machine', 50)
+
+    const a1 = addAnnotation(record, insight('Question 1', [h1.id]), 'user', { now: 110 })
+    const b1 = addAnnotation(record, insight('Answer 1', [a1.id]), 'model', { now: 120 })
+    const a2 = addAnnotation(record, insight('Question 2', [h2.id]), 'user', { now: 130 })
+    const b2 = addAnnotation(record, insight('Answer 2', [a2.id]), 'model', { now: 140 })
+    const a3 = addAnnotation(record, insight('Question 3', [h3.id]), 'user', { now: 150 })
+    const b3 = addAnnotation(record, insight('Answer 3', [a3.id]), 'model', { now: 160 })
+    const c3 = addAnnotation(record, insight('Follow-up 3', [b3.id]), 'user', { now: 170 })
+    const d3 = addAnnotation(record, insight('Answer 3b', [c3.id]), 'model', { now: 180 })
+    const a4 = addAnnotation(record, insight('Question 4', [h4.id]), 'user', { now: 190 })
+    const b4a = addAnnotation(record, insight('Answer 4a', [a4.id]), 'model', { now: 200 })
+    const b4b = addAnnotation(record, insight('Answer 4b', [a4.id]), 'model', { now: 210 })
+    const a5 = addAnnotation(record, insight('Question 5', [h5.id]), 'user', { now: 220 })
+    const b5 = addAnnotation(record, insight('Answer 5', [a5.id]), 'model', { now: 230 })
+
+    const plan = computeTidyLayout(record, undefined, matHeights, matGeoms)
+    const boxes = assertNoTidyOverlaps(record, plan, 20, undefined, matHeights)
+
+    assert.ok(boxes.get(a1.id)!.y < boxes.get(a2.id)!.y)
+    assert.ok(boxes.get(a2.id)!.y < boxes.get(a3.id)!.y)
+    assert.ok(boxes.get(a3.id)!.y < boxes.get(a4.id)!.y)
+    assert.ok(boxes.get(a4.id)!.y < boxes.get(a5.id)!.y)
+
+    assert.ok(boxes.get(b1.id)!.y < boxes.get(b2.id)!.y)
+    assert.ok(boxes.get(b2.id)!.y < boxes.get(b3.id)!.y)
+    assert.ok(boxes.get(b3.id)!.y < boxes.get(b4a.id)!.y)
+    assert.ok(boxes.get(b4a.id)!.y < boxes.get(b4b.id)!.y)
+    assert.ok(boxes.get(b4b.id)!.y < boxes.get(b5.id)!.y)
+
+    const centerY = (id: string) => boxes.get(id)!.y + boxes.get(id)!.height / 2
+    assert.ok(Math.abs(centerY(b2.id) - centerY(a2.id)) < 80)
+    assert.ok(Math.abs(centerY(b3.id) - centerY(a3.id)) < 80)
+    assert.ok(Math.abs(centerY(c3.id) - centerY(a3.id)) < 80)
+    assert.ok(Math.abs(centerY(d3.id) - centerY(a3.id)) < 80)
+  }
+
+  // 2. Bottom-most deep branch with earlier createdAt must stay below upper branches
+  {
+    const { record, matHeights, matGeoms, mark } = buildPdfWorkbench(5)
+    const h1 = mark(1, 0.15, 'Top claim', 10)
+    const h2 = mark(2, 0.25, 'Middle claim', 20)
+    const h5 = mark(4, 0.55, 'Bottom claim', 30)
+
+    const a5 = addAnnotation(record, insight('Bottom Q', [h5.id]), 'user', { now: 40 })
+    const b5 = addAnnotation(record, insight('Bottom A', [a5.id]), 'model', { now: 50 })
+    const c5 = addAnnotation(record, insight('Bottom deeper', [b5.id]), 'user', { now: 60 })
+    const a1 = addAnnotation(record, insight('Top Q', [h1.id]), 'user', { now: 100 })
+    const b1 = addAnnotation(record, insight('Top A', [a1.id]), 'model', { now: 110 })
+    const a2 = addAnnotation(record, insight('Mid Q', [h2.id]), 'user', { now: 120 })
+    const b2 = addAnnotation(record, insight('Mid A', [a2.id]), 'model', { now: 130 })
+
+    const plan = computeTidyLayout(record, undefined, matHeights, matGeoms)
+    const boxes = assertNoTidyOverlaps(record, plan, 20, undefined, matHeights)
+    assert.ok(boxes.get(b1.id)!.y < boxes.get(b2.id)!.y)
+    assert.ok(boxes.get(b2.id)!.y < boxes.get(b5.id)!.y)
+    assert.ok(boxes.get(c5.id)!.y > boxes.get(b2.id)!.y)
+  }
+
+  // 3. Locked L0 with unanchored co-parent keeps the unanchored root beside its anchored partner
+  {
+    const { record, matHeights, matGeoms, mark } = buildPdfWorkbench(4)
+    const hTop = mark(1, 0.2, 'Top anchor', 10)
+    const hMid = mark(2, 0.4, 'Mid anchor', 20)
+    const hBot = mark(3, 0.6, 'Bot anchor', 30)
+
+    const aTop = addAnnotation(record, insight('Top leaf', [hTop.id]), 'user', { now: 40 })
+    const aMid = addAnnotation(record, insight('Mid leaf', [hMid.id]), 'user', { now: 50 })
+    const aBot = addAnnotation(record, insight('Bot parent', [hBot.id]), 'user', { now: 60 })
+    const u = addAnnotation(record, insight('Unanchored co-parent'), 'user', { now: 70 })
+    const m = addAnnotation(record, insight('Merged reply', [aBot.id, u.id]), 'model', { now: 80 })
+
+    const plan = computeTidyLayout(record, undefined, matHeights, matGeoms)
+    const boxes = assertNoTidyOverlaps(record, plan, 20, undefined, matHeights)
+    assert.ok(boxes.get(aTop.id)!.y < boxes.get(aMid.id)!.y)
+    assert.ok(boxes.get(aMid.id)!.y < boxes.get(aBot.id)!.y)
+    assert.ok(boxes.get(u.id)!.y > boxes.get(aMid.id)!.y)
+    assert.ok(boxes.get(m.id)!.x > boxes.get(aBot.id)!.x)
+  }
+
+  // 4. Connected L1 nodes still swap to remove an actual crossing while unrelated leaves keep their slots
+  {
+    const { record, matHeights, matGeoms, mark } = buildPdfWorkbench(5)
+    const h0 = mark(1, 0.2, 'Anchor 0', 10)
+    const h1 = mark(2, 0.2, 'Anchor 1', 20)
+    const h2 = mark(3, 0.2, 'Anchor 2', 30)
+    const h3 = mark(4, 0.2, 'Anchor 3', 40)
+
+    const a0 = addAnnotation(record, insight('Root 0', [h0.id]), 'user', { now: 50 })
+    const a1 = addAnnotation(record, insight('Root 1', [h1.id]), 'user', { now: 60 })
+    const a2 = addAnnotation(record, insight('Root 2', [h2.id]), 'user', { now: 70 })
+    const a3 = addAnnotation(record, insight('Root 3', [h3.id]), 'user', { now: 80 })
+
+    const topL1 = addAnnotation(record, insight('Top L1', [a0.id]), 'model', { now: 90 })
+    const midLeaf = addAnnotation(record, insight('Unrelated leaf', [a1.id]), 'model', { now: 100 })
+    const x1 = addAnnotation(record, insight('First fork', [a2.id]), 'model', { now: 110 })
+    const x2 = addAnnotation(record, insight('Second fork', [a2.id]), 'model', { now: 120 })
+    const botL1 = addAnnotation(record, insight('Bot L1', [a3.id]), 'model', { now: 130 })
+
+    const yTop = addAnnotation(record, insight('Join top', [topL1.id, x2.id]), 'user', { now: 140 })
+    const yBot = addAnnotation(record, insight('Join bot', [botL1.id, x1.id]), 'user', { now: 150 })
+
+    const plan = computeTidyLayout(record, undefined, matHeights, matGeoms)
+    const boxes = assertNoTidyOverlaps(record, plan, 20, undefined, matHeights)
+
+    assert.ok(boxes.get(topL1.id)!.y < boxes.get(midLeaf.id)!.y)
+    assert.ok(boxes.get(midLeaf.id)!.y < boxes.get(x2.id)!.y)
+    assert.ok(boxes.get(x2.id)!.y < boxes.get(x1.id)!.y)
+    assert.ok(boxes.get(x1.id)!.y < boxes.get(botL1.id)!.y)
+    assert.ok(boxes.get(yTop.id)!.y < boxes.get(yBot.id)!.y)
+  }
+})
