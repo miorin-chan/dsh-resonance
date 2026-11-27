@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import {
   IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCloseOutlineRegular,
   IconFlatListOutlineRegular, IconFullscreenOutlineRegular, IconSearchOutlineRegular, Tooltip,
@@ -90,7 +90,7 @@ function RegionBoxIcon() {
   )
 }
 
-export function ReaderToolbar({ state, showMaterialName = false, onFocusPaper, t }: ReaderToolbarProps) {
+export const ReaderToolbar = memo(function ReaderToolbar({ state, showMaterialName = false, onFocusPaper, t }: ReaderToolbarProps) {
   const currentPdfPage = state?.kind === 'pdf' ? state.currentPage : 1
   const [pageDraft, setPageDraft] = useState(String(currentPdfPage))
   const [editingPage, setEditingPage] = useState(false)
@@ -354,4 +354,4 @@ export function ReaderToolbar({ state, showMaterialName = false, onFocusPaper, t
       )}
     </div>
   )
-}
+})

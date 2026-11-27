@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import {
   Button, FileTypeIcon, fileSizeText, IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular, IconCloseOutlineRegular, StateDot, Tooltip,
@@ -21,7 +22,7 @@ function statusOf(material: MaterialSummary): MaterialBackupState {
   return material.backupState ?? 'global'
 }
 
-export function MaterialsBackupPanel({
+export const MaterialsBackupPanel = memo(function MaterialsBackupPanel({
   materials, busy, error, onBackup, onRemoveBackup, onTogglePresent, onJump, onClose, t,
 }: MaterialsBackupPanelProps) {
   const backedCount = materials.filter((item) => statusOf(item) === 'workspace').length
@@ -144,4 +145,4 @@ export function MaterialsBackupPanel({
       </footer>
     </section>
   )
-}
+})

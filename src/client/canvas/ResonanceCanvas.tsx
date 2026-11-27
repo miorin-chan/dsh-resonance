@@ -1216,6 +1216,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     if (isZoomStep) lastMotionKindRef.current = 'zoom'
     else if (!wasMoving) lastMotionKindRef.current = 'pan'
     if (!wasMoving) {
+      window.clearTimeout(hoverTimerRef.current)
       for (const listener of cameraMoveStartListenersRef.current) listener()
     }
     const now = performance.now()
@@ -2218,15 +2219,26 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
 
   const handleHoverAnnotation = useCallback((id: string | null) => {
     window.clearTimeout(hoverTimerRef.current)
-    if (focusedIdRef.current !== null) return
+    if (focusedIdRef.current !== null || cameraMovingRef.current) return
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = undefined
-      setHoveredId((prev) => (prev === id ? prev : id))
+      if (!cameraMovingRef.current) setHoveredId((prev) => (prev === id ? prev : id))
     }, id === null ? 60 : 45)
   }, [])
 
   const handleHoverSource = useCallback((target: { readonly materialId: string; readonly annotationId: string } | null) => {
+    if (target !== null && cameraMovingRef.current) return
     setHoveredSourceTarget(target)
+  }, [])
+
+  const handleReplySelection = useCallback(async (ids: readonly string[], text: string) => {
+    await runMutation({ kind: 'add', annotation: { text, replyTo: ids, anchor: null } })
+  }, [runMutation])
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set())
+    setSelectMode(false)
+    setSummonError(null)
   }, [])
 
   const handleReaderInteract = useCallback((materialId: string, clearFocus: boolean) => {
@@ -3026,14 +3038,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             running={running}
             summonError={summonError ? formatWorkbenchError(summonError.error, 'summonError', t) : null}
             onSummon={handleSummon}
-            onReplySelection={async (ids, text) => {
-              await runMutation({ kind: 'add', annotation: { text, replyTo: ids, anchor: null } })
-            }}
-            onClear={() => {
-              setSelectedIds(new Set())
-              setSelectMode(false)
-              setSummonError(null)
-            }}
+            onReplySelection={handleReplySelection}
+            onClear={handleClearSelection}
             t={t}
           />
           <ActivityDrawer

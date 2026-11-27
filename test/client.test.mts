@@ -128,6 +128,11 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(canvasSrc.includes('querySelectorAll'), false, 'Camera transform loop must not querySelectorAll inside .rc-world')
   assert.equal(canvasSrc.includes("world.style.setProperty('--rc-zoom'"), false, 'Camera transform loop must not mutate --rc-zoom on .rc-world')
   assert.equal(canvasSrc.includes('<style>{canvasStyles}</style>'), false, 'Canvas styles must be injected once instead of remounting an inline <style>')
+  assert.match(canvasSrc, /handleHoverAnnotation[\s\S]*?cameraMovingRef\.current/, 'Canvas must suppress hover lineage updates during camera motion')
+  for (const panel of ['ReaderToolbar.tsx', 'SelectionBar.tsx', 'AnnotationIndex.tsx', 'MaterialsBackupPanel.tsx']) {
+    const src = readFileSync(resolve(import.meta.dirname, '../src/client/canvas', panel), 'utf8')
+    assert.ok(src.includes('= memo('), `${panel} must be memoized`)
+  }
   assert.ok(pdfViewerSrc.includes('shouldRenderPdfBitmap') && pdfViewerSrc.includes('shouldMountPdfTextLayer'), 'PdfViewer must enforce distance LOD and lazy TextLayer mounting')
   assert.equal(pdfViewerSrc.includes('disableFontFace: false'), true, 'PdfViewer must enable native FontFace rendering')
   assert.equal(pdfViewerSrc.includes('disableFontFace: true'), false, 'PdfViewer must not force JS vector path glyphs via disableFontFace: true')

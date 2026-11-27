@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import {
   Button, IconBranchOutlineRegular, IconCloseOutlineRegular,
   IconLayersOutlineRegular, IconSparkleRegular, Tooltip,
@@ -23,7 +23,7 @@ export interface SelectionBarProps {
   t: Translate
 }
 
-export function SelectionBar({
+export const SelectionBar = memo(function SelectionBar({
   selected, selecting, running, summonError,
   onSummon, onReplySelection, onClear, t,
 }: SelectionBarProps) {
@@ -161,4 +161,4 @@ export function SelectionBar({
       )}
     </div>
   )
-}
+})

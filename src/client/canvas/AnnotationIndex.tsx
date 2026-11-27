@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { IconCloseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Annotation, MaterialSummary } from '../../lib/core/contract.js'
 import { filterAnnotations, type AnnotationFilter } from '../../lib/core/geometry.js'
@@ -26,7 +26,7 @@ function previewText(annotation: Annotation, materialsById: ReadonlyMap<string, 
   return normalized.length > 68 ? `${normalized.slice(0, 67)}…` : normalized
 }
 
-export function AnnotationIndex({
+export const AnnotationIndex = memo(function AnnotationIndex({
   annotations, materialsById, selectedIds, focusedId, turnIds,
   onToggleSelect, onSelectMany, onDeselectMany, onJump, onClose, t,
 }: AnnotationIndexProps) {
@@ -145,4 +145,4 @@ export function AnnotationIndex({
       )}
     </section>
   )
-}
+})
