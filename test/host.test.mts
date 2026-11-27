@@ -8,7 +8,7 @@ import { applyWatchEvent, BYTE_LIMIT, MAX_FILES, type WatchEvent, type Workbench
 import { addAnnotation, addMaterial, editAnnotation, emptyRecord, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
 import { mutation, selection, snapshot, watchEvent } from '../lib/core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
-import { describeFile } from '../lib/host/materials.js'
+import { describeFile, readOriginal } from '../lib/host/materials.js'
 import { modelTools } from '../lib/host/model-tools.js'
 import { readPdfAsset } from '../lib/host/pdf-assets.js'
 import { PdfWorkerClient } from '../lib/host/pdf-worker-client.js'
@@ -1724,4 +1724,64 @@ test('PdfWorkerClient reuses cached PDF document across pages and cleans up on i
     await client.close()
   }
   assert.equal(client.hasWorker, false)
+})
+
+test('readOriginal wraps exact unpooled buffers without copying and isolates subarray slices', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-read-orig-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const largeSize = 20 * 1024
+  const largeExpected = new Uint8Array(largeSize)
+  for (let i = 0; i < largeSize; i++) largeExpected[i] = (i * 31) & 0xff
+
+  const backupPath = workspaceAttachmentPath(workspace, 'large-pdf')!
+  mkdirSync(join(workspace, '.dsh', 'resonance', 'attachments'), { recursive: true })
+  writeFileSync(backupPath, largeExpected)
+
+  const record = emptyRecord()
+  addMaterial(record, describeFile({ attachmentId: 'large-pdf', name: 'large.pdf', bytes: largeSize }))
+  addMaterial(record, {
+    ...describeFile({ attachmentId: 'img-att', name: 'fig.png', bytes: 4 }),
+    format: 'image',
+    mediaType: 'image/png',
+    image: { mediaType: 'image/png', width: 10, height: 10 },
+  })
+  const pdfMat = record.materials[0]!
+  const imgMat = record.materials[1]!
+
+  const unpooledImage = Uint8Array.of(10, 20, 30, 40)
+  const slabBacking = new ArrayBuffer(16)
+  const pooledSlice = new Uint8Array(slabBacking, 4, 4)
+  pooledSlice.set([1, 2, 3, 4])
+  let nextImageData: Uint8Array = unpooledImage
+
+  const attachments = {
+    async readImage(ref: any) {
+      return { ref, data: nextImageData }
+    },
+  } as any
+
+  const fromBackup = await readOriginal(attachments, pdfMat, signal, workspace)
+  assert.equal(Object.getPrototypeOf(fromBackup), Uint8Array.prototype)
+  assert.equal(fromBackup.byteOffset, 0)
+  assert.equal(fromBackup.byteLength, fromBackup.buffer.byteLength)
+  assert.deepEqual(fromBackup, largeExpected)
+
+  writeFileSync(backupPath, largeExpected.subarray(0, largeSize - 1))
+  await assert.rejects(readOriginal(attachments, pdfMat, signal, workspace), { code: 'file-length-changed' })
+
+  nextImageData = unpooledImage
+  const fromExactImage = await readOriginal(attachments, imgMat, signal)
+  assert.equal(Object.getPrototypeOf(fromExactImage), Uint8Array.prototype)
+  assert.equal(fromExactImage.buffer, unpooledImage.buffer)
+  assert.equal(fromExactImage.byteOffset, 0)
+  assert.equal(fromExactImage.byteLength, unpooledImage.byteLength)
+
+  nextImageData = pooledSlice
+  const fromSlicedImage = await readOriginal(attachments, imgMat, signal)
+  assert.equal(Object.getPrototypeOf(fromSlicedImage), Uint8Array.prototype)
+  assert.notEqual(fromSlicedImage.buffer, slabBacking)
+  assert.equal(fromSlicedImage.byteOffset, 0)
+  assert.equal(fromSlicedImage.byteLength, fromSlicedImage.buffer.byteLength)
+  assert.deepEqual(fromSlicedImage, Uint8Array.of(1, 2, 3, 4))
 })

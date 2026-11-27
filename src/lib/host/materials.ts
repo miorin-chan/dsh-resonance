@@ -63,6 +63,17 @@ function isMissingAttachmentError(error: unknown): boolean {
   return code === 'ATTACHMENT_NOT_FOUND' || code === 'ENOENT' || code === 'ENOTDIR'
 }
 
+function toExactUint8Array(data: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (
+    data.buffer instanceof ArrayBuffer
+    && data.byteOffset === 0
+    && data.byteLength === data.buffer.byteLength
+  ) {
+    return new Uint8Array(data.buffer, 0, data.byteLength)
+  }
+  return Uint8Array.from(data)
+}
+
 export async function readOriginal(
   attachments: AttachmentStore,
   material: StoredMaterial,
@@ -77,7 +88,7 @@ export async function readOriginal(
       if (data.byteLength !== material.bytes) {
         throw new WorkbenchError('file-length-changed', 'The original file length changed.')
       }
-      return Uint8Array.from(data)
+      return toExactUint8Array(data)
     } catch (error) {
       if (signal.aborted) throw error
       const code = (error as NodeJS.ErrnoException | null)?.code
@@ -93,7 +104,7 @@ export async function readOriginal(
         bytes: material.bytes,
       }, signal)
       signal.throwIfAborted()
-      return Uint8Array.from(data)
+      return toExactUint8Array(data)
     } catch (error) {
       if (signal.aborted) throw error
       if (isMissingAttachmentError(error)) {
