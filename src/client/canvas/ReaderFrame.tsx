@@ -363,14 +363,16 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
   const headerRef = useRef<HTMLElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [headerHeight, setHeaderHeight] = useState(42)
+  const frameHeightRef = useRef<number | null>(null)
+  const headerHeightRef = useRef(42)
   const bodyGeomRef = useRef<ReaderBodyGeometry | null>(null)
 
   const ownAnnotations = annotations
 
   const reportGeometry = useCallback((bodyGeom?: ReaderBodyGeometry | null) => {
     if (bodyGeom !== undefined) bodyGeomRef.current = bodyGeom
-    const frameH = Math.max(200, Math.round(frameRef.current?.offsetHeight || height))
-    const hH = Math.round(headerRef.current?.offsetHeight || headerHeight)
+    const frameH = Math.max(200, Math.round(frameHeightRef.current ?? height))
+    const hH = Math.round(headerHeightRef.current || headerHeight)
     const activeBody = bodyGeomRef.current
     const geom: MaterialAnchorGeometry = activeBody
       ? ({ ...activeBody, headerHeight: hH } as MaterialAnchorGeometry)
@@ -389,16 +391,32 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
   useLayoutEffect(() => {
     const frameEl = frameRef.current
     const headerEl = headerRef.current
-    if (!frameEl || !headerEl) return
-    const sync = () => {
-      const nextHeader = Math.round(headerEl.offsetHeight || 42)
-      setHeaderHeight(nextHeader)
-      reportGeometryRef.current()
-    }
-    const observer = new ResizeObserver(sync)
+    if (!frameEl || !headerEl || typeof ResizeObserver === 'undefined') return
+    frameHeightRef.current = null
+    const observer = new ResizeObserver((entries) => {
+      let changed = false
+      for (const entry of entries) {
+        const blockSize = entry.borderBoxSize?.[0]?.blockSize
+          ?? ((entry.target as HTMLElement).offsetHeight || entry.contentRect.height)
+        if (entry.target === frameEl) {
+          const nextFrame = Math.round(blockSize)
+          if (nextFrame > 0 && nextFrame !== frameHeightRef.current) {
+            frameHeightRef.current = nextFrame
+            changed = true
+          }
+        } else if (entry.target === headerEl) {
+          const nextHeader = Math.round(blockSize) || 42
+          if (nextHeader !== headerHeightRef.current) {
+            headerHeightRef.current = nextHeader
+            setHeaderHeight(nextHeader)
+            changed = true
+          }
+        }
+      }
+      if (changed) reportGeometryRef.current()
+    })
     observer.observe(frameEl)
     observer.observe(headerEl)
-    sync()
     return () => observer.disconnect()
   }, [material.id])
 
@@ -2230,7 +2248,7 @@ const PdfPageItem = memo(function PdfPageItem({
   const [textLayerReady, setTextLayerReady] = useState(false)
   const [searchHits, setSearchHits] = useState<readonly (readonly Rect[])[]>([])
   const [altPreview, setAltPreview] = useState<Rect | null>(null)
-  const altDragRef = useRef<{ readonly id: number; readonly start: Point } | null>(null)
+  const altDragRef = useRef<{ readonly id: number; readonly start: Point; readonly bounds: DOMRectReadOnly } | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
@@ -2586,23 +2604,24 @@ const PdfPageItem = memo(function PdfPageItem({
           event.preventDefault()
           event.stopPropagation()
           event.currentTarget.setPointerCapture(event.pointerId)
-          const start = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
-          altDragRef.current = { id: event.pointerId, start }
+          const bounds = event.currentTarget.getBoundingClientRect()
+          const start = normalizedPoint(event.clientX, event.clientY, bounds)
+          altDragRef.current = { id: event.pointerId, start, bounds }
           setAltPreview({ x: start.x, y: start.y, width: 0, height: 0 })
         }}
         onPointerMove={(event) => {
-          if (altDragRef.current?.id !== event.pointerId) return
-          const pt = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
-          setAltPreview(rectBetween(altDragRef.current.start, pt))
+          const drag = altDragRef.current
+          if (drag?.id !== event.pointerId) return
+          const pt = normalizedPoint(event.clientX, event.clientY, drag.bounds)
+          setAltPreview(rectBetween(drag.start, pt))
         }}
         onPointerUp={(event) => {
           const drag = altDragRef.current
           if (drag?.id !== event.pointerId) return
           altDragRef.current = null
           setAltPreview(null)
-          const bounds = event.currentTarget.getBoundingClientRect()
-          const rect = rectBetween(drag.start, normalizedPoint(event.clientX, event.clientY, bounds))
-          if (rect.width * bounds.width >= 3 && rect.height * bounds.height >= 3) onAddRegion(pageNumber, rect)
+          const rect = rectBetween(drag.start, normalizedPoint(event.clientX, event.clientY, drag.bounds))
+          if (rect.width * drag.bounds.width >= 3 && rect.height * drag.bounds.height >= 3) onAddRegion(pageNumber, rect)
         }}
         onPointerCancel={(event) => {
           if (altDragRef.current?.id === event.pointerId) {
@@ -2714,10 +2733,14 @@ const ImageViewer = memo(function ImageViewer({
   const [regionMode, setRegionMode] = useState(false)
   const [lightbox, setLightbox] = useState(false)
   const [altPreview, setAltPreview] = useState<Rect | null>(null)
-  const altDragRef = useRef<{ readonly id: number; readonly start: Point } | null>(null)
+  const altDragRef = useRef<{ readonly id: number; readonly start: Point; readonly bounds: DOMRectReadOnly } | null>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
   const instructionsId = useId()
   const lightboxLabels = useMemo(() => ({ dialog: material.name, close: t('closeLightbox') }), [material.name, t])
+  const regionAnnotations = useMemo(
+    () => annotations.filter((a) => a.anchor?.kind === 'region' && a.anchor.page === 1),
+    [annotations],
+  )
 
   const reportGeometryRef = useRef(onReportBodyGeometry)
   reportGeometryRef.current = onReportBodyGeometry
@@ -2789,23 +2812,24 @@ const ImageViewer = memo(function ImageViewer({
           event.preventDefault()
           event.stopPropagation()
           event.currentTarget.setPointerCapture(event.pointerId)
-          const start = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
-          altDragRef.current = { id: event.pointerId, start }
+          const bounds = event.currentTarget.getBoundingClientRect()
+          const start = normalizedPoint(event.clientX, event.clientY, bounds)
+          altDragRef.current = { id: event.pointerId, start, bounds }
           setAltPreview({ x: start.x, y: start.y, width: 0, height: 0 })
         }}
         onPointerMove={(event) => {
-          if (altDragRef.current?.id !== event.pointerId) return
-          const pt = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
-          setAltPreview(rectBetween(altDragRef.current.start, pt))
+          const drag = altDragRef.current
+          if (drag?.id !== event.pointerId) return
+          const pt = normalizedPoint(event.clientX, event.clientY, drag.bounds)
+          setAltPreview(rectBetween(drag.start, pt))
         }}
         onPointerUp={(event) => {
           const drag = altDragRef.current
           if (drag?.id !== event.pointerId) return
           altDragRef.current = null
           setAltPreview(null)
-          const bounds = event.currentTarget.getBoundingClientRect()
-          const rect = rectBetween(drag.start, normalizedPoint(event.clientX, event.clientY, bounds))
-          if (rect.width * bounds.width >= 3 && rect.height * bounds.height >= 3) {
+          const rect = rectBetween(drag.start, normalizedPoint(event.clientX, event.clientY, drag.bounds))
+          if (rect.width * drag.bounds.width >= 3 && rect.height * drag.bounds.height >= 3) {
             onCreateAnchor({ kind: 'region', materialId: material.id, page: 1, rect })
           }
         }}
@@ -2827,7 +2851,7 @@ const ImageViewer = memo(function ImageViewer({
         />
         {loaded && (
           <PageHighlights
-            annotations={annotations.filter((a) => a.anchor?.kind === 'region' && a.anchor.page === 1)}
+            annotations={regionAnnotations}
             focusedAnnotationId={focusedAnnotationId}
             selectedIds={selectedIds}
             lineageActiveIds={lineageActiveIds}
@@ -2905,7 +2929,7 @@ function pdfSelection(layer: HTMLElement, selection: Range, bounds: DOMRectReadO
   return quote.trim() && rects.length ? { quote, rects } : null
 }
 
-function PageHighlights({
+const PageHighlights = memo(function PageHighlights({
   annotations, focusedAnnotationId, selectedIds, lineageActiveIds, pulsedAnnotationId,
   selecting, busy, running,
   onFocusAnnotation, onSelectToggle, onHoverAnnotation,
@@ -2995,7 +3019,7 @@ function PageHighlights({
       })}
     </div>
   )
-}
+})
 
 function RegionCapture({
   t, instructions, onAdd, cancel,
@@ -3006,7 +3030,7 @@ function RegionCapture({
   cancel(): void
 }) {
   const boardRef = useRef<HTMLDivElement>(null)
-  const pointer = useRef<{ id: number; start: Point } | null>(null)
+  const pointer = useRef<{ id: number; start: Point; bounds: DOMRectReadOnly } | null>(null)
   const [firstCorner, setFirstCorner] = useState<Point | null>(null)
   const [cursor, setCursor] = useState<Point>({ x: 0.5, y: 0.5 })
   const [dragPreview, setDragPreview] = useState<Rect | null>(null)
@@ -3020,8 +3044,8 @@ function RegionCapture({
     if (rect.width > 0 && rect.height > 0) onAdd(rect)
   }
 
-  function pointAt(event: PointerEvent<HTMLDivElement>) {
-    return normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+  function pointAt(event: PointerEvent<HTMLDivElement>, bounds?: DOMRectReadOnly) {
+    return normalizedPoint(event.clientX, event.clientY, bounds ?? event.currentTarget.getBoundingClientRect())
   }
 
   function start(event: PointerEvent<HTMLDivElement>) {
@@ -3030,16 +3054,18 @@ function RegionCapture({
     event.stopPropagation()
     event.currentTarget.focus({ preventScroll: true })
     event.currentTarget.setPointerCapture(event.pointerId)
-    const point = pointAt(event)
-    pointer.current = { id: event.pointerId, start: point }
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const point = pointAt(event, bounds)
+    pointer.current = { id: event.pointerId, start: point, bounds }
     setCursor(point)
   }
 
   function move(event: PointerEvent<HTMLDivElement>) {
     if (!event.isPrimary) return
-    const point = pointAt(event)
-    setCursor(point)
     const current = pointer.current
+    const bounds = current?.id === event.pointerId ? current.bounds : undefined
+    const point = pointAt(event, bounds)
+    setCursor(point)
     if (current?.id === event.pointerId) setDragPreview(rectBetween(current.start, point))
   }
 
@@ -3052,11 +3078,10 @@ function RegionCapture({
   function finish(event: PointerEvent<HTMLDivElement>) {
     const current = pointer.current
     if (current?.id !== event.pointerId) return
-    const point = pointAt(event)
+    const point = pointAt(event, current.bounds)
     resetPointer(event)
     const rect = rectBetween(current.start, point)
-    const bounds = event.currentTarget.getBoundingClientRect()
-    if (rect.width * bounds.width >= 3 && rect.height * bounds.height >= 3) onAdd(rect)
+    if (rect.width * current.bounds.width >= 3 && rect.height * current.bounds.height >= 3) onAdd(rect)
     else choose(point)
   }
 
