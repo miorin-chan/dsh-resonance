@@ -4,7 +4,7 @@
 
 Co-read papers with a model on a workspace-shared spatial canvas of movable readers and linked annotation cards.
 
-- Select **共振模式 · Resonance** for a new session, then open the **Resonance** tab
+- Select **共鸣模式 · Resonance** for a new session, then open the **Resonance** tab
   after the first message (the **Chat** tab stays untouched).
 - Send notes or attachments (up to 20,000 characters and 12 files of up to 20 MiB each)
   from the bottom composer directly onto the canvas; supported readers include PDF,

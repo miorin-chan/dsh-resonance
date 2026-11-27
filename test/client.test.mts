@@ -761,7 +761,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(viewOptions.id, 'resonance')
   assert.equal(viewOptions.order, 5)
   assert.equal(viewOptions.locale, 'dsh-resonance')
-  assert.equal(viewOptions.label(), '共振')
+  assert.equal(viewOptions.label(), '共鸣')
   activeLocale = 'en'
   assert.equal(viewOptions.label(), 'Resonance')
 
@@ -785,8 +785,8 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(viewUnregisterCount, 1)
 
   const dictionaries = labels.get('dsh-resonance')
-  assert.equal(dictionaries.zh.summary, '共振模式')
-  assert.equal(dictionaries.zh.tab, '共振')
+  assert.equal(dictionaries.zh.summary, '共鸣模式')
+  assert.equal(dictionaries.zh.tab, '共鸣')
   assert.equal(dictionaries.en.tab, 'Resonance')
   assert.deepEqual(Object.keys(dictionaries).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
   const keys = Object.keys(dictionaries.en).sort()
