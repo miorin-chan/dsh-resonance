@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { apply as applyHost, RESONANCE_PRESET_DEFINITION } from '../index.js'
 import { applyWatchEvent, BYTE_LIMIT, MAX_FILES, type WatchEvent, type WorkbenchSnapshot } from '../lib/core/contract.js'
 import { buildSummonPrompt } from '../lib/core/context.js'
 import { addAnnotation, addMaterial, editAnnotation, emptyRecord, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
@@ -2058,4 +2059,83 @@ test('model tools create text, pdf-text, and region evidence highlights by quote
 
   fixture.turnEnd({ kind: 'completed' })
   await fixture.close()
+})
+
+test('host bundle patch stays single-row and registers resonance preset via ctx.agentPresets with safe cleanup', async () => {
+  const patchText = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8').trim()
+  assert.equal(patchText, "- insert:\n    - id: dsh-resonance\n      name: '@miorin/dsh-resonance'")
+
+  assert.equal(RESONANCE_PRESET_DEFINITION.id, 'resonance')
+  assert.equal(RESONANCE_PRESET_DEFINITION.name, '共鸣模式 · Resonance')
+  assert.equal(RESONANCE_PRESET_DEFINITION.order, 15)
+  assert.deepEqual(
+    RESONANCE_PRESET_DEFINITION.plugins.map((entry) => entry.name),
+    ['@deepseek-ai/dsh-persona', '@deepseek-ai/dsh-tool-executor-native', '@miorin/dsh-resonance/preset'],
+  )
+
+  const makeMockCtx = (registerImpl: (def: unknown) => Promise<() => Promise<void>>) => {
+    const cleanups: Array<() => unknown> = []
+    const provided: string[] = []
+    const events: string[] = []
+    const noop = () => {}
+    const ctx: any = {
+      effect(fn: () => (() => unknown) | void, _label?: string) {
+        const dispose = fn()
+        if (typeof dispose === 'function') cleanups.push(dispose)
+      },
+      on: noop,
+      provide(name: string) {
+        provided.push(name)
+        events.push(`provide:${name}`)
+      },
+      tools: { register: () => noop },
+      typert: { register: () => noop },
+      agents: { get: () => undefined },
+      agentPresets: {
+        presetForSession: () => null,
+        register(def: unknown) {
+          events.push('register-preset')
+          return registerImpl(def)
+        },
+      },
+    }
+    return { ctx, cleanups, provided, events }
+  }
+
+  // 1. Normal registration & disposal unregisters the preset after Host services are provided
+  let unregistered = 0
+  let registeredDef: unknown
+  const normal = makeMockCtx(async (def) => {
+    registeredDef = def
+    return async () => { unregistered += 1 }
+  })
+  applyHost(normal.ctx)
+  assert.deepEqual(normal.provided, ['resonanceWorkbench'])
+  assert.ok(normal.events.indexOf('provide:resonanceWorkbench') < normal.events.indexOf('register-preset'))
+  assert.equal(registeredDef, RESONANCE_PRESET_DEFINITION)
+  for (const dispose of [...normal.cleanups].reverse()) await dispose()
+  assert.equal(unregistered, 1)
+
+  // 2. Disposing before register() settles still invokes the returned disposer once resolved
+  let resolvePending!: (dispose: () => Promise<void>) => void
+  let lateUnregistered = 0
+  const earlyDispose = makeMockCtx(() => new Promise((resolve) => { resolvePending = resolve }))
+  applyHost(earlyDispose.ctx)
+  const disposePromise = Promise.all([...earlyDispose.cleanups].reverse().map((fn) => fn()))
+  resolvePending(async () => { lateUnregistered += 1 })
+  await disposePromise
+  assert.equal(lateUnregistered, 1)
+
+  // 3. Failed preset registration logs a warning instead of triggering unhandled rejection on teardown
+  const warnings: unknown[] = []
+  const origWarn = console.warn
+  console.warn = (...args: unknown[]) => { warnings.push(args) }
+  try {
+    const failing = makeMockCtx(async () => { throw new Error('preset register boom') })
+    applyHost(failing.ctx)
+    for (const dispose of [...failing.cleanups].reverse()) await dispose()
+    assert.equal(warnings.length, 1)
+  } finally {
+    console.warn = origWarn
+  }
 })
