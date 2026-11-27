@@ -13,6 +13,8 @@ export const READER_MIN_SIZE = { width: 340, height: 320 } as const
 export const READER_MAX_SIZE = { width: 1600, height: 1400 } as const
 export const ANNOTATION_CARD_WIDTH = 320
 export const ANNOTATION_CARD_MIN_HEIGHT = 148
+export const ANNOTATION_MIN_SIZE = { width: 220, height: 72 } as const
+export const ANNOTATION_MAX_SIZE = { width: 960, height: 1200 } as const
 
 export type MaterialCode = `M${number}`
 export type AnnotationCode = `A${number}`
@@ -21,6 +23,11 @@ export interface CanvasPoint {
   readonly x: number
   readonly y: number
   readonly pinned: boolean
+}
+
+export interface AnnotationLayout extends CanvasPoint {
+  readonly width?: number
+  readonly height?: number
 }
 
 export interface MaterialLayout extends CanvasPoint {
@@ -56,7 +63,7 @@ export interface Annotation extends AnnotationInput {
   readonly createdAt: number
   readonly updatedAt: number
   readonly turn?: number
-  readonly layout: CanvasPoint
+  readonly layout: AnnotationLayout
 }
 
 /** Highlights and region boxes with no separate note live in-place on the paper instead of floating as cards. */
@@ -118,6 +125,8 @@ export function sameAnnotation(a: Annotation, b: Annotation): boolean {
     && a.layout.x === b.layout.x
     && a.layout.y === b.layout.y
     && a.layout.pinned === b.layout.pinned
+    && a.layout.width === b.layout.width
+    && a.layout.height === b.layout.height
     && a.replyTo.length === b.replyTo.length
     && a.replyTo.every((id, index) => id === b.replyTo[index])
     && sameAnchor(a.anchor, b.anchor)
@@ -225,7 +234,12 @@ export type PdfAssetKind = 'display' | 'worker' | 'cmaps' | 'standard_fonts'
 
 export type Mutation =
   | { readonly kind: 'retryInput' }
-  | { readonly kind: 'add'; readonly annotation: AnnotationInput; readonly position?: { readonly x: number; readonly y: number } }
+  | {
+      readonly kind: 'add'
+      readonly annotation: AnnotationInput
+      readonly position?: { readonly x: number; readonly y: number }
+      readonly size?: { readonly width?: number; readonly height?: number }
+    }
   | { readonly kind: 'edit'; readonly id: string; readonly revision: number; readonly annotation: AnnotationInput }
   | { readonly kind: 'delete' | 'markDeletion' | 'keep'; readonly id: string; readonly revision: number }
   | { readonly kind: 'present'; readonly materialId: string; readonly presentation: MaterialPresentation; readonly excerpt?: string }
@@ -235,6 +249,7 @@ export type Mutation =
   | { readonly kind: 'moveMaterial'; readonly materialId: string; readonly x: number; readonly y: number }
   | { readonly kind: 'resizeMaterial'; readonly materialId: string; readonly width: number; readonly height: number }
   | { readonly kind: 'moveAnnotation'; readonly id: string; readonly x: number; readonly y: number }
+  | { readonly kind: 'resizeAnnotation'; readonly id: string; readonly width: number | null; readonly height: number | null }
   | {
       readonly kind: 'applyLayout'
       readonly materials: readonly { readonly materialId: string; readonly x: number; readonly y: number; readonly pinned: boolean }[]

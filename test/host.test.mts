@@ -503,6 +503,91 @@ test('layout mutations persist pinned coordinates and clamp reader dimensions', 
   await fixture.close()
 })
 
+test('annotation resize persists across disk reload, survives moves and applyLayout, resets cleanly, and stays compatible with legacy records', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-ann-resize-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const fixture = workbench('resonance', workspace)
+  await fixture.preStep([native(textPart('Resized note'))])
+  let record = await fixture.readRecord()
+  const a1 = record.annotations[0]!
+
+  // Resize annotation and verify immediate persistence + disk reload
+  await fixture.host.mutate(fixture.agent.id, { kind: 'resizeAnnotation', id: a1.id, width: 540, height: 310 }, signal)
+  record = await fixture.readRecord()
+  assert.equal(record.annotations[0]!.layout.width, 540)
+  assert.equal(record.annotations[0]!.layout.height, 310)
+  assert.equal(record.annotations[0]!.layout.pinned, false)
+
+  const reopened = new WorkbenchStore()
+  const reloaded = await reopened.read(fixture.agent.id, workspace, signal)
+  assert.equal(reloaded.annotations[0]!.layout.width, 540)
+  assert.equal(reloaded.annotations[0]!.layout.height, 310)
+  await reopened.close()
+
+  // Subsequent moveAnnotation and applyLayout preserve width & height
+  await fixture.host.mutate(fixture.agent.id, { kind: 'moveAnnotation', id: a1.id, x: 700, y: 240 }, signal)
+  record = await fixture.readRecord()
+  assert.deepEqual(record.annotations[0]!.layout, { x: 700, y: 240, pinned: true, width: 540, height: 310 })
+
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'applyLayout',
+    materials: [],
+    annotations: [{ id: a1.id, x: 180, y: 120, pinned: false }],
+  }, signal)
+  record = await fixture.readRecord()
+  assert.deepEqual(record.annotations[0]!.layout, { x: 180, y: 120, pinned: false, width: 540, height: 310 })
+
+  // Resetting size removes width & height keys from persisted JSON
+  await fixture.host.mutate(fixture.agent.id, { kind: 'resizeAnnotation', id: a1.id, width: null, height: null }, signal)
+  const rawJson = JSON.parse(readFileSync(sessionFilePath(workspace, fixture.agent.id), 'utf8'))
+  assert.deepEqual(rawJson.record.annotations[0].layout, { x: 180, y: 120, pinned: false })
+
+  // Backward compatibility: legacy session JSON without width/height parses cleanly
+  const legacySessionId = 'legacy-session'
+  const legacyPath = sessionFilePath(workspace, legacySessionId)
+  writeFileSync(legacyPath, JSON.stringify({
+    version: 1,
+    record: {
+      nextMaterialSeq: 1,
+      nextAnnotationSeq: 2,
+      materials: [],
+      annotations: [{
+        id: randomUUID(),
+        code: 'A1',
+        author: 'user',
+        text: 'Legacy note',
+        replyTo: [],
+        anchor: null,
+        revision: 1,
+        pendingDeletion: false,
+        createdAt: 100,
+        updatedAt: 100,
+        layout: { x: 60, y: 60, pinned: true },
+      }],
+      submissions: [],
+    },
+  }))
+  const legacyStore = new WorkbenchStore()
+  const legacyRecord = await legacyStore.read(legacySessionId, workspace, signal)
+  assert.deepEqual(legacyRecord.annotations[0]!.layout, { x: 60, y: 60, pinned: true })
+  await legacyStore.close()
+
+  // Schema validation for resizeAnnotation and add.size
+  assert.equal(mutation.safeParse({ kind: 'resizeAnnotation', id: a1.id, width: 420, height: 240 }).success, true)
+  assert.equal(mutation.safeParse({ kind: 'resizeAnnotation', id: a1.id, width: null, height: null }).success, true)
+  assert.equal(mutation.safeParse({ kind: 'resizeAnnotation', id: a1.id, width: 219, height: 240 }).success, false)
+  assert.equal(mutation.safeParse({ kind: 'resizeAnnotation', id: a1.id, width: 961, height: 240 }).success, false)
+  assert.equal(mutation.safeParse({ kind: 'resizeAnnotation', id: a1.id, width: 320, height: 71 }).success, false)
+  assert.equal(mutation.safeParse({ kind: 'resizeAnnotation', id: a1.id, width: 320, height: 1201 }).success, false)
+  assert.equal(mutation.safeParse({ kind: 'resizeAnnotation', id: a1.id, width: Number.NaN, height: 200 }).success, false)
+  assert.equal(mutation.safeParse({ kind: 'resizeAnnotation', id: a1.id, width: 320, height: 200, extra: 1 }).success, false)
+  assert.equal(mutation.safeParse({ kind: 'add', annotation: insight('with size'), size: { width: 480, height: 260 } }).success, true)
+  assert.equal(mutation.safeParse({ kind: 'add', annotation: insight('bad size'), size: { width: 100 } }).success, false)
+
+  await fixture.close()
+})
+
 test('concurrent writes preserve both annotations and failed transaction leaves committed record intact', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'resonance-store-'))
   t.after(() => rmSync(workspace, { recursive: true, force: true }))

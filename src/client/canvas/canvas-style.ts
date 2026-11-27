@@ -863,8 +863,8 @@ export const canvasStyles = `
   position: absolute;
   width: 320px;
   box-sizing: border-box;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   padding: 11px 12px;
   border: 1px solid var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
@@ -875,6 +875,24 @@ export const canvasStyles = `
   cursor: default;
   contain: layout style;
   transition: opacity 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.dsh-resonance-canvas .rc-annotation-node > * {
+  min-inline-size: 0;
+}
+
+.dsh-resonance-canvas .rc-annotation-node[data-custom-height='true'] {
+  overflow: hidden;
+}
+
+.dsh-resonance-canvas .rc-annotation-node[data-custom-height='true'] > :not(.rc-node-body):not(.rc-annotation-resize) {
+  flex-shrink: 0;
+}
+
+.dsh-resonance-canvas .rc-annotation-node[data-custom-height='true'] .rc-node-body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  max-block-size: none;
 }
 
 .dsh-resonance-canvas .rc-annotation-node[data-author='model'] {
@@ -888,6 +906,62 @@ export const canvasStyles = `
 
 .dsh-resonance-canvas .rc-annotation-node[data-editing='true'] {
   z-index: 6;
+}
+
+.dsh-resonance-canvas .rc-annotation-node[data-resizing='true'] {
+  border-color: var(--dsw-alias-state-business-primary);
+  z-index: 6;
+}
+
+.dsh-resonance-canvas .rc-annotation-resize {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l2));
+  opacity: 0.42;
+  cursor: nwse-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 2;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+
+.dsh-resonance-canvas .rc-annotation-resize-icon {
+  display: block;
+  pointer-events: none;
+}
+
+.dsh-resonance-canvas .rc-annotation-node:hover .rc-annotation-resize,
+.dsh-resonance-canvas .rc-annotation-node[data-focused='true'] .rc-annotation-resize,
+.dsh-resonance-canvas .rc-annotation-node[data-selected='true'] .rc-annotation-resize {
+  opacity: 0.72;
+}
+
+@media (hover: hover) {
+  .dsh-resonance-canvas .rc-annotation-resize:hover {
+    color: var(--dsw-alias-state-business-primary);
+    opacity: 1;
+  }
+}
+
+.dsh-resonance-canvas .rc-annotation-node[data-resizing='true'] .rc-annotation-resize {
+  color: var(--dsw-alias-state-business-primary);
+  opacity: 1;
+}
+
+.dsh-resonance-canvas[data-selecting='true'] .rc-annotation-resize {
+  cursor: crosshair;
+  pointer-events: none;
+}
+
+.dsh-resonance-canvas[data-resizing='annotation'] .rc-viewport,
+.dsh-resonance-canvas[data-resizing='annotation'] .rc-annotation-node {
+  cursor: nwse-resize;
 }
 
 .dsh-resonance-canvas .rc-annotation-node[data-lineage='dimmed'] {

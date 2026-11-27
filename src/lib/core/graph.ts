@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor,
+  ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor,
   type Anchor, type Annotation, type AnnotationInput, type MaterialPresentation,
 } from './contract.js'
 export { sameAnchor } from './contract.js'
@@ -132,11 +132,22 @@ export function addAnnotation(
   options?: {
     readonly turn?: number
     readonly preferredPosition?: { readonly x: number; readonly y: number }
+    readonly size?: { readonly width?: number; readonly height?: number }
     readonly now?: number
   },
 ): StoredAnnotation {
   checkAnnotation(record, input)
   const now = options?.now ?? Date.now()
+  const clampedSize = options?.size && (options.size.width !== undefined || options.size.height !== undefined)
+    ? {
+        ...(options.size.width !== undefined
+          ? { width: Math.round(Math.min(ANNOTATION_MAX_SIZE.width, Math.max(ANNOTATION_MIN_SIZE.width, options.size.width))) }
+          : {}),
+        ...(options.size.height !== undefined
+          ? { height: Math.round(Math.min(ANNOTATION_MAX_SIZE.height, Math.max(ANNOTATION_MIN_SIZE.height, options.size.height))) }
+          : {}),
+      }
+    : undefined
   const annotation: StoredAnnotation = {
     text: input.text,
     replyTo: [...input.replyTo],
@@ -149,7 +160,7 @@ export function addAnnotation(
     createdAt: now,
     updatedAt: now,
     ...(options?.turn !== undefined ? { turn: options.turn } : {}),
-    layout: placeNewAnnotation(record, input, options?.preferredPosition),
+    layout: placeNewAnnotation(record, input, options?.preferredPosition, clampedSize),
   }
   record.annotations.push(annotation)
   return annotation
@@ -247,6 +258,7 @@ export function presentMaterial(
       const article = resolveAnnotation(record, material.articleAnnotationId)
       if (!article.layout.pinned) {
         article.layout = {
+          ...article.layout,
           x: Math.round(material.layout.x),
           y: Math.round(material.layout.y),
           pinned: material.layout.pinned,
@@ -290,7 +302,28 @@ export function resizeMaterial(record: SessionRecord, materialId: string, width:
 
 export function moveAnnotation(record: SessionRecord, id: string, x: number, y: number): void {
   const annotation = resolveAnnotation(record, id)
-  annotation.layout = { x: Math.round(x), y: Math.round(y), pinned: true }
+  annotation.layout = { ...annotation.layout, x: Math.round(x), y: Math.round(y), pinned: true }
+}
+
+export function resizeAnnotation(
+  record: SessionRecord,
+  id: string,
+  width: number | null,
+  height: number | null,
+): void {
+  const annotation = resolveAnnotation(record, id)
+  const next: StoredAnnotation['layout'] = {
+    x: annotation.layout.x,
+    y: annotation.layout.y,
+    pinned: annotation.layout.pinned,
+  }
+  if (width !== null) {
+    next.width = Math.round(Math.min(ANNOTATION_MAX_SIZE.width, Math.max(ANNOTATION_MIN_SIZE.width, width)))
+  }
+  if (height !== null) {
+    next.height = Math.round(Math.min(ANNOTATION_MAX_SIZE.height, Math.max(ANNOTATION_MIN_SIZE.height, height)))
+  }
+  annotation.layout = next
 }
 
 export function applyLayout(
@@ -306,6 +339,6 @@ export function applyLayout(
   const annsById = new Map(record.annotations.map((item) => [item.id, item]))
   for (const item of annotations) {
     const ann = annsById.get(item.id)
-    if (ann) ann.layout = { x: Math.round(item.x), y: Math.round(item.y), pinned: item.pinned }
+    if (ann) ann.layout = { ...ann.layout, x: Math.round(item.x), y: Math.round(item.y), pinned: item.pinned }
   }
 }

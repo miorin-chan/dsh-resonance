@@ -29,6 +29,9 @@ export interface AnnotationNodeProps {
   readonly annotation: Annotation
   readonly x: number
   readonly y: number
+  readonly width?: number
+  readonly height?: number
+  readonly resizing?: boolean
   readonly material: MaterialSummary | undefined
   readonly replyTargets: readonly ReplyTargetSummary[]
   readonly selected: boolean
@@ -49,6 +52,8 @@ export interface AnnotationNodeProps {
   onHover(id: string | null): void
   onHoverSource?(target: { readonly materialId: string; readonly annotationId: string } | null): void
   onStartMove(id: string, event: PointerEvent<HTMLElement>): void
+  onStartResize(id: string, event: PointerEvent<HTMLElement>): void
+  onResetSize(id: string): void
   onStartReply(annotation: Annotation): void
   onSummonOne?(id: string): void
   onJumpToAnchor(annotation: Annotation): void
@@ -71,6 +76,19 @@ function SourceJumpIcon() {
         strokeWidth="1.45"
         strokeLinecap="round"
         strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function ResizeCornerIcon() {
+  return (
+    <svg className="rc-annotation-resize-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M 13 5.5 V 7 A 6 6 0 0 1 7 13 H 5.5"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
       />
     </svg>
   )
@@ -120,10 +138,11 @@ const AnnotationMarkdownBody = memo(function AnnotationMarkdownBody({
 
 export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNodeProps) {
   const {
-    annotation, x, y, material, replyTargets,
+    annotation, x, y, width, height, resizing = false, material, replyTargets,
     selected, focused, front, selecting, lineageState, turnBadge, inPlaceCount = 0,
     showMaterialCode = false, sourceTargetActive = false, busy, running = false,
-    getReplyOptions, onSelectToggle, onFocus, onJumpToAnnotation, onHover, onHoverSource, onStartMove, onStartReply, onSummonOne,
+    getReplyOptions, onSelectToggle, onFocus, onJumpToAnnotation, onHover, onHoverSource,
+    onStartMove, onStartResize, onResetSize, onStartReply, onSummonOne,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
   } = props
 
@@ -244,11 +263,18 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     ? (editError.kind === 'key' ? t(editError.key) : formatWorkbenchError(editError.error, 'annotationError', t))
     : null
 
+  const useFixedHeight = height !== undefined && !editing && !confirmDelete && !pendingDeletion
+
   return (
     <article
       ref={cardRef}
       className="rc-annotation-node"
-      style={{ left: x, top: y }}
+      style={{
+        left: x,
+        top: y,
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? (useFixedHeight ? { height } : { minHeight: height }) : {}),
+      }}
       tabIndex={0}
       aria-label={`${code} ${annotationPreview(annotation, material, t)}`}
       data-annotation-id={id}
@@ -258,6 +284,8 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       data-focused={focused || undefined}
       data-front={front || undefined}
       data-editing={editing || undefined}
+      data-custom-height={useFixedHeight || undefined}
+      data-resizing={resizing || undefined}
       data-lineage={lineageState}
       data-turn-badge={turnBadge ?? undefined}
       data-pending-deletion={pendingDeletion || undefined}
@@ -517,6 +545,33 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
               {t('delete')}
             </Button>
           </div>
+        </div>
+      )}
+
+      {!editing && (
+        <div
+          className="rc-annotation-resize"
+          role="separator"
+          aria-label={t('resizeAnnotation')}
+          title={t('resizeAnnotation')}
+          data-no-drag=""
+          onPointerDown={(event) => {
+            if (event.button !== 0 || selecting || event.shiftKey) return
+            event.stopPropagation()
+            event.preventDefault()
+            onStartResize(id, event)
+          }}
+          onClick={(event) => {
+            if (selecting || event.shiftKey) return
+            event.stopPropagation()
+          }}
+          onDoubleClick={(event) => {
+            if (selecting || event.shiftKey) return
+            event.stopPropagation()
+            onResetSize(id)
+          }}
+        >
+          <ResizeCornerIcon />
         </div>
       )}
     </article>

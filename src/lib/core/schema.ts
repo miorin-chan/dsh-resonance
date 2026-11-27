@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import {
-  BYTE_LIMIT, MAX_QUOTE, MAX_TEXT, READER_MAX_SIZE, READER_MIN_SIZE,
+  ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, BYTE_LIMIT, MAX_QUOTE, MAX_TEXT, READER_MAX_SIZE, READER_MIN_SIZE,
   type AnnotationCode, type MaterialCode,
 } from './contract.js'
 import { WORKBENCH_ERROR_CODES } from './errors.js'
@@ -19,6 +19,8 @@ const unit = z.number().min(0).max(1)
 const coord = z.number().finite().min(-100_000).max(100_000)
 const readerWidth = z.number().finite().min(READER_MIN_SIZE.width).max(READER_MAX_SIZE.width)
 const readerHeight = z.number().finite().min(READER_MIN_SIZE.height).max(READER_MAX_SIZE.height)
+const annotationWidth = z.number().finite().min(ANNOTATION_MIN_SIZE.width).max(ANNOTATION_MAX_SIZE.width)
+const annotationHeight = z.number().finite().min(ANNOTATION_MIN_SIZE.height).max(ANNOTATION_MAX_SIZE.height)
 const materialCode = z.string().regex(/^M[1-9]\d*$/) as unknown as z.ZodType<MaterialCode>
 const annotationCode = z.string().regex(/^A[1-9]\d*$/) as unknown as z.ZodType<AnnotationCode>
 
@@ -29,6 +31,13 @@ export const ids = z.array(id).max(128).refine(items => new Set(items).size === 
 export const selection = refIds.refine(items => items.length > 0, 'Select at least one annotation.')
 
 const canvasPoint = z.strictObject({ x: coord, y: coord, pinned: z.boolean() })
+const annotationLayout = z.strictObject({
+  x: coord,
+  y: coord,
+  pinned: z.boolean(),
+  width: annotationWidth.optional(),
+  height: annotationHeight.optional(),
+})
 const materialLayout = z.strictObject({
   x: coord, y: coord, pinned: z.boolean(), width: readerWidth, height: readerHeight,
 })
@@ -53,7 +62,7 @@ export const annotation = z.strictObject({
   createdAt: timestamp,
   updatedAt: timestamp,
   turn: z.number().int().positive().optional(),
-  layout: canvasPoint,
+  layout: annotationLayout,
 })
 
 const presentation = z.enum(['expanded', 'collapsed'])
@@ -165,7 +174,12 @@ export const pdfAssetName = z.string().min(1).max(128).regex(/^[A-Za-z0-9._-]+$/
 const change = { id, revision }
 export const mutation = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('retryInput') }),
-  z.strictObject({ kind: z.literal('add'), annotation: annotationInput, position: z.strictObject({ x: coord, y: coord }).optional() }),
+  z.strictObject({
+    kind: z.literal('add'),
+    annotation: annotationInput,
+    position: z.strictObject({ x: coord, y: coord }).optional(),
+    size: z.strictObject({ width: annotationWidth.optional(), height: annotationHeight.optional() }).optional(),
+  }),
   z.strictObject({ kind: z.literal('edit'), ...change, annotation: annotationInput }),
   z.strictObject({ kind: z.literal('delete'), ...change }),
   z.strictObject({ kind: z.literal('markDeletion'), ...change }),
@@ -177,6 +191,7 @@ export const mutation = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('moveMaterial'), materialId: id, x: coord, y: coord }),
   z.strictObject({ kind: z.literal('resizeMaterial'), materialId: id, width: readerWidth, height: readerHeight }),
   z.strictObject({ kind: z.literal('moveAnnotation'), id, x: coord, y: coord }),
+  z.strictObject({ kind: z.literal('resizeAnnotation'), id, width: annotationWidth.nullable(), height: annotationHeight.nullable() }),
   z.strictObject({
     kind: z.literal('applyLayout'),
     materials: z.array(z.strictObject({ materialId: id, x: coord, y: coord, pinned: z.boolean() })).max(512),

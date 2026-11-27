@@ -1,6 +1,6 @@
 import {
   ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
-  READER_DEFAULT_SIZE, type Anchor, type Annotation, type AnnotationInput, type CanvasPoint, type MaterialLayout,
+  READER_DEFAULT_SIZE, type Anchor, type Annotation, type AnnotationInput, type AnnotationLayout, type MaterialLayout,
   type MaterialSummary,
 } from './contract.js'
 import { anchorWorldRect, type MaterialAnchorGeometry } from './geometry.js'
@@ -48,6 +48,10 @@ export function overlaps(a: Box, b: Box, gap = DEFAULT_GAP): boolean {
   )
 }
 
+export function annotationWidthOf(annotation: Pick<Annotation, 'layout'>): number {
+  return annotation.layout.width ?? ANNOTATION_CARD_WIDTH
+}
+
 export function occupiedBoxes(
   record: SessionRecord,
   exclude?: { readonly materialId?: string; readonly annotationId?: string },
@@ -74,8 +78,8 @@ export function occupiedBoxes(
     boxes.push({
       x: annotation.layout.x,
       y: annotation.layout.y,
-      width: ANNOTATION_CARD_WIDTH,
-      height: estimateAnnotationHeight(annotation, { isMaterialProxy: collapsedArticleIds.has(annotation.id) }),
+      width: annotationWidthOf(annotation),
+      height: annotation.layout.height ?? estimateAnnotationHeight(annotation, { isMaterialProxy: collapsedArticleIds.has(annotation.id) }),
     })
   }
   return boxes
@@ -140,8 +144,12 @@ export function placeNewAnnotation(
   record: SessionRecord,
   input: AnnotationInput,
   preferred?: { readonly x: number; readonly y: number },
-): CanvasPoint {
-  const size = { width: ANNOTATION_CARD_WIDTH, height: estimateAnnotationHeight(input, { isMaterialProxy: false }) }
+  sizeOverride?: { readonly width?: number; readonly height?: number },
+): AnnotationLayout {
+  const size = {
+    width: sizeOverride?.width ?? ANNOTATION_CARD_WIDTH,
+    height: sizeOverride?.height ?? estimateAnnotationHeight(input, { isMaterialProxy: false }),
+  }
   const occupied = occupiedBoxes(record)
 
   let target: { x: number; y: number } | undefined = preferred ? { ...preferred } : undefined
@@ -161,11 +169,11 @@ export function placeNewAnnotation(
           if (material?.articleAnnotationId) {
             const article = record.annotations.find((item) => item.id === material.articleAnnotationId)
             if (article) {
-              return { rightX: article.layout.x + ANNOTATION_CARD_WIDTH + 64, y: article.layout.y }
+              return { rightX: article.layout.x + annotationWidthOf(article) + 64, y: article.layout.y }
             }
           }
         }
-        return { rightX: parent.layout.x + ANNOTATION_CARD_WIDTH + 64, y: parent.layout.y }
+        return { rightX: parent.layout.x + annotationWidthOf(parent) + 64, y: parent.layout.y }
       })
       const x = Math.max(...parentEdges.map((edge) => edge.rightX))
       const y = parentEdges.reduce((sum, edge) => sum + edge.y, 0) / parentEdges.length
@@ -192,7 +200,13 @@ export function placeNewAnnotation(
   }
 
   const spot = findFreeSpot(target, size, occupied)
-  return { x: spot.x, y: spot.y, pinned: false }
+  return {
+    x: spot.x,
+    y: spot.y,
+    pinned: false,
+    ...(sizeOverride?.width !== undefined ? { width: sizeOverride.width } : {}),
+    ...(sizeOverride?.height !== undefined ? { height: sizeOverride.height } : {}),
+  }
 }
 
 export interface TidyLayoutPlan {
@@ -520,6 +534,7 @@ function layoutLayeredDag(options: {
   readonly nodeIds: readonly string[]
   readonly parentsById: ReadonlyMap<string, readonly string[]>
   readonly childrenById: ReadonlyMap<string, readonly string[]>
+  readonly widthsById: ReadonlyMap<string, number>
   readonly heightsById: ReadonlyMap<string, number>
   readonly annById: ReadonlyMap<string, Annotation>
   readonly anchorCenterY: ReadonlyMap<string, number>
@@ -530,7 +545,7 @@ function layoutLayeredDag(options: {
   readonly normalizeTopToZero: boolean
 }): DagLayoutResult {
   const {
-    nodeIds, parentsById, childrenById, heightsById, annById,
+    nodeIds, parentsById, childrenById, widthsById, heightsById, annById,
     anchorCenterY, pinnedL0Ids, lockAnchoredL0Order, anchorWeight, minTop, normalizeTopToZero,
   } = options
 
@@ -857,9 +872,23 @@ function layoutLayeredDag(options: {
     if (Number.isFinite(minY)) shiftY = -minY
   }
 
+  const widthOf = (id: string) => widthsById.get(id) ?? ANNOTATION_CARD_WIDTH
+  const colWidths: number[] = []
+  const colX: number[] = []
+  let xCursor = 0
+  for (let l = 0; l <= maxLayer; l++) {
+    const layerIds = realLayers[l]!
+    const colW = layerIds.length > 0
+      ? layerIds.reduce((max, id) => Math.max(max, widthOf(id)), 0)
+      : ANNOTATION_CARD_WIDTH
+    colX.push(xCursor)
+    colWidths.push(colW)
+    xCursor += colW + COL_GAP_X
+  }
+
   let maxBottom = 0
   for (let l = 0; l <= maxLayer; l++) {
-    const x = l * (ANNOTATION_CARD_WIDTH + COL_GAP_X)
+    const x = colX[l]!
     for (const id of realLayers[l]!) {
       const y = (posY.get(id) ?? minTop) + shiftY
       positions.set(id, { x, y })
@@ -867,12 +896,13 @@ function layoutLayeredDag(options: {
     }
   }
 
-  const width = (maxLayer + 1) * ANNOTATION_CARD_WIDTH + maxLayer * COL_GAP_X
+  const width = colX[maxLayer]! + colWidths[maxLayer]!
   return { positions, width, height: maxBottom }
 }
 
 function packSingletonShelf(
   ids: readonly string[],
+  widthsById: ReadonlyMap<string, number>,
   heightsById: ReadonlyMap<string, number>,
   startX: number,
   startY: number,
@@ -882,19 +912,33 @@ function packSingletonShelf(
 
   const cols = Math.min(SINGLETON_MAX_COLS, ids.length)
   const colBottoms = new Array<number>(cols).fill(startY)
+  const colWidths = new Array<number>(cols).fill(0)
+  const placements: { readonly id: string; readonly col: number; readonly y: number }[] = []
   for (const id of ids) {
     let bestCol = 0
     for (let c = 1; c < cols; c++) {
       if (colBottoms[c]! < colBottoms[bestCol]!) bestCol = c
     }
-    const x = startX + bestCol * (ANNOTATION_CARD_WIDTH + SINGLETON_GAP_X)
     const y = colBottoms[bestCol]!
+    const w = widthsById.get(id) ?? ANNOTATION_CARD_WIDTH
     const h = heightsById.get(id) ?? ANNOTATION_CARD_MIN_HEIGHT
-    positions.set(id, { x, y })
+    placements.push({ id, col: bestCol, y })
+    colWidths[bestCol] = Math.max(colWidths[bestCol]!, w)
     colBottoms[bestCol] = y + h + CARD_GAP_Y
   }
 
-  const maxRight = startX + cols * ANNOTATION_CARD_WIDTH + (cols - 1) * SINGLETON_GAP_X
+  const colX: number[] = []
+  let xCursor = startX
+  for (let c = 0; c < cols; c++) {
+    colX.push(xCursor)
+    xCursor += colWidths[c]! + SINGLETON_GAP_X
+  }
+
+  for (const item of placements) {
+    positions.set(item.id, { x: colX[item.col]!, y: item.y })
+  }
+
+  const maxRight = colX[cols - 1]! + colWidths[cols - 1]!
   const maxBottom = Math.max(...colBottoms) - CARD_GAP_Y
   return { positions, maxRight, maxBottom }
 }
@@ -919,11 +963,13 @@ export function computeTidyLayout(
   const anchorStats = collectMaterialAnchorStats(record.annotations)
 
   const graph = resolveEffectiveGraph(record.materials, record.annotations)
+  const widthsById = new Map<string, number>()
   const heightsById = new Map<string, number>()
   for (const ann of graph.visibleAnns) {
+    widthsById.set(ann.id, ann.layout.width ?? ANNOTATION_CARD_WIDTH)
     heightsById.set(
       ann.id,
-      measuredHeights?.get(ann.id) ?? estimateAnnotationHeight(ann, { isMaterialProxy: collapsedArticleIds.has(ann.id) }),
+      measuredHeights?.get(ann.id) ?? ann.layout.height ?? estimateAnnotationHeight(ann, { isMaterialProxy: collapsedArticleIds.has(ann.id) }),
     )
   }
 
@@ -1037,8 +1083,9 @@ export function computeTidyLayout(
   const recordAnnPlan = (id: string, x: number, y: number) => {
     const cx = clampCoord(x)
     const cy = clampCoord(y)
+    const w = widthsById.get(id) ?? ANNOTATION_CARD_WIDTH
     const h = heightsById.get(id) ?? ANNOTATION_CARD_MIN_HEIGHT
-    placedAnn.set(id, { x: cx, y: cy, width: ANNOTATION_CARD_WIDTH, height: h })
+    placedAnn.set(id, { x: cx, y: cy, width: w, height: h })
     annPlans.push({ id, x: cx, y: cy, pinned: false })
   }
 
@@ -1070,6 +1117,7 @@ export function computeTidyLayout(
       nodeIds: nodes,
       parentsById: graph.parentsById,
       childrenById: graph.childrenById,
+      widthsById,
       heightsById,
       annById: graph.annById,
       anchorCenterY,
@@ -1138,6 +1186,7 @@ export function computeTidyLayout(
       nodeIds: nodes,
       parentsById: graph.parentsById,
       childrenById: graph.childrenById,
+      widthsById,
       heightsById,
       annById: graph.annById,
       anchorCenterY: new Map(),
@@ -1198,6 +1247,7 @@ export function computeTidyLayout(
       nodeIds: wcc.ids,
       parentsById: graph.parentsById,
       childrenById: graph.childrenById,
+      widthsById,
       heightsById,
       annById: graph.annById,
       anchorCenterY: new Map(),
@@ -1216,7 +1266,7 @@ export function computeTidyLayout(
 
   if (singleStandalone.length > 0) {
     singleStandalone.sort((a, b) => compareAnnotations(graph.annById.get(a), graph.annById.get(b)))
-    const shelf = packSingletonShelf(singleStandalone, heightsById, sideX, sideY)
+    const shelf = packSingletonShelf(singleStandalone, widthsById, heightsById, sideX, sideY)
     for (const [id, pos] of shelf.positions) {
       recordAnnPlan(id, pos.x, pos.y)
     }
@@ -1264,6 +1314,7 @@ export function computeTidyLayout(
       nodeIds: synthesisNodes,
       parentsById: graph.parentsById,
       childrenById: graph.childrenById,
+      widthsById,
       heightsById,
       annById: graph.annById,
       anchorCenterY: synthAnchorY,

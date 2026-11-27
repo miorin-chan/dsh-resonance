@@ -2,13 +2,14 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import {
-  ANNOTATION_CARD_WIDTH, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
+  ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
+  hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
   READER_MAX_SIZE, READER_MIN_SIZE, sameAnnotation, sameMaterialSummary,
 } from '../lib/core/contract.js'
 import { buildSummonPrompt } from '../lib/core/context.js'
 import {
   addAnnotation, addMaterial, deleteAnnotation, editAnnotation, emptyRecord,
-  moveAnnotation, moveMaterial, presentMaterial, replaceMaterial, resizeMaterial, resolveAnnotation, resolveMaterial,
+  moveAnnotation, moveMaterial, presentMaterial, replaceMaterial, resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../lib/core/graph.js'
 import {
   anchorWorldRect, boxIntersectsRect, boxVisibleInViewport, clampZoom, computePdfPageLayout,
@@ -633,6 +634,8 @@ test('snapshot equality helpers detect all field mutations and match cloned iden
   assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, revision: 3 }), false)
   assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, turn: 2 }), false)
   assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, layout: { ...clonedAnn.layout, x: 510 } }), false)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, layout: { ...clonedAnn.layout, width: 420 } }), false)
+  assert.equal(sameAnnotation(baseAnn, { ...clonedAnn, layout: { ...clonedAnn.layout, height: 260 } }), false)
 })
 
 function assertNoTidyOverlaps(
@@ -656,7 +659,12 @@ function assertNoTidyOverlaps(
   }
   for (const a of plan.annotations) {
     const src = annById.get(a.id)!
-    const box: Box = { x: a.x, y: a.y, width: ANNOTATION_CARD_WIDTH, height: measuredHeights?.get(a.id) ?? estimateAnnotationHeight(src) }
+    const box: Box = {
+      x: a.x,
+      y: a.y,
+      width: src.layout.width ?? ANNOTATION_CARD_WIDTH,
+      height: measuredHeights?.get(a.id) ?? src.layout.height ?? estimateAnnotationHeight(src),
+    }
     boxes.set(a.id, box)
     all.push({ label: src.code, box })
   }
@@ -990,4 +998,75 @@ test('visible card anchors do not participate in tidy layout or pull reply chain
   // standalonePage10 stays in the top workspace shelf, not dragged down to y > 8000
   assert.ok(bPage10.y < 1500)
   assert.ok(bPage10.x > bM2.x + bM2.width)
+})
+
+test('annotation resize clamps bounds, preserves shape across moves and collapse/expand, and informs placement & tidy layout', () => {
+  const record = emptyRecord()
+  const mat = addMaterial(record, describeFile({ name: 'paper.pdf', bytes: 1024, attachmentId: 'att-resize' }))
+  presentMaterial(record, mat.id, 'collapsed', 'Article summary')
+  const article = resolveAnnotation(record, mat.articleAnnotationId!)
+
+  // Clamping, rounding, pinned preservation, and clean reset (null, null)
+  resizeAnnotation(record, article.id, 100.4, 9999.7)
+  assert.deepEqual(article.layout, {
+    x: article.layout.x,
+    y: article.layout.y,
+    pinned: false,
+    width: ANNOTATION_MIN_SIZE.width,
+    height: ANNOTATION_MAX_SIZE.height,
+  })
+  resizeAnnotation(record, article.id, 520.6, 280.2)
+  assert.equal(article.layout.width, 521)
+  assert.equal(article.layout.height, 280)
+
+  // moveAnnotation, presentMaterial expand/re-collapse, and editAnnotation preserve custom dimensions
+  moveAnnotation(record, article.id, 420, 180)
+  assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true, width: 521, height: 280 })
+  presentMaterial(record, mat.id, 'expanded')
+  presentMaterial(record, mat.id, 'collapsed', 'Updated summary')
+  assert.deepEqual(resolveAnnotation(record, mat.articleAnnotationId!).layout, {
+    x: 420,
+    y: 180,
+    pinned: true,
+    width: 521,
+    height: 280,
+  })
+  editAnnotation(record, article.id, article.revision, {
+    text: 'Edited summary',
+    replyTo: [],
+    anchor: article.anchor,
+  })
+  assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true, width: 521, height: 280 })
+
+  // placeNewAnnotation replies past resized parent width (not hardcoded 320)
+  const reply = addAnnotation(record, insight('Wide parent reply', [article.id]), 'model', {
+    size: { width: 1200, height: 40 },
+  })
+  assert.equal(reply.layout.width, ANNOTATION_MAX_SIZE.width)
+  assert.equal(reply.layout.height, ANNOTATION_MIN_SIZE.height)
+  assert.ok(reply.layout.x >= article.layout.x + 521 + 64)
+
+  // occupiedBoxes uses persisted width & height
+  const boxes = occupiedBoxes(record)
+  assert.equal(boxes.some((b) => b.width === 521 && b.height === 280), true)
+  assert.equal(boxes.some((b) => b.width === ANNOTATION_MAX_SIZE.width && b.height === ANNOTATION_MIN_SIZE.height), true)
+
+  // computeTidyLayout handles mixed narrow, wide, and tall resized annotations across DAG columns and singleton shelf
+  const s1 = addAnnotation(record, insight('Wide singleton'), 'user', { size: { width: 640, height: 340 } })
+  const s2 = addAnnotation(record, insight('Narrow singleton'), 'user', { size: { width: 220, height: 90 } })
+  const s3 = addAnnotation(record, insight('Tall singleton'), 'user', { size: { width: 380, height: 500 } })
+  const s4 = addAnnotation(record, insight('Fourth singleton'), 'user', { size: { width: 450, height: 210 } })
+  const plan = computeTidyLayout(record)
+  const tidyBoxes = assertNoTidyOverlaps(record, plan)
+  assert.ok(tidyBoxes.get(reply.id)!.x >= tidyBoxes.get(article.id)!.x + 521 + 64)
+  assert.equal(tidyBoxes.get(s1.id)!.width, 640)
+  assert.equal(tidyBoxes.get(s2.id)!.width, 220)
+  assert.equal(tidyBoxes.get(s3.id)!.height, 500)
+  assert.equal(tidyBoxes.get(s4.id)!.width, 450)
+
+  // Reset removes width & height keys cleanly
+  resizeAnnotation(record, article.id, null, null)
+  assert.deepEqual(article.layout, { x: 420, y: 180, pinned: true })
+  assert.equal('width' in article.layout, false)
+  assert.equal('height' in article.layout, false)
 })

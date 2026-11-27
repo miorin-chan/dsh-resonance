@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
-  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
+  ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
+  hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
   READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor, sameAnnotation, sameMaterialSummary,
   type Anchor, type Annotation, type AnnotationInput, type LiveActivity,
   type MaterialPresentation, type MaterialSummary, type Mutation, type WorkbenchApi, type WorkbenchSnapshot,
@@ -127,10 +128,27 @@ type Gesture =
   | { readonly kind: 'moveMaterial'; readonly id: string; readonly startX: number; readonly startY: number; readonly originX: number; readonly originY: number; readonly originPinned: boolean; readonly moved: boolean }
   | { readonly kind: 'resizeMaterial'; readonly id: string; readonly startX: number; readonly startY: number; readonly originW: number; readonly originH: number }
   | { readonly kind: 'moveAnnotation'; readonly id: string; readonly startX: number; readonly startY: number; readonly originX: number; readonly originY: number; readonly originPinned: boolean; readonly moved: boolean }
+  | {
+      readonly kind: 'resizeAnnotation'
+      readonly id: string
+      readonly startX: number
+      readonly startY: number
+      readonly originW: number
+      readonly originH: number
+      readonly originPersistedW: number | null
+      readonly originPersistedH: number | null
+      readonly moved: boolean
+    }
 
 type UndoEntry =
   | { readonly kind: 'applyLayout'; readonly before: TidyLayoutPlan; readonly after: TidyLayoutPlan }
   | { readonly kind: 'resizeMaterial'; readonly materialId: string; readonly before: { readonly width: number; readonly height: number }; readonly after: { readonly width: number; readonly height: number } }
+  | {
+      readonly kind: 'resizeAnnotation'
+      readonly id: string
+      readonly before: { readonly width: number | null; readonly height: number | null }
+      readonly after: { readonly width: number | null; readonly height: number | null }
+    }
   | { readonly kind: 'addAnnotation'; readonly anchor: Anchor; readonly createdAfter: number }
   | { readonly kind: 'editAnnotation'; readonly id: string; readonly before: AnnotationInput; readonly after: AnnotationInput }
   | { readonly kind: 'markDeletion'; readonly id: string; readonly beforePending: boolean; readonly afterPending: boolean }
@@ -362,6 +380,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
 
   const [dragOverrides, setDragOverrides] = useState<ReadonlyMap<string, { readonly x: number; readonly y: number; readonly settled?: boolean }>>(() => new Map())
   const [resizeOverrides, setResizeOverrides] = useState<ReadonlyMap<string, { readonly width: number; readonly height: number; readonly settled?: boolean }>>(() => new Map())
+  const [annotationResizeOverrides, setAnnotationResizeOverrides] = useState<ReadonlyMap<string, { readonly width: number; readonly height: number; readonly settled?: boolean }>>(() => new Map())
+  const annotationResizeOverridesRef = useRef(annotationResizeOverrides)
+  annotationResizeOverridesRef.current = annotationResizeOverrides
   const [marqueeRect, setMarqueeRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
   const gestureRef = useRef<Gesture | null>(null)
   const suppressClickIdRef = useRef<string | null>(null)
@@ -513,15 +534,16 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     for (const a of annotations) {
       if (inPlaceAnnotationIds.has(a.id) || hiddenArticleAnnotationIds.has(a.id)) continue
       const pos = dragOverrides.get(`ann:${a.id}`)
+      const size = annotationResizeOverrides.get(a.id)
       map.set(a.id, {
         x: pos?.x ?? a.layout.x,
         y: pos?.y ?? a.layout.y,
-        width: ANNOTATION_CARD_WIDTH,
-        height: measuredHeights.get(a.id) ?? ANNOTATION_CARD_MIN_HEIGHT,
+        width: size?.width ?? a.layout.width ?? ANNOTATION_CARD_WIDTH,
+        height: size?.height ?? measuredHeights.get(a.id) ?? a.layout.height ?? ANNOTATION_CARD_MIN_HEIGHT,
       })
     }
     return map
-  }, [annotations, inPlaceAnnotationIds, hiddenArticleAnnotationIds, dragOverrides, measuredHeights])
+  }, [annotations, inPlaceAnnotationIds, hiddenArticleAnnotationIds, dragOverrides, annotationResizeOverrides, measuredHeights])
   const annotationBoxesRef = useRef(annotationBoxes)
   annotationBoxesRef.current = annotationBoxes
 
@@ -644,6 +666,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         await runMutationRef.current({ kind: 'resizeMaterial', materialId: entry.materialId, width: size.width, height: size.height })
         return entry
       }
+      case 'resizeAnnotation': {
+        const size = direction === 'undo' ? entry.before : entry.after
+        await runMutationRef.current({ kind: 'resizeAnnotation', id: entry.id, width: size.width, height: size.height })
+        return entry
+      }
       case 'addAnnotation': {
         if (direction === 'undo') {
           const target = [...annotationsRef.current].reverse().find((item) => (
@@ -695,10 +722,19 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             }, 'presentError')
           } else {
             const liveParents = entry.deleted.replyTo.filter((pid) => annotationsByIdRef.current.has(pid))
+            const hasSize = entry.deleted.layout.width !== undefined || entry.deleted.layout.height !== undefined
             await runMutationRef.current({
               kind: 'add',
               annotation: { text: entry.deleted.text, replyTo: liveParents, anchor: entry.deleted.anchor },
               position: { x: entry.deleted.layout.x, y: entry.deleted.layout.y },
+              ...(hasSize
+                ? {
+                    size: {
+                      ...(entry.deleted.layout.width !== undefined ? { width: entry.deleted.layout.width } : {}),
+                      ...(entry.deleted.layout.height !== undefined ? { height: entry.deleted.layout.height } : {}),
+                    },
+                  }
+                : {}),
             })
           }
           return { ...entry, restoredAt: startedAt }
@@ -1143,12 +1179,29 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       resizeOverridesRef.current = next
       return next
     })
+    setAnnotationResizeOverrides((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Map(prev)
+      for (const [id, size] of prev) {
+        if (!size.settled) continue
+        const ann = annotationsById.get(id)
+        if (!ann || (ann.layout.width === size.width && ann.layout.height === size.height)) {
+          next.delete(id)
+          changed = true
+        }
+      }
+      if (!changed) return prev
+      annotationResizeOverridesRef.current = next
+      return next
+    })
   }, [materialsById, annotationsById])
 
   useEffect(() => {
     let dragRaf = 0
     let pendingDrag: { readonly key: string; readonly pos: { readonly x: number; readonly y: number } } | null = null
     let pendingResize: { readonly id: string; readonly width: number; readonly height: number } | null = null
+    let pendingAnnResize: { readonly id: string; readonly width: number; readonly height: number } | null = null
     let pendingMarquee: Box | null = null
 
     const setDragOverride = (key: string, pos: { readonly x: number; readonly y: number; readonly settled?: boolean }) => {
@@ -1172,6 +1225,14 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         next.set(id, { width, height })
         resizeOverridesRef.current = next
         setResizeOverrides(next)
+      }
+      if (pendingAnnResize) {
+        const { id, width, height } = pendingAnnResize
+        pendingAnnResize = null
+        const next = new Map(annotationResizeOverridesRef.current)
+        next.set(id, { width, height })
+        annotationResizeOverridesRef.current = next
+        setAnnotationResizeOverrides(next)
       }
       if (pendingMarquee) {
         const box = pendingMarquee
@@ -1200,6 +1261,16 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         const next = new Map(prev)
         next.delete(id)
         resizeOverridesRef.current = next
+        return next
+      })
+    }
+
+    const clearAnnResizeOverride = (id: string) => {
+      setAnnotationResizeOverrides((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Map(prev)
+        next.delete(id)
+        annotationResizeOverridesRef.current = next
         return next
       })
     }
@@ -1270,6 +1341,25 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         dragOverridesRef.current = next
         pendingDrag = { key: `ann:${gesture.id}`, pos }
         scheduleGestureFlush()
+        return
+      }
+
+      if (gesture.kind === 'resizeAnnotation') {
+        if (!gesture.moved && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < 3) return
+        gestureRef.current = { ...gesture, moved: true }
+        const dw = (event.clientX - gesture.startX) / zoom
+        const dh = (event.clientY - gesture.startY) / zoom
+        const width = Math.round(Math.min(ANNOTATION_MAX_SIZE.width, Math.max(ANNOTATION_MIN_SIZE.width, gesture.originW + dw)))
+        const height = Math.round(Math.min(ANNOTATION_MAX_SIZE.height, Math.max(ANNOTATION_MIN_SIZE.height, gesture.originH + dh)))
+        if (sectionRef.current) {
+          sectionRef.current.dataset.moving = 'true'
+          sectionRef.current.dataset.resizing = 'annotation'
+        }
+        const next = new Map(annotationResizeOverridesRef.current)
+        next.set(gesture.id, { width, height })
+        annotationResizeOverridesRef.current = next
+        pendingAnnResize = { id: gesture.id, width, height }
+        scheduleGestureFlush()
       }
     }
 
@@ -1283,8 +1373,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       }
       if (gesture.kind === 'marquee') pendingMarquee = null
       flushPendingGesture()
-      if (sectionRef.current && !cameraMovingRef.current) {
-        delete sectionRef.current.dataset.moving
+      if (sectionRef.current) {
+        if (!cameraMovingRef.current) delete sectionRef.current.dataset.moving
+        delete sectionRef.current.dataset.resizing
       }
 
       if (gesture.kind === 'pan') {
@@ -1389,6 +1480,38 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             })
             .catch(() => clearDragOverride(key))
         }
+        return
+      }
+
+      if (gesture.kind === 'resizeAnnotation' && gesture.moved) {
+        suppressClickIdRef.current = gesture.id
+        window.clearTimeout(suppressTimerRef.current)
+        suppressTimerRef.current = window.setTimeout(() => {
+          if (suppressClickIdRef.current === gesture.id) suppressClickIdRef.current = null
+        }, 0)
+        const size = annotationResizeOverridesRef.current.get(gesture.id)
+        if (size) {
+          const next = new Map(annotationResizeOverridesRef.current)
+          next.set(gesture.id, { width: size.width, height: size.height, settled: true })
+          annotationResizeOverridesRef.current = next
+          setAnnotationResizeOverrides(next)
+          void runMutationRef.current({ kind: 'resizeAnnotation', id: gesture.id, width: size.width, height: size.height })
+            .then(() => {
+              if (size.width !== gesture.originPersistedW || size.height !== gesture.originPersistedH) {
+                pushUndoRef.current({
+                  kind: 'resizeAnnotation',
+                  id: gesture.id,
+                  before: { width: gesture.originPersistedW, height: gesture.originPersistedH },
+                  after: { width: size.width, height: size.height },
+                })
+              }
+              const committed = annotationsRef.current.find((a) => a.id === gesture.id)
+              if (!committed || (committed.layout.width === size.width && committed.layout.height === size.height)) {
+                clearAnnResizeOverride(gesture.id)
+              }
+            })
+            .catch(() => clearAnnResizeOverride(gesture.id))
+        }
       }
     }
 
@@ -1397,7 +1520,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     window.addEventListener('pointercancel', onPointerUp)
     return () => {
       if (dragRaf) window.cancelAnimationFrame(dragRaf)
-      if (sectionRef.current && !cameraMovingRef.current) delete sectionRef.current.dataset.moving
+      if (sectionRef.current) {
+        if (!cameraMovingRef.current) delete sectionRef.current.dataset.moving
+        delete sectionRef.current.dataset.resizing
+      }
       window.clearTimeout(suppressTimerRef.current)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
@@ -1560,7 +1686,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const matBox = parent.anchor ? materialBoxes.get(parent.anchor.materialId) : undefined
     const x = inPlace && matBox
       ? Math.round(matBox.x + matBox.width + 48)
-      : Math.round((anchorBox?.x ?? parent.layout.x) + ANNOTATION_CARD_WIDTH + 52)
+      : Math.round((anchorBox?.x ?? parent.layout.x) + (anchorBox?.width ?? parent.layout.width ?? ANNOTATION_CARD_WIDTH) + 52)
     const y = Math.round(anchorBox?.y ?? parent.layout.y)
     setInlineText('')
     setInlineError(null)
@@ -1742,6 +1868,40 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
   }, [])
 
+  const handleStartResizeAnnotation = useCallback((id: string, event: ReactPointerEvent<HTMLElement>) => {
+    setFrontAnnotationId(id)
+    const box = annotationBoxesRef.current.get(id)
+    const ann = annotationsByIdRef.current.get(id)
+    if (!ann) return
+    gestureRef.current = {
+      kind: 'resizeAnnotation',
+      id,
+      startX: event.clientX,
+      startY: event.clientY,
+      originW: box?.width ?? ann.layout.width ?? ANNOTATION_CARD_WIDTH,
+      originH: box?.height ?? ann.layout.height ?? ANNOTATION_CARD_MIN_HEIGHT,
+      originPersistedW: ann.layout.width ?? null,
+      originPersistedH: ann.layout.height ?? null,
+      moved: false,
+    }
+  }, [])
+
+  const handleResetAnnotationSize = useCallback((id: string) => {
+    const ann = annotationsByIdRef.current.get(id)
+    if (!ann || (ann.layout.width === undefined && ann.layout.height === undefined)) return
+    const before = { width: ann.layout.width ?? null, height: ann.layout.height ?? null }
+    void runMutationRef.current({ kind: 'resizeAnnotation', id, width: null, height: null })
+      .then(() => {
+        pushUndoRef.current({
+          kind: 'resizeAnnotation',
+          id,
+          before,
+          after: { width: null, height: null },
+        })
+      })
+      .catch(() => undefined)
+  }, [])
+
   const handleOpenReply = useCallback((parent: Annotation) => {
     openReplyComposerRef.current(parent)
   }, [])
@@ -1887,20 +2047,27 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         })
       const nextBoxes: Box[] = [
         ...expandedNext,
-        ...after.annotations.map((a) => ({
-          x: a.x,
-          y: a.y,
-          width: ANNOTATION_CARD_WIDTH,
-          height: measuredHeights.get(a.id) ?? ANNOTATION_CARD_MIN_HEIGHT,
-        })),
+        ...after.annotations.map((a) => {
+          const ann = annotationsById.get(a.id)
+          return {
+            x: a.x,
+            y: a.y,
+            width: ann?.layout.width ?? ANNOTATION_CARD_WIDTH,
+            height: measuredHeights.get(a.id) ?? ann?.layout.height ?? ANNOTATION_CARD_MIN_HEIGHT,
+          }
+        }),
       ]
       if (expandedNext.length > 0 && Math.max(...expandedNext.map((b) => b.height)) > 1100) {
         const first = expandedNext[0]!
-        const hasMarginNotes = after.annotations.some(
+        const marginNotes = after.annotations.filter(
           (a) => a.x >= first.x + first.width && a.x <= first.x + first.width + 120,
         )
-        const focusTarget: Box = hasMarginNotes
-          ? { x: first.x, y: first.y, width: first.width + 52 + ANNOTATION_CARD_WIDTH, height: first.height }
+        const marginMaxWidth = marginNotes.reduce(
+          (max, a) => Math.max(max, annotationsById.get(a.id)?.layout.width ?? ANNOTATION_CARD_WIDTH),
+          ANNOTATION_CARD_WIDTH,
+        )
+        const focusTarget: Box = marginNotes.length > 0
+          ? { x: first.x, y: first.y, width: first.width + 52 + marginMaxWidth, height: first.height }
           : first
         updateCamera(focusTopReadableCamera(focusTarget, width, height, getViewportInsets(), 0.95), 'immediate')
       } else if (nextBoxes.length > 0) {
@@ -2046,12 +2213,19 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             const sourceTargetActive = Boolean(
               isMaterialProxy && mat && hoveredSourceTarget?.materialId === mat.id,
             )
+            const resizeOverride = annotationResizeOverrides.get(annotation.id)
+            const cardWidth = resizeOverride?.width ?? annotation.layout.width
+            const cardHeight = resizeOverride?.height ?? annotation.layout.height
+            const isResizing = Boolean(resizeOverride && !resizeOverride.settled)
             return (
               <AnnotationNode
                 key={annotation.id}
                 annotation={annotation}
                 x={pos.x}
                 y={pos.y}
+                width={cardWidth}
+                height={cardHeight}
+                resizing={isResizing}
                 material={mat}
                 replyTargets={replyTargetsByAnnotationId.get(annotation.id) ?? EMPTY_REPLY_TARGETS}
                 selected={activeSelectedSet.has(annotation.id)}
@@ -2072,6 +2246,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 onHover={handleHoverAnnotation}
                 onHoverSource={handleHoverSource}
                 onStartMove={handleStartMoveAnnotation}
+                onStartResize={handleStartResizeAnnotation}
+                onResetSize={handleResetAnnotationSize}
                 onStartReply={handleOpenReply}
                 onSummonOne={handleSummonOne}
                 onJumpToAnchor={handleJumpToAnchorCb}

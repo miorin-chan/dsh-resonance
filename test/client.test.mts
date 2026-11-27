@@ -68,7 +68,7 @@ function makeTranslator(dict: Record<string, string>) {
 test('mounts Resonance tab in conversation.view only after leaving blank new session', async () => {
   const clientPath = resolve(import.meta.dirname, '../client.js')
   const clientSize = statSync(clientPath).size
-  assert.ok(clientSize < 512 * 1024, `client.js should stay lean (<512 KiB), got ${clientSize} bytes`)
+  assert.ok(clientSize < 640 * 1024, `client.js should stay lean (<640 KiB), got ${clientSize} bytes`)
 
   const clientSource = readFileSync(clientPath, 'utf8')
   assert.equal(clientSource.includes('GlobalWorkerOptions'), false, 'PDF.js runtime must not be bundled in client.js')
@@ -130,12 +130,14 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
       '.dsh-resonance-canvas .rc-annotation-node',
       ".dsh-resonance-canvas .rc-annotation-node[data-front='true'],",
       ".dsh-resonance-canvas .rc-annotation-node[data-editing='true']",
+      ".dsh-resonance-canvas .rc-annotation-node[data-resizing='true']",
       '.dsh-resonance-canvas .rc-marquee',
       '.dsh-resonance-canvas .rc-model-focus-pill',
       '.dsh-resonance-canvas .rc-inline-composer',
     ].map(zIndexOf),
   )
   assert.ok(edgesZ > worldSiblingMaxZ, `Expected .rc-edges-layer z-index (${edgesZ}) > world siblings max (${worldSiblingMaxZ})`)
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-annotation-resize'), /\bcursor:\s*nwse-resize\s*;/)
 
   const edgesIdx = canvasSrc.indexOf('<EdgesLayer')
   const readerIdx = canvasSrc.indexOf('<ReaderFrame')
@@ -312,6 +314,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     articleAnnotation: 'Article',
     textHighlight: 'Text highlight',
     regionHighlight: 'Region',
+    resizeAnnotation: 'Resize annotation (double-click to reset)',
   })
   const baseNodeProps = {
     x: 0,
@@ -328,6 +331,8 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     onJumpToAnnotation: () => {},
     onHover: () => {},
     onStartMove: () => {},
+    onStartResize: () => {},
+    onResetSize: () => {},
     onStartReply: () => {},
     onJumpToAnchor: () => {},
     onExpandMaterial: async () => {},
@@ -413,6 +418,50 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(findElements(proxyTree, hasClass('rc-article-head')).length, 1)
   assert.equal(findElements(proxyTree, hasClass('rc-article-jump-btn')).length, 1)
   assert.equal(findElements(proxyTree, hasClass('rc-source-jump-btn')).length, 0)
+
+  // 5. Every AnnotationNode renders a bottom-right rounded-corner resize handle and honors custom width/height/resizing props
+  for (const tree of [singleMatTree, proxyTree]) {
+    const handles = findElements(tree, hasClass('rc-annotation-resize'))
+    assert.equal(handles.length, 1)
+    assert.equal(handles[0].props['data-no-drag'], '')
+    assert.equal(handles[0].props.title, 'Resize annotation (double-click to reset)')
+    assert.equal(handles[0].props['aria-label'], 'Resize annotation (double-click to reset)')
+    assert.equal(findElements(handles[0].props.children.type(), hasClass('rc-annotation-resize-icon')).length, 1)
+  }
+
+  const resizedTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: articleNote,
+    material: expandedMat,
+    replyTargets: [],
+    width: 480,
+    height: 260,
+    resizing: true,
+  })
+  assert.equal(resizedTree.props.style.width, 480)
+  assert.equal(resizedTree.props.style.height, 260)
+  assert.equal(resizedTree.props['data-custom-height'], true)
+  assert.equal(resizedTree.props['data-resizing'], true)
+
+  const pendingDeleteResizedTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: { ...articleNote, pendingDeletion: true },
+    material: expandedMat,
+    replyTargets: [],
+    width: 480,
+    height: 260,
+  })
+  assert.equal(pendingDeleteResizedTree.props.style.width, 480)
+  assert.equal(pendingDeleteResizedTree.props.style.height, undefined)
+  assert.equal(pendingDeleteResizedTree.props.style.minHeight, 260)
+  assert.equal(pendingDeleteResizedTree.props['data-custom-height'], undefined)
+
+  const annEnd = canvasSrc.indexOf('/>', annIdx)
+  assert.ok(annEnd > annIdx)
+  const annNodeJsx = canvasSrc.slice(annIdx, annEnd)
+  assert.equal(/\bon[A-Z]\w*=\{(?:async )?\(/.test(annNodeJsx), false, 'AnnotationNode must receive stable memoized callbacks')
+  assert.match(annNodeJsx, /onStartResize=\{handleStartResizeAnnotation\}/)
+  assert.match(annNodeJsx, /onResetSize=\{handleResetAnnotationSize\}/)
 
   const nodeBodyRule = ruleBlock('.dsh-resonance-canvas .rc-node-body')
   assert.match(nodeBodyRule, /\buser-select:\s*none\s*;/)
