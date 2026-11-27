@@ -14,10 +14,17 @@ Check whether new behavior belongs in its own bundle.
 
 - `README.md` is for users: installation, usage, commands, and limits.
   Provide `README.zh.md` as its Chinese version.
-- The [Resonance design](../../research/resonance-mode/design/resonance-mode.md)
-  in the parent workspace owns the mode's behavior and invariants.
-- `CHANGELOG.md` records changes for developers when publishing releases.
-- Keep implementation and verification notes under `docs/`, with `docs/README.md` as the index.
+- [DESIGN.md](DESIGN.md) is the product design entry point.
+  Read it before changing product behavior.
+  It explains the user problem, intended experience, scope, and observable success criteria.
+- Keep implementation contracts, proposals, and verification records separate
+  from the product design, using [docs/README.md](docs/README.md) as the index
+  (with [research/resonance-mode/design/resonance-mode.md](../../research/resonance-mode/design/resonance-mode.md)
+  retained as background architecture reference).
+  Verification records say what was actually tested.
+- `CHANGELOG.md` records changes by version when publishing releases.
+  Keep progress, schedules, and debugging notes in task records.
+  Before closing a task, update the product design with approved decisions and link back to it.
 - Keep the plugin detail page short.
   Set `meta.title` and `meta.description` in `locale/*.json` for the DSH interface language.
   Use `meta.detail` in each locale to select a short, packaged Markdown document when needed.
