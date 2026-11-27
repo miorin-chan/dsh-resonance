@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { z } from 'zod'
 import type { MaterialBackupState, WatchEvent, WorkbenchSnapshot } from '../core/contract.js'
@@ -40,11 +40,23 @@ export function workspaceAttachmentPath(cwd: string, attachmentId: string): stri
 }
 
 export interface WorkbenchFileIO {
+  fingerprint?(filePath: string, signal?: AbortSignal): Promise<string | null>
   read(filePath: string, signal?: AbortSignal): Promise<WorkbenchRecord | undefined>
   write(filePath: string, record: WorkbenchRecord): Promise<void>
 }
 
 export const defaultWorkbenchFileIO: WorkbenchFileIO = {
+  async fingerprint(filePath, signal) {
+    signal?.throwIfAborted()
+    try {
+      const st = await stat(filePath, { bigint: true })
+      signal?.throwIfAborted()
+      return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null
+      throw error
+    }
+  },
   async read(filePath, signal) {
     let raw: string
     try {
@@ -72,9 +84,39 @@ export const defaultWorkbenchFileIO: WorkbenchFileIO = {
 
 export type WatchSessionEvent = Extract<WatchEvent, { kind: 'session' | 'reasoning-delta' }>
 
+interface WorkspaceProjectionData {
+  readonly materials: WorkbenchSnapshot['materials']
+  readonly annotations: WorkbenchSnapshot['annotations']
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 /** Serialize changes per workspace and publish committed records alongside session-scoped updates. */
 export class WorkbenchStore {
   private readonly pending = new Map<string, Promise<void>>()
+  private readonly recordCache = new Map<string, { readonly fingerprint: string | null; readonly record: WorkbenchRecord }>()
+  private readonly workspaceGenerations = new Map<string, number>()
+  private readonly workspaceProjections = new Map<string, {
+    readonly gen: number
+    readonly hasProjector: boolean
+    readonly promise: Promise<WorkspaceProjectionData>
+  }>()
   private readonly workspaceListeners = new Map<string, Set<() => void>>()
   private readonly sessionListeners = new Map<string, Set<() => void>>()
   private readonly lifetime = new AbortController()
@@ -82,7 +124,21 @@ export class WorkbenchStore {
   constructor(private readonly io: WorkbenchFileIO = defaultWorkbenchFileIO) {}
 
   async read(cwd: string, signal?: AbortSignal): Promise<WorkbenchRecord> {
-    return (await this.io.read(workbenchFilePath(cwd), signal)) ?? emptyRecord()
+    const key = workspaceKey(cwd)
+    const filePath = join(key, RESONANCE_DIR, WORKBENCH_FILE)
+    if (!this.io.fingerprint) {
+      return (await this.io.read(filePath, signal)) ?? emptyRecord()
+    }
+    const fp = await this.io.fingerprint(filePath, signal)
+    signal?.throwIfAborted()
+    const cached = this.recordCache.get(key)
+    if (cached && cached.fingerprint === fp) return cached.record
+    const record = fp === null
+      ? emptyRecord()
+      : (await this.io.read(filePath, signal)) ?? emptyRecord()
+    signal?.throwIfAborted()
+    this.recordCache.set(key, { fingerprint: fp, record })
+    return record
   }
 
   async serial<T>(cwd: string, signal: AbortSignal, operation: () => T | Promise<T>): Promise<T> {
@@ -107,12 +163,22 @@ export class WorkbenchStore {
     change: (draft: WorkbenchRecord) => T | Promise<T>,
   ): Promise<T> {
     return this.serial(cwd, signal, async () => {
-      const filePath = workbenchFilePath(cwd)
-      const draft = structuredClone((await this.io.read(filePath, signal)) ?? emptyRecord())
+      const key = workspaceKey(cwd)
+      const filePath = join(key, RESONANCE_DIR, WORKBENCH_FILE)
+      const current = await this.read(cwd, signal)
+      const draft = structuredClone(current)
       const value = await change(draft)
       signal.throwIfAborted()
       this.lifetime.signal.throwIfAborted()
       await this.io.write(filePath, draft)
+      if (this.io.fingerprint) {
+        try {
+          const fp = await this.io.fingerprint(filePath)
+          this.recordCache.set(key, { fingerprint: fp, record: structuredClone(draft) })
+        } catch {
+          this.recordCache.delete(key)
+        }
+      }
       this.notifyWorkspace(cwd)
       return value
     })
@@ -120,6 +186,8 @@ export class WorkbenchStore {
 
   notifyWorkspace(cwd: string): void {
     const key = workspaceKey(cwd)
+    this.workspaceGenerations.set(key, (this.workspaceGenerations.get(key) ?? 0) + 1)
+    this.workspaceProjections.delete(key)
     for (const listener of this.workspaceListeners.get(key) ?? []) listener()
   }
 
@@ -171,20 +239,16 @@ export class WorkbenchStore {
         if (signal.aborted) return
         if (recordDirty || cachedData === undefined) {
           recordDirty = false
-          let record: WorkbenchRecord
+          const targetGen = this.workspaceGenerations.get(key) ?? 0
+          let projected: WorkspaceProjectionData
           try {
-            record = await this.read(cwd, signal)
+            projected = await raceAbort(this.loadWorkspaceProjection(key, cwd, targetGen, projectMaterial), signal)
           } catch (error) {
             if (signal.aborted) return
             throw error
           }
           if (signal.aborted) return
-          const materials = await Promise.all(record.materials.map(async ({ attachmentId, image, ...material }, index) => {
-            const backupState = projectMaterial ? await projectMaterial(record.materials[index]!) : undefined
-            return backupState !== undefined ? { ...material, backupState } : material
-          }))
-          if (signal.aborted) return
-          cachedData = { materials, annotations: record.annotations }
+          cachedData = projected
           sessionDirty = false
           const full = readSession(true)
           if (full?.kind === 'session') {
@@ -207,14 +271,48 @@ export class WorkbenchStore {
     } finally {
       signal.removeEventListener('abort', onAbort)
       wsListeners.delete(onWorkspaceChange)
-      if (wsListeners.size === 0) this.workspaceListeners.delete(key)
+      if (wsListeners.size === 0) {
+        this.workspaceListeners.delete(key)
+        this.workspaceProjections.delete(key)
+      }
       sessListeners.delete(onSessionChange)
       if (sessListeners.size === 0) this.sessionListeners.delete(sessionId)
     }
   }
 
+  private loadWorkspaceProjection(
+    key: string,
+    cwd: string,
+    gen: number,
+    projectMaterial?: (material: StoredMaterial) => Promise<MaterialBackupState | undefined> | MaterialBackupState | undefined,
+  ): Promise<WorkspaceProjectionData> {
+    const hasProjector = Boolean(projectMaterial)
+    const existing = this.workspaceProjections.get(key)
+    if (existing && existing.gen === gen && existing.hasProjector === hasProjector) {
+      return existing.promise
+    }
+    const promise = (async () => {
+      const record = await this.read(cwd, this.lifetime.signal)
+      this.lifetime.signal.throwIfAborted()
+      const materials = await Promise.all(record.materials.map(async ({ attachmentId, image, ...material }, index) => {
+        const backupState = projectMaterial ? await projectMaterial(record.materials[index]!) : undefined
+        return backupState !== undefined ? { ...material, backupState } : material
+      }))
+      this.lifetime.signal.throwIfAborted()
+      return { materials, annotations: record.annotations }
+    })()
+    const entry = { gen, hasProjector, promise }
+    this.workspaceProjections.set(key, entry)
+    void promise.catch(() => {
+      if (this.workspaceProjections.get(key) === entry) this.workspaceProjections.delete(key)
+    })
+    return promise
+  }
+
   async close(): Promise<void> {
     this.lifetime.abort()
+    this.workspaceProjections.clear()
+    this.recordCache.clear()
     await Promise.all(this.pending.values())
   }
 }

@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { Worker } from 'node:worker_threads'
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -13,7 +12,7 @@ import {
 import { refId, refIds, type StoredMaterial, type WorkbenchRecord } from '../core/schema.js'
 import { MATERIAL_SOURCE } from '../core/turn.js'
 import { readOriginal } from './materials.js'
-import type { PdfPageRequest, PdfPageResult } from './pdf-worker.js'
+import type { PdfPageResult } from './pdf-worker.js'
 import type { WorkbenchHost } from './workbench-host.js'
 
 const offset = z.number().int().min(0).default(0)
@@ -342,6 +341,38 @@ async function readForModel(
   cwd: string,
 ) {
   const head = { materialId: material.id, code: material.code, name: material.name, format: material.format }
+  if (material.format === 'pdf') {
+    const visual = args.visual && await supportsImages(host, exec)
+    let page: PdfPageResult
+    try {
+      page = await host.pdfWorker.readPage({
+        docKey: `${material.attachmentId}:${material.bytes}`,
+        page: args.page,
+        visual,
+        loadBytes: () => readOriginal(host.ctx.attachments, material, exec.signal, cwd),
+      }, exec.signal)
+    } catch (error) {
+      if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
+        return {
+          ...head,
+          missing: true,
+          message: 'The original file for this material is missing on disk. The user can re-upload it on the canvas. Existing annotations and quotes remain available.',
+        }
+      }
+      throw error
+    }
+    if (!page.ok) throw new Error(page.message)
+    if (page.image) await attachImage(host, material, page.image, 'image/png', exec, args.page)
+    return {
+      ...head,
+      page: args.page,
+      pages: page.pages,
+      ...textChunk(page.text, args.offset),
+      imageAttached: page.image !== undefined,
+      ...(page.visualError ? { imageUnavailable: page.visualError } : {}),
+      ...(args.visual && !visual ? { imageUnavailable: 'The active model does not advertise image input.' } : {}),
+    }
+  }
   let bytes: Uint8Array<ArrayBuffer>
   try {
     bytes = await readOriginal(host.ctx.attachments, material, exec.signal, cwd)
@@ -358,21 +389,6 @@ async function readForModel(
   if (material.format === 'text' || material.format === 'markdown') {
     return { ...head, ...textChunk(new TextDecoder().decode(bytes), args.offset) }
   }
-  if (material.format === 'pdf') {
-    const visual = args.visual && await supportsImages(host, exec)
-    const page = await readPdfPage({ bytes, page: args.page, visual }, exec.signal)
-    if (!page.ok) throw new Error(page.message)
-    if (page.image) await attachImage(host, material, page.image, 'image/png', exec, args.page)
-    return {
-      ...head,
-      page: args.page,
-      pages: page.pages,
-      ...textChunk(page.text, args.offset),
-      imageAttached: page.image !== undefined,
-      ...(page.visualError ? { imageUnavailable: page.visualError } : {}),
-      ...(args.visual && !visual ? { imageUnavailable: 'The active model does not advertise image input.' } : {}),
-    }
-  }
   if (material.format === 'image' && await supportsImages(host, exec)) {
     await attachImage(host, material, bytes, material.mediaType as ImageMediaType, exec)
     return { ...head, imageAttached: true }
@@ -386,25 +402,5 @@ async function readForModel(
     data: Buffer.from(bytes.subarray(args.offset, end)).toString('base64'),
     nextOffset: end < bytes.byteLength ? end : null,
     ...(material.format === 'image' ? { imageUnavailable: 'The active model does not advertise image input.' } : {}),
-  }
-}
-
-async function readPdfPage(request: PdfPageRequest, signal: AbortSignal): Promise<PdfPageResult> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)])
-  deadline.throwIfAborted()
-  const worker = new Worker(new URL('./pdf-worker.js', import.meta.url), { workerData: request })
-  try {
-    return await new Promise<PdfPageResult>((resolve, reject) => {
-      const cancel = () => reject(deadline.reason)
-      deadline.addEventListener('abort', cancel, { once: true })
-      worker.once('message', resolve)
-      worker.once('error', reject)
-      worker.once('exit', (code) => {
-        deadline.removeEventListener('abort', cancel)
-        reject(new Error(`PDF worker closed before returning a page (${code}).`))
-      })
-    })
-  } finally {
-    await worker.terminate()
   }
 }

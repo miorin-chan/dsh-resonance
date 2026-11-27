@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { applyWatchEvent, BYTE_LIMIT, MAX_FILES, type WatchEvent, type WorkbenchSnapshot } from '../lib/core/contract.js'
-import { addAnnotation, addMaterial, editAnnotation, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
+import { addAnnotation, addMaterial, editAnnotation, emptyRecord, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
 import { mutation, selection, snapshot, watchEvent } from '../lib/core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
 import { describeFile } from '../lib/host/materials.js'
 import { modelTools } from '../lib/host/model-tools.js'
 import { readPdfAsset } from '../lib/host/pdf-assets.js'
+import { PdfWorkerClient } from '../lib/host/pdf-worker-client.js'
 import { defaultWorkbenchFileIO, storedWorkbenchDocument, workbenchFilePath, WorkbenchStore, workspaceAttachmentPath, workspaceKey } from '../lib/host/store.js'
 import { WorkbenchHost } from '../lib/host/workbench-host.js'
 import { descriptors } from '../lib/rpc.js'
@@ -1549,8 +1550,8 @@ test('split notifications avoid disk reads on session-only updates and broadcast
   const snapBAfterAdd = await readRawUntil(rawB, stateB, (snap) => snap.annotations.some((item: any) => item.id === added.id))
   assert.equal(snapAAfterAdd.event.kind, 'snapshot')
   assert.equal(snapBAfterAdd.event.kind, 'snapshot')
-  assert.ok(mw.ioReads >= readsBeforeAdd + 3)
-  assert.equal(mw.hostPathLookups, lookupsBefore + 2)
+  assert.equal(mw.ioReads, readsBeforeAdd + 2)
+  assert.equal(mw.hostPathLookups, lookupsBefore + 1)
   assert.deepEqual(snapAAfterAdd.snapshot.activity.turnCreatedIds, [added.id])
   assert.deepEqual(snapBAfterAdd.snapshot.activity.turnCreatedIds, [])
 
@@ -1567,4 +1568,160 @@ test('split notifications avoid disk reads on session-only updates and broadcast
   mw.turnEnd('session-b', { kind: 'completed' })
   watchAc.abort()
   await mw.close()
+})
+
+test('WorkbenchStore fingerprint cache avoids redundant disk reads and invalidates on external writes', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-fp-cache-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  let fingerprints = 0
+  let fileReads = 0
+  const store = new WorkbenchStore({
+    fingerprint: async (fp, s) => {
+      fingerprints++
+      return defaultWorkbenchFileIO.fingerprint!(fp, s)
+    },
+    read: async (fp, s) => {
+      fileReads++
+      return defaultWorkbenchFileIO.read(fp, s)
+    },
+    write: (fp, record) => defaultWorkbenchFileIO.write(fp, record),
+  })
+
+  // Missing workbench file caches null fingerprint without reading disk file
+  assert.equal((await store.read(workspace, signal)).annotations.length, 0)
+  assert.equal((await store.read(workspace, signal)).annotations.length, 0)
+  assert.equal(fingerprints, 2)
+  assert.equal(fileReads, 0)
+
+  // store.update persists to disk and populates cache directly without extra fileReads
+  await store.update(workspace, signal, (record) => {
+    addAnnotation(record, insight('Cached local note'), 'user')
+  })
+  assert.equal(fileReads, 0)
+  const cachedRead = await store.read(workspace, signal)
+  assert.deepEqual(cachedRead.annotations.map((a) => a.text), ['Cached local note'])
+  assert.equal(fileReads, 0)
+
+  // External file replacement changes fingerprint and invalidates cache
+  const externalRecord = emptyRecord()
+  addAnnotation(externalRecord, insight('External edit note'), 'user')
+  await defaultWorkbenchFileIO.write(workbenchFilePath(workspace), externalRecord)
+
+  const refreshed = await store.read(workspace, signal)
+  assert.deepEqual(refreshed.annotations.map((a) => a.text), ['External edit note'])
+  assert.equal(fileReads, 1)
+
+  // Next read with unchanged external file hits cache again
+  await store.read(workspace, signal)
+  assert.equal(fileReads, 1)
+  await store.close()
+})
+
+function buildTwoPagePdf(page1Text: string, page2Text: string): Uint8Array {
+  const escapePdfText = (s: string) => s.replace(/([()\\])/g, '\\$1')
+  const stream1 = `BT /F1 18 Tf 72 720 Td (${escapePdfText(page1Text)}) Tj ET`
+  const stream2 = `BT /F1 18 Tf 72 720 Td (${escapePdfText(page2Text)}) Tj ET`
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `6 0 obj\n<< /Length ${Buffer.byteLength(stream1, 'latin1')} >>\nstream\n${stream1}\nendstream\nendobj\n`,
+    `7 0 obj\n<< /Length ${Buffer.byteLength(stream2, 'latin1')} >>\nstream\n${stream2}\nendstream\nendobj\n`,
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = [0]
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'latin1'))
+    pdf += obj
+  }
+  const xrefOffset = Buffer.byteLength(pdf, 'latin1')
+  pdf += `xref\n0 ${objects.length + 1}\n`
+  pdf += '0000000000 65535 f \n'
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+  return Uint8Array.from(Buffer.from(pdf, 'latin1'))
+}
+
+test('PdfWorkerClient reuses cached PDF document across pages and cleans up on idle or close', async () => {
+  const pdfBytes = buildTwoPagePdf('Page One Resonance', 'Page Two Cache Hit')
+  let loadCalls = 0
+  const client = new PdfWorkerClient({ idleMs: 90, timeoutMs: 10_000, maxDocs: 4 })
+  try {
+    const p1 = await client.readPage({
+      docKey: 'att-1:v1',
+      page: 1,
+      visual: false,
+      loadBytes: async () => {
+        loadCalls++
+        return pdfBytes
+      },
+    }, signal)
+    assert.equal(p1.ok, true)
+    if (p1.ok) {
+      assert.equal(p1.pages, 2)
+      assert.match(p1.text, /Page One Resonance/)
+    }
+    assert.equal(loadCalls, 1)
+    assert.equal(client.spawnCount, 1)
+    assert.equal(client.hasWorker, true)
+
+    // Page 2 hits cached document inside the same worker with zero loadBytes calls
+    const p2 = await client.readPage({
+      docKey: 'att-1:v1',
+      page: 2,
+      visual: false,
+      loadBytes: async () => {
+        loadCalls++
+        return pdfBytes
+      },
+    }, signal)
+    assert.equal(p2.ok, true)
+    if (p2.ok) {
+      assert.equal(p2.pages, 2)
+      assert.match(p2.text, /Page Two Cache Hit/)
+    }
+    assert.equal(loadCalls, 1)
+    assert.equal(client.spawnCount, 1)
+
+    // Out-of-range page reports clean error without crashing or dropping worker
+    const oob = await client.readPage({
+      docKey: 'att-1:v1',
+      page: 3,
+      visual: false,
+      loadBytes: async () => {
+        loadCalls++
+        return pdfBytes
+      },
+    }, signal)
+    assert.deepEqual(oob, { ok: false, message: 'This PDF has 2 pages.' })
+    assert.equal(client.spawnCount, 1)
+    assert.equal(client.hasWorker, true)
+
+    // Idle timeout shuts worker down cleanly, then subsequent request respawns lazily
+    for (let i = 0; i < 40 && client.hasWorker; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.equal(client.hasWorker, false)
+
+    const reloaded = await client.readPage({
+      docKey: 'att-1:v1',
+      page: 1,
+      visual: false,
+      loadBytes: async () => {
+        loadCalls++
+        return pdfBytes
+      },
+    }, signal)
+    assert.equal(reloaded.ok, true)
+    assert.equal(loadCalls, 2)
+    assert.equal(client.spawnCount, 2)
+  } finally {
+    await client.close()
+  }
+  assert.equal(client.hasWorker, false)
 })

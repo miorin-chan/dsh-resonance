@@ -25,6 +25,7 @@ import {
   inspectMaterialBackupState, readOriginal, removeMaterialWorkspaceBackup, resolveCandidateFile,
 } from './materials.js'
 import { readPdfAsset } from './pdf-assets.js'
+import { PdfWorkerClient } from './pdf-worker-client.js'
 import type { WorkbenchStore } from './store.js'
 
 type Operation = ReturnType<typeof mutation.parse>
@@ -42,6 +43,7 @@ export class WorkbenchHost {
   private readonly inputFailures = new Map<SessionId, Map<MessageId, InputFailure>>()
   private readonly inputLifetime = new AbortController()
   readonly activity: ActivityTracker
+  readonly pdfWorker = new PdfWorkerClient()
 
   constructor(readonly ctx: Context, readonly store: WorkbenchStore) {
     this.activity = new ActivityTracker((id) => this.store.notifySession(id))
@@ -581,12 +583,12 @@ export class WorkbenchHost {
     this.activity.settleRun(id, state)
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
     this.inputLifetime.abort()
     this.activity.dispose()
     for (const run of this.running.values()) {
       run.agent.cancel({ kind: 'hook', reason: 'Resonance mode unloaded' }, { keepInbox: true })
     }
-    return this.store.close()
+    await Promise.all([this.store.close(), this.pdfWorker.close()])
   }
 }
