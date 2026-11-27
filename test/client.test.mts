@@ -135,29 +135,19 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     assert.ok(match, `Missing z-index for ${selector}`)
     return Number(match[1])
   }
-  assert.match(ruleBlock('.dsh-resonance-canvas .rc-edges-layer,'), /\bpointer-events:\s*none\s*;/)
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-edges-layer'), /\bpointer-events:\s*none\s*;/)
+  const worldZ = zIndexOf('.dsh-resonance-canvas .rc-world')
   const edgesZ = zIndexOf('.dsh-resonance-canvas .rc-edges-layer')
-  const worldSiblingMaxZ = Math.max(
-    ...[
-      '.dsh-resonance-canvas .rc-reader-frame',
-      ".dsh-resonance-canvas .rc-reader-frame[data-front='true']",
-      '.dsh-resonance-canvas .rc-annotation-node',
-      ".dsh-resonance-canvas .rc-annotation-node[data-front='true'],",
-      ".dsh-resonance-canvas .rc-annotation-node[data-editing='true']",
-      ".dsh-resonance-canvas .rc-annotation-node[data-resizing='true']",
-      '.dsh-resonance-canvas .rc-marquee',
-      '.dsh-resonance-canvas .rc-model-focus-pill',
-      '.dsh-resonance-canvas .rc-inline-composer',
-    ].map(zIndexOf),
-  )
-  assert.ok(edgesZ > worldSiblingMaxZ, `Expected .rc-edges-layer z-index (${edgesZ}) > world siblings max (${worldSiblingMaxZ})`)
+  const hudZ = zIndexOf('.dsh-resonance-canvas .rc-hud-bar')
+  assert.ok(edgesZ > worldZ && edgesZ < hudZ, `Expected .rc-edges-layer z-index (${edgesZ}) strictly between .rc-world (${worldZ}) and .rc-hud-bar (${hudZ})`)
   assert.match(ruleBlock('.dsh-resonance-canvas .rc-annotation-resize'), /\bcursor:\s*nwse-resize\s*;/)
 
   const edgesIdx = canvasSrc.indexOf('<EdgesLayer')
   const readerIdx = canvasSrc.indexOf('<ReaderFrame')
   const annIdx = canvasSrc.indexOf('<AnnotationNode')
   const hudIdx = canvasSrc.indexOf('className="rc-hud-bar"')
-  assert.ok(readerIdx > 0 && annIdx > readerIdx && edgesIdx > annIdx && hudIdx > edgesIdx, 'EdgesLayer must be rendered last inside .rc-world')
+  assert.ok(readerIdx > 0 && annIdx > readerIdx && edgesIdx > annIdx && hudIdx > edgesIdx, 'EdgesLayer must be mounted after .rc-world and beneath .rc-hud-bar')
+  assert.ok(canvasSrc.includes('registerCardMeasureElement') && canvasSrc.includes('rc-reader-resize-ghost'))
 
   const edgesBundle = await build({
     entryPoints: [resolve(import.meta.dirname, '../src/client/canvas/EdgesLayer.tsx')],
@@ -172,7 +162,13 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
           build.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, (args) => ({ path: args.path, namespace: 'stub-react' }))
           build.onLoad({ filter: /.*/, namespace: 'stub-react' }, (args) => ({
             contents: args.path === 'react'
-              ? 'export const memo = (fn) => fn;'
+              ? [
+                  'export const memo = (fn) => fn;',
+                  'export const useCallback = (fn) => fn;',
+                  'export const useEffect = () => {};',
+                  'export const useLayoutEffect = () => {};',
+                  'export const useRef = (init) => ({ current: init });',
+                ].join('\n')
               : 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
             loader: 'js',
           }))
@@ -180,26 +176,35 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
       },
     ],
   })
-  const { EdgesLayer } = await import(`data:text/javascript;base64,${Buffer.from(edgesBundle.outputFiles[0].text).toString('base64')}`)
+  const { EdgesLayer, buildReplyEdges } = await import(`data:text/javascript;base64,${Buffer.from(edgesBundle.outputFiles[0].text).toString('base64')}`)
   const a1Box = { x: 0, y: 0, width: 100, height: 60 }
   const a2Box = { x: 200, y: 0, width: 100, height: 60 }
   const a3Box = { x: 200, y: 120, width: 100, height: 60 }
-  const renderedEdges = EdgesLayer({
+  const edgeEl = EdgesLayer({
     annotations: [
       { id: 'a1', code: 'A1', author: 'user', text: '1', anchor: null, replyTo: [], status: 'saved', createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true } },
       { id: 'a2', code: 'A2', author: 'model', text: '2', anchor: null, replyTo: ['a1'], status: 'saved', createdAt: 2, updatedAt: 2, layout: { x: 200, y: 0, pinned: true } },
       { id: 'a3', code: 'A3', author: 'model', text: '3', anchor: null, replyTo: ['a1'], status: 'saved', createdAt: 3, updatedAt: 3, layout: { x: 200, y: 120, pinned: true } },
     ],
-    materialsById: new Map(),
-    materialBoxes: new Map(),
-    materialGeometries: new Map(),
-    annotationBoxes: new Map([['a1', a1Box], ['a2', a2Box], ['a3', a3Box]]),
     annotationAnchorBoxes: new Map([['a1', a1Box], ['a2', a2Box], ['a3', a3Box]]),
     lineageEdges: new Set(['reply:a1->a2']),
+    viewportWidth: 1000,
+    viewportHeight: 800,
+    cameraRef: { current: { x: 0, y: 0, zoom: 1 } },
   })
-  const renderedPaths = renderedEdges.props.children[1]
+  assert.equal(edgeEl.type, 'canvas')
+  assert.equal(edgeEl.props.className, 'rc-edges-layer')
+  const renderedPaths = buildReplyEdges(
+    [
+      { id: 'a1', code: 'A1', author: 'user', text: '1', anchor: null, replyTo: [], status: 'saved', createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true } },
+      { id: 'a2', code: 'A2', author: 'model', text: '2', anchor: null, replyTo: ['a1'], status: 'saved', createdAt: 2, updatedAt: 2, layout: { x: 200, y: 0, pinned: true } },
+      { id: 'a3', code: 'A3', author: 'model', text: '3', anchor: null, replyTo: ['a1'], status: 'saved', createdAt: 3, updatedAt: 3, layout: { x: 200, y: 120, pinned: true } },
+    ],
+    new Map([['a1', a1Box], ['a2', a2Box], ['a3', a3Box]]),
+    new Set(['reply:a1->a2']),
+  )
   assert.deepEqual(
-    renderedPaths.map((p: any) => p.props['data-state']),
+    renderedPaths.map((p: any) => p.state),
     ['dimmed', 'active'],
     'Active lineage edges must paint after non-active edges',
   )
@@ -209,23 +214,21 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const aM1ReplyBox = { x: 740, y: 320, width: 320, height: 148 }
   const aM2Box = { x: 1200, y: 60, width: 320, height: 148 }
   const aM2NoteBox = { x: 1580, y: 60, width: 320, height: 148 }
-  const mixedEdges = EdgesLayer({
-    annotations: [
+  const mixedPaths = buildReplyEdges(
+    [
       { id: 'a-m1', code: 'A1', author: 'user', text: 'Summary 1', anchor: { kind: 'article', materialId: 'm1' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true } },
       { id: 'a-m1-note', code: 'A2', author: 'user', text: 'Expanded note', anchor: { kind: 'text', materialId: 'm1', start: 0, end: 4, quote: 'word' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 2, updatedAt: 2, layout: { x: 740, y: 120, pinned: true } },
       { id: 'a-m1-reply', code: 'A3', author: 'model', text: 'Reply to article', anchor: null, replyTo: ['a-m1'], revision: 1, pendingDeletion: false, createdAt: 3, updatedAt: 3, layout: { x: 740, y: 320, pinned: true } },
       { id: 'a-m2', code: 'A4', author: 'user', text: 'Summary 2', anchor: { kind: 'article', materialId: 'm2' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 4, updatedAt: 4, layout: { x: 1200, y: 60, pinned: true } },
       { id: 'a-m2-note', code: 'A5', author: 'user', text: 'Collapsed note', anchor: { kind: 'text', materialId: 'm2', start: 0, end: 4, quote: 'word' }, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 5, updatedAt: 5, layout: { x: 1580, y: 60, pinned: true } },
     ],
-    annotationAnchorBoxes: new Map([['a-m1', m1Box], ['a-m1-note', aM1NoteBox], ['a-m1-reply', aM1ReplyBox], ['a-m2', aM2Box], ['a-m2-note', aM2NoteBox]]),
-    lineageEdges: null,
-  })
-  const mixedPaths = mixedEdges.props.children[1] as any[]
-  const edgeByKey = new Map(mixedPaths.map((p) => [p.key, p]))
-  assert.equal(mixedPaths.some((p) => String(p.key).startsWith('anchor:')), false, 'Canvas must not emit dashed anchor edges')
+    new Map([['a-m1', m1Box], ['a-m1-note', aM1NoteBox], ['a-m1-reply', aM1ReplyBox], ['a-m2', aM2Box], ['a-m2-note', aM2NoteBox]]),
+    null,
+  )
+  const edgeByKey = new Map(mixedPaths.map((p: any) => [p.key, p]))
+  assert.equal(mixedPaths.some((p: any) => String(p.key).startsWith('anchor:')), false, 'Canvas must not emit dashed anchor edges')
   assert.equal(edgeByKey.size, 1)
-  assert.equal(edgeByKey.get('reply:a-m1->a-m1-reply')?.props['data-kind'], 'reply')
-  assert.equal(edgeByKey.get('reply:a-m1->a-m1-reply')?.props['data-source'], undefined)
+  assert.equal(edgeByKey.get('reply:a-m1->a-m1-reply')?.kind, 'reply')
 
   assert.equal(canvasStyleSrc.includes("data-kind='anchor'"), false, 'Dashed anchor edge CSS must be removed')
   assert.match(ruleBlock('.dsh-resonance-canvas .rc-source-jump-btn'), /\bcursor:\s*pointer\s*;/)
@@ -469,6 +472,43 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(pendingDeleteResizedTree.props.style.height, undefined)
   assert.equal(pendingDeleteResizedTree.props.style.minHeight, 260)
   assert.equal(pendingDeleteResizedTree.props['data-custom-height'], undefined)
+
+  // 6. AnnotationNode LOD mode skips MarkdownText when unfocused and keeps full MarkdownText when focused
+  const rendersMarkdownText = (el: { type: unknown; props: Record<string, unknown> }) =>
+    typeof el.type === 'function' &&
+    findElements(
+      (el.type as (p: Record<string, unknown>) => unknown)(el.props),
+      (child) =>
+        typeof child.type === 'function' &&
+        (child.type as (p: Record<string, unknown>) => { type?: unknown } | null)(child.props)?.type === 'MarkdownText',
+    ).length > 0
+
+  const lodTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: articleNote,
+    material: expandedMat,
+    replyTargets: [],
+    lodCompact: true,
+    measuredHeight: 240,
+  })
+  assert.equal(lodTree.props['data-lod-compact'], true)
+  assert.equal(lodTree.props.style.minHeight, 240)
+  assert.equal(findElements(lodTree, hasClass('rc-node-body-lod')).length, 1)
+  assert.equal(findElements(lodTree, hasClass('rc-markdown-selectable')).length, 0)
+  assert.equal(findElements(lodTree, rendersMarkdownText).length, 0)
+
+  const focusedLodTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: articleNote,
+    material: expandedMat,
+    replyTargets: [],
+    lodCompact: true,
+    focused: true,
+    measuredHeight: 240,
+  })
+  assert.equal(focusedLodTree.props['data-lod-compact'], undefined)
+  assert.equal(findElements(focusedLodTree, hasClass('rc-node-body-lod')).length, 0)
+  assert.equal(findElements(focusedLodTree, rendersMarkdownText).length, 1)
 
   const annEnd = canvasSrc.indexOf('/>', annIdx)
   assert.ok(annEnd > annIdx)

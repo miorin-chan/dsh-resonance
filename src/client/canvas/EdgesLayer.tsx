@@ -1,74 +1,170 @@
-import { memo, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { Annotation } from '../../lib/core/contract.js'
-import { cubicEdgePath } from '../../lib/core/geometry.js'
+import { buildReplyEdges, visibleWorldRect, type Camera } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
+
+export { buildReplyEdges }
 
 export interface EdgesLayerProps {
   readonly annotations: readonly Annotation[]
   readonly annotationAnchorBoxes: ReadonlyMap<string, Box>
   readonly lineageEdges: ReadonlySet<string> | null
   readonly dimUnrelated?: boolean
-  readonly strokeWidth?: number
+  readonly viewportWidth: number
+  readonly viewportHeight: number
+  readonly cameraRef: RefObject<Camera>
+  readonly drawRef?: RefObject<((cam?: Camera, boxOverrides?: ReadonlyMap<string, Box>) => void) | null>
+}
+
+interface ThemeEdgeColors {
+  readonly normal: string
+  readonly active: string
+}
+
+const DEFAULT_EDGE_COLORS: ThemeEdgeColors = {
+  normal: '#8c929c',
+  active: '#4d6bfe',
 }
 
 export const EdgesLayer = memo(function EdgesLayer({
-  annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated = true, strokeWidth = 1.6,
+  annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated = true,
+  viewportWidth, viewportHeight, cameraRef, drawRef,
 }: EdgesLayerProps) {
-  const paths: {
-    readonly key: string
-    readonly kind: 'reply'
-    readonly d: string
-    readonly state: 'active' | 'dimmed' | 'normal'
-  }[] = []
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const colorsRef = useRef<ThemeEdgeColors>(DEFAULT_EDGE_COLORS)
+  const latestRef = useRef({ annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, viewportWidth, viewportHeight })
+  latestRef.current = { annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, viewportWidth, viewportHeight }
 
-  const edgeState = (key: string): 'active' | 'dimmed' | 'normal' => {
-    if (!lineageEdges) return 'normal'
-    if (lineageEdges.has(key)) return 'active'
-    return dimUnrelated ? 'dimmed' : 'normal'
-  }
-
-  for (const annotation of annotations) {
-    const targetBox = annotationAnchorBoxes.get(annotation.id)
-    if (!targetBox) continue
-
-    for (const parentId of annotation.replyTo) {
-      const parentBox = annotationAnchorBoxes.get(parentId)
-      if (!parentBox) continue
-      if (parentBox === targetBox) continue
-      const key = `reply:${parentId}->${annotation.id}`
-      const { d } = cubicEdgePath(parentBox, targetBox)
-      paths.push({ key, kind: 'reply', d, state: edgeState(key) })
+  const refreshColors = useCallback(() => {
+    const canvas = canvasRef.current
+    if (!canvas || typeof getComputedStyle !== 'function') return
+    const style = getComputedStyle(canvas)
+    colorsRef.current = {
+      normal: style.color || DEFAULT_EDGE_COLORS.normal,
+      active: style.borderTopColor || DEFAULT_EDGE_COLORS.active,
     }
-  }
+  }, [])
 
-  const orderedPaths = lineageEdges
-    ? [
-        ...paths.filter((edge) => edge.state !== 'active'),
-        ...paths.filter((edge) => edge.state === 'active'),
-      ]
-    : paths
+  const draw = useCallback((camArg?: Camera, boxOverrides?: ReadonlyMap<string, Box>) => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const {
+      annotations: anns,
+      annotationAnchorBoxes: anchorBoxes,
+      lineageEdges: linEdges,
+      dimUnrelated: dim,
+      viewportWidth: vw,
+      viewportHeight: vh,
+    } = latestRef.current
+    if (vw <= 0 || vh <= 0) return
 
-  return (
-    <svg
-      className="rc-edges-layer"
-      aria-hidden="true"
-      style={{ '--rc-edge-width': `${strokeWidth}px` } as CSSProperties}
-    >
-      <defs>
-        <marker id="rc-arrow" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-          <path d="M 1.5 1.8 L 6.8 4 L 1.5 6.2 L 2.7 4 z" fill="currentColor" />
-        </marker>
-      </defs>
-      {orderedPaths.map((edge) => (
-        <path
-          key={edge.key}
-          d={edge.d}
-          className="rc-edge-path"
-          data-kind={edge.kind}
-          data-state={edge.state}
-          markerEnd="url(#rc-arrow)"
-        />
-      ))}
-    </svg>
-  )
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const pixelW = Math.max(1, Math.round(vw * dpr))
+    const pixelH = Math.max(1, Math.round(vh * dpr))
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW
+      canvas.height = pixelH
+    }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, pixelW, pixelH)
+    if (anns.length === 0) return
+
+    const cam = camArg ?? cameraRef.current
+    const boxLookup = boxOverrides && boxOverrides.size > 0
+      ? { get: (id: string) => boxOverrides.get(id) ?? anchorBoxes.get(id) }
+      : anchorBoxes
+    const visibleWorld = visibleWorldRect(vw, vh, cam, 36)
+    const edges = buildReplyEdges(anns, boxLookup, linEdges, dim, visibleWorld)
+    if (edges.length === 0) return
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    const baseStrokeWidth = Math.max(1.2, Math.min(2.4, 1.5 * Math.max(0.75, Math.min(1.2, cam.zoom))))
+    const colors = colorsRef.current
+
+    for (const edge of edges) {
+      const { from, c1, c2, to } = edge.geometry
+      const sx0 = from.x * cam.zoom + cam.x
+      const sy0 = from.y * cam.zoom + cam.y
+      const sc1x = c1.x * cam.zoom + cam.x
+      const sc1y = c1.y * cam.zoom + cam.y
+      const sc2x = c2.x * cam.zoom + cam.x
+      const sc2y = c2.y * cam.zoom + cam.y
+      const sx1 = to.x * cam.zoom + cam.x
+      const sy1 = to.y * cam.zoom + cam.y
+
+      const tx = sx1 - sc2x
+      const ty = sy1 - sc2y
+      const tanLen = Math.hypot(tx, ty) || Math.hypot(sx1 - sx0, sy1 - sy0) || 1
+      const ux = tx / tanLen
+      const uy = ty / tanLen
+
+      const isActive = edge.state === 'active'
+      const lineWidth = isActive ? baseStrokeWidth * 1.35 : baseStrokeWidth
+      const arrowLen = Math.max(6.5, lineWidth * 4.6)
+      const arrowHalfW = arrowLen * 0.44
+      const endX = sx1 - ux * (arrowLen * 0.55)
+      const endY = sy1 - uy * (arrowLen * 0.55)
+
+      const color = isActive ? colors.active : colors.normal
+      ctx.globalAlpha = isActive ? 1 : edge.state === 'dimmed' ? 0.12 : 0.42
+      ctx.strokeStyle = color
+      ctx.fillStyle = color
+      ctx.lineWidth = lineWidth
+      ctx.lineCap = 'round'
+
+      ctx.beginPath()
+      ctx.moveTo(sx0, sy0)
+      ctx.bezierCurveTo(sc1x, sc1y, sc2x, sc2y, endX, endY)
+      ctx.stroke()
+
+      ctx.beginPath()
+      ctx.moveTo(sx1, sy1)
+      ctx.lineTo(sx1 - ux * arrowLen - uy * arrowHalfW, sy1 - uy * arrowLen + ux * arrowHalfW)
+      ctx.lineTo(sx1 - ux * (arrowLen * 0.7), sy1 - uy * (arrowLen * 0.7))
+      ctx.lineTo(sx1 - ux * arrowLen + uy * arrowHalfW, sy1 - uy * arrowLen - ux * arrowHalfW)
+      ctx.closePath()
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1
+  }, [cameraRef])
+
+  useLayoutEffect(() => {
+    if (drawRef) drawRef.current = draw
+    return () => {
+      if (drawRef && drawRef.current === draw) drawRef.current = null
+    }
+  }, [draw, drawRef])
+
+  useEffect(() => {
+    refreshColors()
+    draw()
+    const doc = canvasRef.current?.ownerDocument
+    const root = doc?.documentElement
+    const observer = root && typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(() => {
+          refreshColors()
+          draw()
+        })
+      : null
+    observer?.observe(root!, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'] })
+    const media = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)') : undefined
+    const onThemeMedia = () => {
+      refreshColors()
+      draw()
+    }
+    media?.addEventListener?.('change', onThemeMedia)
+    return () => {
+      observer?.disconnect()
+      media?.removeEventListener?.('change', onThemeMedia)
+    }
+  }, [refreshColors, draw])
+
+  useLayoutEffect(() => {
+    draw()
+  }, [annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, viewportWidth, viewportHeight, draw])
+
+  return <canvas ref={canvasRef} className="rc-edges-layer" aria-hidden="true" />
 })

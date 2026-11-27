@@ -31,6 +31,8 @@ export interface AnnotationNodeProps {
   readonly y: number
   readonly width?: number
   readonly height?: number
+  readonly measuredHeight?: number
+  readonly lodCompact?: boolean
   readonly resizing?: boolean
   readonly material: MaterialSummary | undefined
   readonly replyTargets: readonly ReplyTargetSummary[]
@@ -62,6 +64,7 @@ export interface AnnotationNodeProps {
   onKeep(id: string, revision: number): Promise<void>
   onDelete(id: string, revision: number): Promise<void>
   onMeasureHeight(id: string, height: number): void
+  registerMeasureElement?: (id: string, el: HTMLElement | null) => void
   t: Translate
 }
 
@@ -138,12 +141,14 @@ const AnnotationMarkdownBody = memo(function AnnotationMarkdownBody({
 
 export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNodeProps) {
   const {
-    annotation, x, y, width, height, resizing = false, material, replyTargets,
+    annotation, x, y, width, height, measuredHeight, lodCompact = false, resizing = false,
+    material, replyTargets,
     selected, focused, front, selecting, lineageState, turnBadge, inPlaceCount = 0,
     showMaterialCode = false, sourceTargetActive = false, busy, running = false,
     getReplyOptions, onSelectToggle, onFocus, onJumpToAnnotation, onHover, onHoverSource,
     onStartMove, onStartResize, onResetSize, onStartReply, onSummonOne,
-    onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight, t,
+    onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight,
+    registerMeasureElement, t,
   } = props
 
   const { id, code, author, anchor, text, replyTo, revision, pendingDeletion } = annotation
@@ -169,11 +174,18 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
   const cardRef = useRef<HTMLElement>(null)
   const lastMeasuredRef = useRef(-1)
   const mdLabels = useMemo(() => markdownLabels(t), [t])
+  const preview = useMemo(() => annotationPreview(annotation, material, t), [annotation, material, t])
+  const compactView = lodCompact && !editing && !focused
 
   useLayoutEffect(() => {
     const el = cardRef.current
     if (!el) return
+    if (registerMeasureElement) {
+      registerMeasureElement(id, el)
+      return () => registerMeasureElement(id, null)
+    }
     const syncHeight = () => {
+      if (el.dataset.lodCompact === 'true') return
       const next = Math.round(el.offsetHeight)
       if (lastMeasuredRef.current !== next) {
         lastMeasuredRef.current = next
@@ -184,7 +196,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     observer.observe(el)
     syncHeight()
     return () => observer.disconnect()
-  }, [id, onMeasureHeight])
+  }, [id, onMeasureHeight, registerMeasureElement])
 
   useEffect(() => {
     if (!editing) {
@@ -264,6 +276,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     : null
 
   const useFixedHeight = height !== undefined && !editing && !confirmDelete && !pendingDeletion
+  const lodMinHeight = compactView && height === undefined ? measuredHeight : undefined
 
   return (
     <article
@@ -273,10 +286,14 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
         left: x,
         top: y,
         ...(width !== undefined ? { width } : {}),
-        ...(height !== undefined ? (useFixedHeight ? { height } : { minHeight: height }) : {}),
+        ...(height !== undefined
+          ? (useFixedHeight ? { height } : { minHeight: height })
+          : lodMinHeight !== undefined
+            ? { minHeight: lodMinHeight }
+            : {}),
       }}
       tabIndex={0}
-      aria-label={`${code} ${annotationPreview(annotation, material, t)}`}
+      aria-label={`${code} ${preview}`}
       data-annotation-id={id}
       data-annotation-code={code}
       data-author={author}
@@ -284,6 +301,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
       data-focused={focused || undefined}
       data-front={front || undefined}
       data-editing={editing || undefined}
+      data-lod-compact={compactView || undefined}
       data-custom-height={useFixedHeight || undefined}
       data-resizing={resizing || undefined}
       data-lineage={lineageState}
@@ -494,7 +512,11 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
         </div>
       ) : (
         text && (!isMaterialProxy || text !== material?.name) && (
-          <AnnotationMarkdownBody text={text} labels={mdLabels} />
+          compactView ? (
+            <div className="rc-node-body rc-node-body-lod">{preview}</div>
+          ) : (
+            <AnnotationMarkdownBody text={text} labels={mdLabels} />
+          )
         )
       )}
 

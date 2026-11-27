@@ -12,11 +12,12 @@ import {
   moveAnnotation, moveMaterial, presentMaterial, replaceMaterial, resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial,
 } from '../lib/core/graph.js'
 import {
-  anchorWorldRect, boxIntersectsRect, boxVisibleInViewport, clampZoom, computePdfCanvasDimensions,
-  computePdfPageLayout, computePdfPageVisibility, cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom,
-  filterAnnotations, findPageSearchMatches, findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera,
-  focusWorldPoint, gridStepForZoom, lineageOf, PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, screenToWorld,
-  shouldMountPdfTextLayer, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, zoomAtPoint,
+  anchorWorldRect, ANNOTATION_LOD_MIN_ZOOM, boxIntersectsRect, boxVisibleInViewport, buildReplyEdges,
+  clampZoom, computePdfCanvasDimensions, computePdfPageLayout, computePdfPageVisibility, cubicEdgeGeometry,
+  cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
+  findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
+  PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, screenToWorld, shouldMountPdfTextLayer,
+  shouldRenderAnnotationBody, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, zoomAtPoint,
   type MaterialAnchorGeometry,
 } from '../lib/core/geometry.js'
 import { computeTidyLayout, estimateAnnotationHeight, occupiedBoxes, overlaps, type Box } from '../lib/core/layout.js'
@@ -253,6 +254,32 @@ test('geometry helpers convert coordinates, zoom around cursor, fit bounds, buil
   const vEdge = cubicEdgePath({ x: 0, y: 0, width: 100, height: 80 }, { x: 10, y: 260, width: 100, height: 80 })
   assert.deepEqual(vEdge.from, { x: 50, y: 80 })
   assert.deepEqual(vEdge.to, { x: 60, y: 260 })
+  const geomEdge = cubicEdgeGeometry({ x: 0, y: 0, width: 100, height: 80 }, { x: 240, y: 0, width: 100, height: 80 })
+  assert.equal(geomEdge.d, hEdge.d)
+  assert.ok(geomEdge.bounds.x <= 100 && geomEdge.bounds.x + geomEdge.bounds.width >= 240)
+
+  // buildReplyEdges culls offscreen edges and orders active lineage edges last
+  const edgeAnns = [
+    { id: 'e1', code: 'A1' as const, author: 'user' as const, text: '1', anchor: null, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true } },
+    { id: 'e2', code: 'A2' as const, author: 'model' as const, text: '2', anchor: null, replyTo: ['e1'], revision: 1, pendingDeletion: false, createdAt: 2, updatedAt: 2, layout: { x: 200, y: 0, pinned: true } },
+    { id: 'e3', code: 'A3' as const, author: 'model' as const, text: '3', anchor: null, replyTo: [], revision: 1, pendingDeletion: false, createdAt: 3, updatedAt: 3, layout: { x: 5000, y: 5000, pinned: true } },
+    { id: 'e4', code: 'A4' as const, author: 'model' as const, text: '4', anchor: null, replyTo: ['e3'], revision: 1, pendingDeletion: false, createdAt: 4, updatedAt: 4, layout: { x: 5300, y: 5000, pinned: true } },
+  ]
+  const edgeBoxes = new Map([
+    ['e1', { x: 0, y: 0, width: 100, height: 60 }],
+    ['e2', { x: 200, y: 0, width: 100, height: 60 }],
+    ['e3', { x: 5000, y: 5000, width: 100, height: 60 }],
+    ['e4', { x: 5300, y: 5000, width: 100, height: 60 }],
+  ])
+  const culledEdges = buildReplyEdges(edgeAnns, edgeBoxes, new Set(['reply:e1->e2']), true, { x: -50, y: -50, width: 450, height: 300 })
+  assert.deepEqual(culledEdges.map((e) => [e.key, e.state]), [['reply:e1->e2', 'active']])
+  const allOrderedEdges = buildReplyEdges(edgeAnns, edgeBoxes, new Set(['reply:e3->e4']), true, null)
+  assert.deepEqual(allOrderedEdges.map((e) => e.state), ['dimmed', 'active'])
+
+  assert.equal(shouldRenderAnnotationBody(ANNOTATION_LOD_MIN_ZOOM - 0.1, false, false), false)
+  assert.equal(shouldRenderAnnotationBody(ANNOTATION_LOD_MIN_ZOOM - 0.1, true, false), true)
+  assert.equal(shouldRenderAnnotationBody(ANNOTATION_LOD_MIN_ZOOM - 0.1, false, true), true)
+  assert.equal(shouldRenderAnnotationBody(ANNOTATION_LOD_MIN_ZOOM, false, false), true)
 
   assert.equal(boxIntersectsRect({ x: 10, y: 10, width: 50, height: 50 }, { x: 40, y: 40, width: 30, height: 30 }), true)
   assert.equal(boxIntersectsRect({ x: 10, y: 10, width: 50, height: 50 }, { x: 70, y: 70, width: 30, height: 30 }), false)

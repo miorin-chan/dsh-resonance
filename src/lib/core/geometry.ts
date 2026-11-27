@@ -37,6 +37,11 @@ export const PDF_BITMAP_MIN_SCREEN_WIDTH = 280
 export const PDF_TEXT_LAYER_MIN_SCREEN_WIDTH = 300
 export const PDF_MAX_CANVAS_AXIS = 4096
 export const PDF_MAX_CANVAS_PIXELS = 4_500_000
+export const ANNOTATION_LOD_MIN_ZOOM = 0.42
+
+export function shouldRenderAnnotationBody(zoom: number, focused: boolean, editing: boolean): boolean {
+  return focused || editing || !Number.isFinite(zoom) || zoom >= ANNOTATION_LOD_MIN_ZOOM
+}
 
 export function effectivePdfRenderZoom(cameraZoom: number): number {
   if (!Number.isFinite(cameraZoom)) return 1
@@ -429,10 +434,16 @@ export function boxVisibleInViewport(
   })
 }
 
-export function cubicEdgePath(
-  source: Box,
-  target: Box,
-): { readonly d: string; readonly from: Point; readonly to: Point } {
+export interface CubicEdgeGeometry {
+  readonly from: Point
+  readonly c1: Point
+  readonly c2: Point
+  readonly to: Point
+  readonly bounds: Box
+  readonly d: string
+}
+
+export function cubicEdgeGeometry(source: Box, target: Box): CubicEdgeGeometry {
   const sx = source.x + source.width / 2
   const sy = source.y + source.height / 2
   const tx = target.x + target.width / 2
@@ -473,8 +484,68 @@ export function cubicEdgePath(
     c2 = { x: to.x, y: to.y + offset }
   }
 
+  const minX = Math.min(from.x, c1.x, c2.x, to.x) - 12
+  const minY = Math.min(from.y, c1.y, c2.y, to.y) - 12
+  const maxX = Math.max(from.x, c1.x, c2.x, to.x) + 12
+  const maxY = Math.max(from.y, c1.y, c2.y, to.y) + 12
+  const bounds: Box = {
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  }
   const d = `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${to.x.toFixed(1)} ${to.y.toFixed(1)}`
+  return { from, c1, c2, to, bounds, d }
+}
+
+export function cubicEdgePath(
+  source: Box,
+  target: Box,
+): { readonly d: string; readonly from: Point; readonly to: Point } {
+  const { d, from, to } = cubicEdgeGeometry(source, target)
   return { d, from, to }
+}
+
+export interface ReplyEdgeItem {
+  readonly key: string
+  readonly kind: 'reply'
+  readonly geometry: CubicEdgeGeometry
+  readonly state: 'active' | 'dimmed' | 'normal'
+}
+
+export function buildReplyEdges(
+  annotations: readonly Annotation[],
+  annotationAnchorBoxes: Pick<ReadonlyMap<string, Box>, 'get'>,
+  lineageEdges: ReadonlySet<string> | null,
+  dimUnrelated = true,
+  visibleWorld?: Box | null,
+): readonly ReplyEdgeItem[] {
+  const inactive: ReplyEdgeItem[] = []
+  const active: ReplyEdgeItem[] = []
+
+  for (const annotation of annotations) {
+    const targetBox = annotationAnchorBoxes.get(annotation.id)
+    if (!targetBox) continue
+    for (const parentId of annotation.replyTo) {
+      const parentBox = annotationAnchorBoxes.get(parentId)
+      if (!parentBox || parentBox === targetBox) continue
+      const geometry = cubicEdgeGeometry(parentBox, targetBox)
+      if (visibleWorld && !boxIntersectsRect(geometry.bounds, visibleWorld)) continue
+      const key = `reply:${parentId}->${annotation.id}`
+      const state: ReplyEdgeItem['state'] = !lineageEdges
+        ? 'normal'
+        : lineageEdges.has(key)
+          ? 'active'
+          : dimUnrelated
+            ? 'dimmed'
+            : 'normal'
+      const item: ReplyEdgeItem = { key, kind: 'reply', geometry, state }
+      if (state === 'active') active.push(item)
+      else inactive.push(item)
+    }
+  }
+
+  return lineageEdges ? [...inactive, ...active] : inactive
 }
 
 export function boxIntersectsRect(

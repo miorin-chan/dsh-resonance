@@ -50,9 +50,9 @@ export const canvasStyles = `
   inset-inline-start: 0;
   transform-origin: 0 0;
   will-change: transform;
+  z-index: 1;
 }
 
-.dsh-resonance-canvas .rc-edges-layer,
 .dsh-resonance-canvas .rc-focus-links {
   position: absolute;
   inset-block-start: 0;
@@ -64,27 +64,25 @@ export const canvasStyles = `
 }
 
 .dsh-resonance-canvas .rc-edges-layer {
-  z-index: 10;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l2, #8c929c));
+  border-color: var(--dsw-alias-state-business-primary, #4d6bfe);
 }
 
-.dsh-resonance-canvas .rc-edge-path {
-  fill: none;
-  stroke: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l2));
-  stroke-width: var(--rc-edge-width, 1.5px);
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l2));
-  opacity: 0.42;
-  transition: opacity 0.14s ease, stroke 0.14s ease;
-}
-
-.dsh-resonance-canvas .rc-edge-path[data-state='active'] {
-  stroke: var(--dsw-alias-state-business-primary);
-  color: var(--dsw-alias-state-business-primary);
-  stroke-width: calc(var(--rc-edge-width, 1.5px) * 1.35);
-  opacity: 1;
-}
-
-.dsh-resonance-canvas .rc-edge-path[data-state='dimmed'] {
-  opacity: 0.12;
+.dsh-resonance-canvas .rc-reader-resize-ghost {
+  position: absolute;
+  display: none;
+  box-sizing: border-box;
+  border: 2px dashed var(--dsw-alias-state-business-primary);
+  border-radius: var(--dsw-radius-md, 10px);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
+  pointer-events: none;
+  z-index: 7;
 }
 
 .dsh-resonance-canvas .rc-focus-ray {
@@ -1234,6 +1232,14 @@ export const canvasStyles = `
   line-height: 1.55;
   max-block-size: 360px;
   overflow-y: auto;
+}
+
+.dsh-resonance-canvas .rc-node-body-lod {
+  color: var(--dsw-alias-label-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .dsh-resonance-canvas .rc-annotation-node:not([data-focused='true']) .rc-node-body *,
