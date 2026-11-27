@@ -91,11 +91,11 @@ type ReaderBodyGeometry =
       readonly markBoxes?: ReadonlyMap<string, RectBox>
     }
 type Content =
-  | { kind: 'text'; url: string; text: string }
-  | { kind: 'pdf'; url: string; bytes: Uint8Array<ArrayBuffer> }
+  | { kind: 'text'; text: string; bytes: Uint8Array<ArrayBuffer>; url?: undefined }
+  | { kind: 'pdf'; bytes: Uint8Array<ArrayBuffer>; url?: undefined }
   | { kind: 'image' | 'unsupported'; url: string }
   | { kind: 'missing'; url?: undefined }
-  | { kind: 'error'; url?: string }
+  | { kind: 'error'; url?: undefined }
 
 const PDF_RECT_LIMIT = 200
 const MAX_CANVAS_AXIS = PDF_MAX_CANVAS_AXIS
@@ -420,13 +420,13 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
         const bytes = cachedBytes ?? await readMaterial(material.id, lifetime.signal)
         if (lifetime.signal.aborted) return
         if (!cachedBytes) materialBytesCache.set(cacheKey, material.id, bytes)
-        const mime = material.format === 'image' ? rasterMime(bytes) : null
-        url = URL.createObjectURL(new Blob([bytes], { type: mime ?? 'application/octet-stream' }))
         if (material.format === 'text' || material.format === 'markdown') {
-          setContent({ kind: 'text', url, text: new TextDecoder().decode(bytes) })
+          setContent({ kind: 'text', text: new TextDecoder().decode(bytes), bytes })
         } else if (material.format === 'pdf') {
-          setContent({ kind: 'pdf', url, bytes })
+          setContent({ kind: 'pdf', bytes })
         } else {
+          const mime = material.format === 'image' ? rasterMime(bytes) : null
+          url = URL.createObjectURL(new Blob([bytes], { type: mime ?? 'application/octet-stream' }))
           setContent({ kind: mime ? 'image' : 'unsupported', url })
         }
       } catch (error) {
@@ -434,7 +434,7 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
           if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
             setContent({ kind: 'missing' })
           } else {
-            setContent({ kind: 'error', url })
+            setContent({ kind: 'error' })
           }
         }
       }
@@ -516,6 +516,22 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
     }
   }
 
+  const contentBytes = content && 'bytes' in content ? content.bytes : null
+  const handleDownloadOriginal = useCallback(() => {
+    if (!contentBytes) return
+    const mime = material.mediaType || (material.format === 'pdf' ? 'application/pdf' : 'text/plain;charset=utf-8')
+    const blobUrl = URL.createObjectURL(new Blob([contentBytes], { type: mime }))
+    const doc = frameRef.current?.ownerDocument ?? document
+    const link = doc.createElement('a')
+    link.href = blobUrl
+    link.download = material.name
+    link.style.display = 'none'
+    doc.body?.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+  }, [contentBytes, material.mediaType, material.format, material.name])
+
   const effectiveLineageIds = useMemo(() => {
     if (!sourceHighlightAnnotationId) return lineageActiveIds
     const next = new Set(lineageActiveIds)
@@ -593,11 +609,22 @@ export const ReaderFrame = memo(function ReaderFrame(props: ReaderFrameProps) {
               <WiderWidthIcon />
             </button>
           </Tooltip>
-          {content?.url && (
+          {(content?.url || content?.kind === 'pdf' || content?.kind === 'text') && (
             <Tooltip label={t('downloadOriginal')} portal>
-              <a className="rc-icon-btn" href={content.url} download={material.name} aria-label={t('downloadOriginal')}>
-                <IconDownloadOutlineRegular size={14} />
-              </a>
+              {content.url ? (
+                <a className="rc-icon-btn" href={content.url} download={material.name} aria-label={t('downloadOriginal')}>
+                  <IconDownloadOutlineRegular size={14} />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="rc-icon-btn"
+                  aria-label={t('downloadOriginal')}
+                  onClick={handleDownloadOriginal}
+                >
+                  <IconDownloadOutlineRegular size={14} />
+                </button>
+              )}
             </Tooltip>
           )}
           <Tooltip label={t('collapseMaterial')} portal>
@@ -1657,6 +1684,11 @@ const PdfViewer = memo(function PdfViewer({
 
   useEffect(() => {
     if (!layout || layout.pages.length === 0 || isCameraMovingRef?.current) return
+    if (activeViewport.width > 0 && activeViewport.height > 0) {
+      const docBox: Box = { x: readerX, y: readerY + headerHeight, width: contentWidth, height: layout.totalHeight }
+      const docVisible = visibleWorldRect(activeViewport.width, activeViewport.height, activeCamera, 700)
+      if (!boxIntersectsRect(docBox, docVisible)) return
+    }
     const refWorldY = activeViewport.height > 0
       ? screenToWorld(0, activeViewport.height * 0.28, { left: 0, top: 0 }, activeCamera).y
       : readerY + headerHeight + 40
@@ -1673,7 +1705,7 @@ const PdfViewer = memo(function PdfViewer({
       }
     }
     setCurrentPage(bestPage)
-  }, [layout, activeCamera, activeViewport.height, readerY, headerHeight, isCameraMovingRef])
+  }, [layout, activeCamera, activeViewport.width, activeViewport.height, readerX, readerY, headerHeight, contentWidth, isCameraMovingRef])
 
   const jumpToPage = useCallback((page: number) => {
     if (!pdf || pdf === 'error' || !layout) return
@@ -2036,6 +2068,14 @@ const PdfViewer = memo(function PdfViewer({
   const keepWorld = activeViewport.width > 0 && activeViewport.height > 0
     ? visibleWorldRect(activeViewport.width, activeViewport.height, activeCamera, keepPad)
     : null
+  const docWorldBox: Box = {
+    x: readerX,
+    y: readerY + headerHeight,
+    width: contentWidth,
+    height: layout.totalHeight,
+  }
+  const docNearViewport = !keepWorld || boxIntersectsRect(docWorldBox, keepWorld)
+  const renderPages = docNearViewport || selectedPageInfo !== null || activeMatch !== undefined
   const docCacheKey = `${material.id}:${material.bytes}`
 
   return (
@@ -2057,7 +2097,7 @@ const PdfViewer = memo(function PdfViewer({
           {t('highlightText')}
         </button>
       )}
-      {layout.pages.map((slot) => {
+      {renderPages && layout.pages.map((slot) => {
         const pageNumber = slot.page
         const visibility = enterWorld && keepWorld
           ? computePdfPageVisibility(slot, readerX, readerY, headerHeight, enterWorld, keepWorld)

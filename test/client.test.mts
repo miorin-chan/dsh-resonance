@@ -139,6 +139,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(pdfViewerSrc.includes('renderPriority={visibility.centerDistSq}'), false, 'PdfViewer must not bust PdfPageItem memoization with renderPriority prop')
   assert.equal(pdfViewerSrc.includes('setRenderZoom'), false, 'PdfViewer must not double-debounce camera zoom')
   assert.ok(pdfViewerSrc.includes('onCameraMoveStartSubscribe') && pdfViewerSrc.includes('pauseAndCancelActive'), 'PdfViewer must cancel active renders on camera motion start')
+  assert.ok(pdfViewerSrc.includes('docNearViewport') && pdfViewerSrc.includes('handleDownloadOriginal'), 'PdfViewer must early-out offscreen PDFs and allocate download blobs lazily')
   assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
   assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')
