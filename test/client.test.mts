@@ -160,6 +160,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     return Number(match[1])
   }
   assert.match(ruleBlock('.dsh-resonance-canvas .rc-edges-layer'), /\bpointer-events:\s*none\s*;/)
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-reader-frame'), /\bcontain:\s*layout\s+style\s*;/)
   const worldZ = zIndexOf('.dsh-resonance-canvas .rc-world')
   const edgesZ = zIndexOf('.dsh-resonance-canvas .rc-edges-layer')
   const hudZ = zIndexOf('.dsh-resonance-canvas .rc-hud-bar')
@@ -732,6 +733,8 @@ test('client formatters localize every activity state, run failure, and domain e
     formatMod.formatWorkbenchError(new Error('This PDF has 4 pages.'), 'annotationError', zh),
     '该 PDF 共有 4 页。',
   )
+  assert.equal(formatMod.markdownLabels(zh), formatMod.markdownLabels(zh))
+  assert.notEqual(formatMod.markdownLabels(zh), formatMod.markdownLabels((k: string) => k))
 })
 
 test('PdfBitmapCache, MaterialBytesCache, and PriorityRenderQueue manage LRU budgets and priority scheduling', async () => {

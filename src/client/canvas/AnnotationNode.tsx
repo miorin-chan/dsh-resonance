@@ -174,8 +174,11 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
   const cardRef = useRef<HTMLElement>(null)
   const lastMeasuredRef = useRef(-1)
   const mdLabels = useMemo(() => markdownLabels(t), [t])
-  const preview = useMemo(() => annotationPreview(annotation, material, t), [annotation, material, t])
   const compactView = lodCompact && !editing && !focused
+  const preview = useMemo(
+    () => (compactView ? annotationPreview(annotation, material, t) : ''),
+    [compactView, annotation, material, t],
+  )
 
   useLayoutEffect(() => {
     const el = cardRef.current

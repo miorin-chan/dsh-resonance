@@ -176,6 +176,7 @@ export const canvasStyles = `
   background: var(--dsw-alias-card-fill, var(--dsw-alias-bg-base));
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
   overflow: visible;
+  contain: layout style;
   z-index: 2;
   transition: opacity 0.14s ease, border-color 0.14s ease;
 }

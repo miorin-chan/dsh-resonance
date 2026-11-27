@@ -4,11 +4,23 @@ import type { WorkbenchKey } from './labels.js'
 
 export type Translate = (key: WorkbenchKey, vars?: Record<string, string | number>) => string
 
-export function markdownLabels(t: Translate) {
-  return {
-    code: { copyLabel: t('copy'), copiedLabel: t('copied') },
-    footnotes: t('footnotes'),
+export interface MarkdownLabels {
+  readonly code: { readonly copyLabel: string; readonly copiedLabel: string }
+  readonly footnotes: string
+}
+
+const markdownLabelsCache = new WeakMap<Translate, MarkdownLabels>()
+
+export function markdownLabels(t: Translate): MarkdownLabels {
+  let cached = markdownLabelsCache.get(t)
+  if (!cached) {
+    cached = {
+      code: { copyLabel: t('copy'), copiedLabel: t('copied') },
+      footnotes: t('footnotes'),
+    }
+    markdownLabelsCache.set(t, cached)
   }
+  return cached
 }
 
 const ERROR_KEY_BY_CODE: Readonly<Record<WorkbenchErrorCode, WorkbenchKey>> = {
