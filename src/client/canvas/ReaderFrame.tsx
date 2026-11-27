@@ -1287,20 +1287,25 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
         <div className="rc-markdown-surface" ref={containerRef}>
           {fallbackChips.length > 0 && (
             <div className="rc-inline-anchor-strip">
-              {fallbackChips.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="rc-anchor-chip"
-                  data-active={item.id === focusedAnnotationId || selectedIds.has(item.id) || lineageActiveIds?.has(item.id) || undefined}
-                  data-pulse={item.id === pulsedAnnotationId || undefined}
-                  onMouseEnter={() => onHoverAnnotation(item.id)}
-                  onMouseLeave={() => onHoverAnnotation(null)}
-                  onClick={(e) => handleMarkClick(e, item.id)}
-                >
-                  {item.code}
-                </button>
-              ))}
+              {fallbackChips.map((item) => {
+                const snippet = item.anchor.quote.trim().slice(0, 48)
+                const jumpTarget = snippet ? `${item.code} · "${snippet}"` : item.code
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="rc-anchor-chip"
+                    title={t('jumpTo', { target: jumpTarget })}
+                    data-active={item.id === focusedAnnotationId || selectedIds.has(item.id) || lineageActiveIds?.has(item.id) || undefined}
+                    data-pulse={item.id === pulsedAnnotationId || undefined}
+                    onMouseEnter={() => onHoverAnnotation(item.id)}
+                    onMouseLeave={() => onHoverAnnotation(null)}
+                    onClick={(e) => handleMarkClick(e, item.id)}
+                  >
+                    {item.code}
+                  </button>
+                )
+              })}
             </div>
           )}
           <div className="rc-highlights-overlay">

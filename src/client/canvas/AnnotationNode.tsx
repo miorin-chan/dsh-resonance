@@ -37,9 +37,17 @@ type EditErrorState =
   | { readonly kind: 'error'; readonly error: unknown }
   | null
 
+export interface ResolvedSourceTarget {
+  readonly annotationId: string
+  readonly code: AnnotationCode
+  readonly page?: number
+  readonly preview?: string
+}
+
 export interface ReplyTargetSummary {
   readonly id: string
   readonly code: AnnotationCode | null
+  readonly tooltip?: string
 }
 
 export interface ReplyOptionSummary {
@@ -68,12 +76,13 @@ export interface AnnotationNodeProps {
   readonly inPlaceCount?: number
   readonly showMaterialCode?: boolean
   readonly sourceTargetActive?: boolean
+  readonly resolvedSourceTarget?: ResolvedSourceTarget | null
   readonly busy: boolean
   readonly running?: boolean
   getReplyOptions(id: string): readonly ReplyOptionSummary[]
   onSelectToggle(id: string): void
   onFocus(id: string): void
-  onJumpToAnnotation(id: string): void
+  onJumpToAnnotation(id: string, sourceAnnotationId?: string): void
   onHover(id: string | null): void
   onHoverSource?(target: { readonly materialId: string; readonly annotationId: string } | null): void
   onStartMove(id: string, event: PointerEvent<HTMLElement>): void
@@ -165,7 +174,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     annotation, x, y, width, height, measuredHeight, lodCompact = false, resizing = false,
     material, replyTargets,
     selected, focused, front, selecting, lineageState, turnBadge, inPlaceCount = 0,
-    showMaterialCode = false, sourceTargetActive = false, busy, running = false,
+    showMaterialCode = false, sourceTargetActive = false, resolvedSourceTarget = null, busy, running = false,
     getReplyOptions, onSelectToggle, onFocus, onJumpToAnnotation, onHover, onHoverSource,
     onStartMove, onStartResize, onResetSize, onStartReply, onSummonOne,
     onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight,
@@ -180,9 +189,14 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     ? [
         material.presentation === 'collapsed' ? t('expandAndJumpToSource') : t('showInReader'),
         `${material.code} ${material.name}`,
-        'page' in anchor ? t('pageShort', { page: anchor.page }) : null,
+        resolvedSourceTarget ? resolvedSourceTarget.code : null,
+        resolvedSourceTarget?.page !== undefined
+          ? t('pageShort', { page: resolvedSourceTarget.page })
+          : ('page' in anchor ? t('pageShort', { page: anchor.page }) : null),
+        resolvedSourceTarget?.preview ?? null,
       ].filter(Boolean).join(' · ')
     : undefined
+  const hoverSourceAnnotationId = resolvedSourceTarget?.annotationId ?? id
 
   const [editing, setEditing] = useState(false)
   const [draftText, setDraftText] = useState(text)
@@ -414,9 +428,9 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
                   title={sourceTooltip}
                   aria-label={sourceTooltip}
                   onPointerDown={(e) => e.stopPropagation()}
-                  onMouseEnter={() => onHoverSource?.({ materialId: material.id, annotationId: id })}
+                  onMouseEnter={() => onHoverSource?.({ materialId: material.id, annotationId: hoverSourceAnnotationId })}
                   onMouseLeave={() => onHoverSource?.(null)}
-                  onFocus={() => onHoverSource?.({ materialId: material.id, annotationId: id })}
+                  onFocus={() => onHoverSource?.({ materialId: material.id, annotationId: hoverSourceAnnotationId })}
                   onBlur={() => onHoverSource?.(null)}
                   onClick={(e) => {
                     e.stopPropagation()
@@ -617,21 +631,22 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
 
       {replyTargets.length > 0 && (
         <footer className="rc-node-links" onPointerDown={(e) => e.stopPropagation()}>
-          {replyTargets.map((target) => (
-            target.code ? (
+          {replyTargets.map((target) => {
+            if (!target.code) return <span key={target.id} className="rc-muted">{t('deletedAnnotation')}</span>
+            const linkTooltip = target.tooltip ?? t('jumpTo', { target: target.code })
+            return (
               <button
                 key={target.id}
                 type="button"
                 className="rc-link-chip"
-                aria-label={`${t('inReplyTo')} ${target.code}`}
-                onClick={() => onJumpToAnnotation(target.id)}
+                title={linkTooltip}
+                aria-label={linkTooltip}
+                onClick={() => onJumpToAnnotation(target.id, id)}
               >
                 <span>↩ {target.code}</span>
               </button>
-            ) : (
-              <span key={target.id} className="rc-muted">{t('deletedAnnotation')}</span>
             )
-          ))}
+          })}
         </footer>
       )}
 

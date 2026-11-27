@@ -8,6 +8,7 @@ import { formatWorkbenchError, type Translate } from '../format.js'
 
 export interface MaterialsBackupPanelProps {
   readonly materials: readonly MaterialSummary[]
+  readonly materialJumpTooltips?: ReadonlyMap<string, string>
   readonly busy: boolean
   readonly error: unknown
   onBackup(materialId?: string): Promise<void>
@@ -23,7 +24,7 @@ function statusOf(material: MaterialSummary): MaterialBackupState {
 }
 
 export const MaterialsBackupPanel = memo(function MaterialsBackupPanel({
-  materials, busy, error, onBackup, onRemoveBackup, onTogglePresent, onJump, onClose, t,
+  materials, materialJumpTooltips, busy, error, onBackup, onRemoveBackup, onTogglePresent, onJump, onClose, t,
 }: MaterialsBackupPanelProps) {
   const backedCount = materials.filter((item) => statusOf(item) === 'workspace').length
   const globalCount = materials.filter((item) => statusOf(item) === 'global').length
@@ -62,21 +63,24 @@ export const MaterialsBackupPanel = memo(function MaterialsBackupPanel({
           const isExpanded = material.presentation === 'expanded'
           const presentLabel = t(isExpanded ? 'collapseMaterial' : 'expandReader')
 
+          const jumpLabel = materialJumpTooltips?.get(material.id) ?? t('jumpTo', { target: `${material.code} ${material.name}` })
           return (
             <li key={material.id} className="rc-index-row rc-backup-row">
-              <button type="button" className="rc-index-jump" onClick={() => onJump(material.id)}>
-                <span className="rc-index-meta">
-                  <span className="rc-code-pill rc-code-pill-material">{material.code}</span>
-                  <FileTypeIcon path={material.name} size={14} />
-                  <span className="rc-backup-name" title={material.name}>{material.name}</span>
-                </span>
-                <span className="rc-backup-status">
-                  <StateDot state={dotState} size={7} />
-                  <span>{statusLabel}</span>
-                  <span>·</span>
-                  <span>{fileSizeText(material.bytes)}</span>
-                </span>
-              </button>
+              <Tooltip label={jumpLabel} portal>
+                <button type="button" className="rc-index-jump" onClick={() => onJump(material.id)}>
+                  <span className="rc-index-meta">
+                    <span className="rc-code-pill rc-code-pill-material">{material.code}</span>
+                    <FileTypeIcon path={material.name} size={14} />
+                    <span className="rc-backup-name">{material.name}</span>
+                  </span>
+                  <span className="rc-backup-status">
+                    <StateDot state={dotState} size={7} />
+                    <span>{statusLabel}</span>
+                    <span>·</span>
+                    <span>{fileSizeText(material.bytes)}</span>
+                  </span>
+                </button>
+              </Tooltip>
               <div className="rc-backup-row-action">
                 {onTogglePresent && (
                   <Tooltip label={presentLabel} portal>

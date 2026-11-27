@@ -19,7 +19,8 @@ import {
   clampZoom, computePdfCanvasDimensions, computePdfPageLayout, computePdfPageVisibility,
   computePdfProgressivePreviewDimensions, cubicEdgeGeometry,
   cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
-  findTextAnchorMatch, fitBoundsCamera, focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
+  findTextAnchorMatch, findUpstreamMaterialAnchorAnnotation, fitBoundsCamera, focusNearestMaterialCamera,
+  focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
   PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, PDF_PROGRESSIVE_PASS_MIN_PIXELS, screenToWorld, shouldMountPdfTextLayer,
   shouldRenderAnnotationBody, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, snapToDevicePixel, zoomAtPoint,
   type MaterialAnchorGeometry,
@@ -318,6 +319,37 @@ test('geometry helpers convert coordinates, zoom around cursor, fit bounds, buil
   assert.deepEqual([...descendants].sort(), [a2.id, a3.id].sort())
   assert.equal(descendantIdsOf(a3.id, record.annotations).size, 0)
 
+  // findUpstreamMaterialAnchorAnnotation resolves multi-hop paths, skips article-only anchors, and breaks equal-depth ties nearest referenceY
+  const m2 = addMaterial(record, describeFile({ name: 'second.pdf', bytes: 100, attachmentId: 'att2' }))
+  const m1MarkNear = addAnnotation(record, { text: '', replyTo: [], anchor: { kind: 'pdf-text', materialId: m1.id, page: 1, quote: 'hello', rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.04 }] } }, 'user')
+  const m1MarkFar = addAnnotation(record, { text: '', replyTo: [], anchor: { kind: 'pdf-text', materialId: m1.id, page: 5, quote: 'world', rects: [{ x: 0.1, y: 0.2, width: 0.2, height: 0.04 }] } }, 'user')
+  const m2Bridge = addAnnotation(record, { text: 'Bridge via m2', replyTo: [m1MarkNear.id], anchor: { kind: 'pdf-text', materialId: m2.id, page: 1, quote: 'Reference', rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.04 }] } }, 'model')
+  const multiHopTarget = addAnnotation(record, { text: 'Downstream insight', replyTo: [m2Bridge.id], anchor: { kind: 'article', materialId: m1.id } }, 'user')
+  assert.equal(findUpstreamMaterialAnchorAnnotation(multiHopTarget.id, m1.id, record.annotations)?.id, m1MarkNear.id)
+
+  const articleOnlySource = addAnnotation(record, { text: 'No mark path', replyTo: [a1.id], anchor: null }, 'model')
+  assert.equal(findUpstreamMaterialAnchorAnnotation(articleOnlySource.id, m1.id, record.annotations), null)
+
+  const multiBranch = addAnnotation(record, { text: 'Synthesizes both', replyTo: [m1MarkNear.id, m1MarkFar.id], anchor: null }, 'model')
+  const centerYMap = new Map<string, number>([
+    [m1MarkNear.id, 220],
+    [m1MarkFar.id, 2100],
+  ])
+  assert.equal(
+    findUpstreamMaterialAnchorAnnotation(multiBranch.id, m1.id, record.annotations, {
+      referenceY: 1950,
+      anchorCenterY: (ann) => centerYMap.get(ann.id),
+    })?.id,
+    m1MarkFar.id,
+  )
+  assert.equal(
+    findUpstreamMaterialAnchorAnnotation(multiBranch.id, m1.id, record.annotations, {
+      referenceY: 260,
+      anchorCenterY: (ann) => centerYMap.get(ann.id),
+    })?.id,
+    m1MarkNear.id,
+  )
+
   // Context-aware matching picks the intended duplicate occurrence in Markdown source
   const mdSource = [
     '# Intro',
@@ -583,6 +615,26 @@ test('in-place anchor annotations, unrolled PDF geometry, readable top focus, an
   const tallCam = focusTopReadableCamera({ x: 60, y: 60, width: 680, height: 9000 }, 1280, 800, { top: 108, right: 48, bottom: 160, left: 48 }, 0.95)
   assert.equal(tallCam.zoom, 0.95)
   assert.equal(tallCam.y, Math.round(108 + 20 - 60 * 0.95))
+
+  // focusNearestMaterialCamera preserves mid-paper reading Y instead of jumping to top, while clamping top/bottom bounds
+  const insets = { top: 108, right: 48, bottom: 160, left: 48 }
+  const tallPaperBox = { x: 60, y: 60, width: 680, height: 9000 }
+  const midCam = { x: -800, y: Math.round(108 + 532 / 2 - 3200), zoom: 1 }
+  const nearMid = focusNearestMaterialCamera(tallPaperBox, 1280, 800, midCam, insets)
+  assert.equal(nearMid.zoom, 1)
+  assert.equal(nearMid.x, Math.round(48 + 1184 / 2 - 400))
+  assert.equal(nearMid.y, midCam.y)
+
+  const aboveCam = { x: -800, y: 900, zoom: 1 }
+  const nearTop = focusNearestMaterialCamera(tallPaperBox, 1280, 800, aboveCam, insets)
+  assert.equal(nearTop.y, Math.round(108 + 20 - 60))
+
+  const belowCam = { x: -800, y: -14000, zoom: 1 }
+  const nearBottom = focusNearestMaterialCamera(tallPaperBox, 1280, 800, belowCam, insets)
+  assert.equal(nearBottom.y, Math.round(800 - 160 - 20 - (60 + 9000)))
+
+  const shortPaperCam = focusNearestMaterialCamera({ x: 60, y: 60, width: 680, height: 300 }, 1280, 800, midCam, insets)
+  assert.deepEqual(shortPaperCam, focusWorldPoint(400, 210, 1280, 800, 1, insets))
 
   // buildSummonPrompt includes normalized rect coordinates for region highlights
   const summonPrompt = buildSummonPrompt(record, [regionMark.id])

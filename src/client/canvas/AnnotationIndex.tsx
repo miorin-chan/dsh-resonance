@@ -116,6 +116,8 @@ export const AnnotationIndex = memo(function AnnotationIndex({
             const loc = mat
               ? `${mat.code}${'page' in item.anchor! ? ` · ${t('pageShort', { page: item.anchor!.page })}` : ''}`
               : t('insight')
+            const preview = previewText(item, materialsById, t)
+            const jumpTooltip = t('jumpTo', { target: preview ? `${item.code} · ${preview}` : `${item.code} · ${loc}` })
             return (
               <li
                 key={item.id}
@@ -129,14 +131,14 @@ export const AnnotationIndex = memo(function AnnotationIndex({
                   aria-label={item.code}
                   onChange={() => onToggleSelect(item.id)}
                 />
-                <button type="button" className="rc-index-jump" onClick={() => onJump(item.id)}>
+                <button type="button" className="rc-index-jump" title={jumpTooltip} onClick={() => onJump(item.id)}>
                   <span className="rc-index-meta">
                     <span className="rc-code-pill">{item.code}</span>
                     <span className="rc-author-badge" data-author={item.author}>{t(item.author === 'user' ? 'you' : 'model')}</span>
                     <span className="rc-muted">{loc}</span>
                     {item.pendingDeletion && <span className="rc-turn-badge">{t('filterPendingDeletion')}</span>}
                   </span>
-                  <span className="rc-index-preview">{previewText(item, materialsById, t)}</span>
+                  <span className="rc-index-preview">{preview}</span>
                 </button>
               </li>
             )

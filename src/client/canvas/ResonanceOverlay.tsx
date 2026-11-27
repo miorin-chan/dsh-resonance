@@ -288,6 +288,7 @@ export const ActivityDrawer = memo(function ActivityDrawer({
                         <button
                           type="button"
                           className="rc-step-jump"
+                          title={t('jumpTo', { target: text })}
                           onClick={() => onJumpToTarget({
                             materialId: step.materialId,
                             page: step.page,

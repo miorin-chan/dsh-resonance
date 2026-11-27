@@ -8,9 +8,10 @@ import {
   type MaterialPresentation, type MaterialSummary, type Mutation, type WorkbenchApi,
 } from '../../lib/core/contract.js'
 import {
-  boxIntersectsRect, boxVisibleInViewport, clampZoom, descendantIdsOf, fitBoundsCamera, focusTopReadableCamera,
-  focusWorldPoint, gridStepForZoom, lineageOf, screenToWorld, shouldRenderAnnotationBody, snapToDevicePixel,
-  visibleWorldRect, zoomAtPoint, anchorWorldRect, type Camera, type MaterialAnchorGeometry, type ViewportInsets,
+  boxIntersectsRect, boxVisibleInViewport, clampZoom, descendantIdsOf, findUpstreamMaterialAnchorAnnotation,
+  fitBoundsCamera, focusNearestMaterialCamera, focusTopReadableCamera, focusWorldPoint, gridStepForZoom,
+  lineageOf, screenToWorld, shouldRenderAnnotationBody, snapToDevicePixel, visibleWorldRect, zoomAtPoint,
+  anchorWorldRect, type Camera, type MaterialAnchorGeometry, type ViewportInsets,
 } from '../../lib/core/geometry.js'
 import {
   annotationWidthOf, computeTidyLayout, estimateAnnotationHeight, snapAnnotationWidth,
@@ -24,7 +25,8 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AnnotationIndex } from './AnnotationIndex.js'
 import {
-  annotationPreview, AnnotationNode, type AnnotationResizeAxis, type ReplyOptionSummary, type ReplyTargetSummary,
+  annotationPreview, AnnotationNode, type AnnotationResizeAxis, type ReplyOptionSummary,
+  type ReplyTargetSummary, type ResolvedSourceTarget,
 } from './AnnotationNode.js'
 import { ensureCanvasStyles } from './canvas-style.js'
 import { EdgesLayer } from './EdgesLayer.js'
@@ -201,6 +203,69 @@ type UndoEntry =
   | { readonly kind: 'presentMaterial'; readonly materialId: string; readonly before: MaterialPresentation; readonly after: MaterialPresentation; readonly excerpt?: string }
   | { readonly kind: 'deleteAnnotation'; readonly deleted: Annotation; readonly restoredAt?: number }
 
+function formatMarkSummaryDetail(mark: Annotation, material: MaterialSummary, t: Translate): string {
+  const page = mark.anchor && 'page' in mark.anchor ? mark.anchor.page : undefined
+  const preview = annotationPreview(mark, material, t)
+  return [
+    mark.code,
+    page !== undefined ? t('pageShort', { page }) : null,
+    preview || null,
+  ].filter(Boolean).join(' · ')
+}
+
+function toResolvedSourceTarget(mark: Annotation, material: MaterialSummary, t: Translate): ResolvedSourceTarget {
+  const page = mark.anchor && 'page' in mark.anchor ? mark.anchor.page : undefined
+  const preview = annotationPreview(mark, material, t)
+  return {
+    annotationId: mark.id,
+    code: mark.code,
+    ...(page !== undefined ? { page } : {}),
+    ...(preview ? { preview } : {}),
+  }
+}
+
+function sameResolvedSourceTarget(a: ResolvedSourceTarget | undefined, b: ResolvedSourceTarget): boolean {
+  return a !== undefined
+    && a.annotationId === b.annotationId
+    && a.code === b.code
+    && a.page === b.page
+    && a.preview === b.preview
+}
+
+function resolveMaterialJumpMark(
+  sourceAnnotationId: string | null | undefined,
+  materialId: string,
+  annotations: readonly Annotation[],
+  annotationsById: ReadonlyMap<string, Annotation>,
+  anchorBoxes: ReadonlyMap<string, Box>,
+  referenceY?: number,
+): Annotation | null {
+  if (!sourceAnnotationId) return null
+  const source = annotationsById.get(sourceAnnotationId)
+  if (!source) return null
+  if (source.anchor && source.anchor.materialId === materialId && source.anchor.kind !== 'article') {
+    return null
+  }
+  return findUpstreamMaterialAnchorAnnotation(sourceAnnotationId, materialId, annotations, {
+    byId: annotationsById,
+    referenceY,
+    anchorCenterY: (cand) => {
+      const box = anchorBoxes.get(cand.id)
+      return box ? box.y + box.height / 2 : undefined
+    },
+  })
+}
+
+function viewportCenterWorldY(
+  camera: Camera,
+  viewportHeight: number,
+  insets: ViewportInsets,
+): number | undefined {
+  if (viewportHeight <= 0 || camera.zoom <= 0) return undefined
+  const availH = Math.max(80, viewportHeight - (insets.top ?? 0) - (insets.bottom ?? 0))
+  return ((insets.top ?? 0) + availH / 2 - camera.y) / camera.zoom
+}
+
 const FocusActiveButton = memo(function FocusActiveButton({
   activityStore,
   activeSelected,
@@ -213,7 +278,7 @@ const FocusActiveButton = memo(function FocusActiveButton({
   viewportSizeRef,
   getViewportInsets,
   panToBox,
-  focusMaterialTop,
+  focusMaterialNearest,
   updateCamera,
   t,
 }: {
@@ -228,7 +293,7 @@ const FocusActiveButton = memo(function FocusActiveButton({
   readonly viewportSizeRef: { readonly current: { readonly width: number; readonly height: number } }
   readonly getViewportInsets: () => ViewportInsets
   readonly panToBox: (box: Box) => void
-  readonly focusMaterialTop: (box: Box) => void
+  readonly focusMaterialNearest: (box: Box) => void
   readonly updateCamera: (next: Camera, mode?: 'immediate' | 'interactive') => void
   readonly t: Translate
 }) {
@@ -278,14 +343,14 @@ const FocusActiveButton = memo(function FocusActiveButton({
     if (activeFocusBoxes.length === 0) return
     if (activeFocusBoxes.length === 1) {
       const only = activeFocusBoxes[0]!
-      if (only.height > 1100) focusMaterialTop(only)
+      if (only.height > 1100) focusMaterialNearest(only)
       else panToBox(only)
       return
     }
     const { width, height } = viewportSizeRef.current
     if (width <= 0 || height <= 0) return
     updateCamera(fitBoundsCamera(activeFocusBoxes, width, height, getViewportInsets()), 'immediate')
-  }, [activeFocusBoxes, viewportSizeRef, panToBox, focusMaterialTop, getViewportInsets, updateCamera])
+  }, [activeFocusBoxes, viewportSizeRef, panToBox, focusMaterialNearest, getViewportInsets, updateCamera])
 
   if (activeFocusBoxes.length === 0) return null
   return (
@@ -664,6 +729,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string, number>>(() => new Map())
   const [materialHeights, setMaterialHeights] = useState<ReadonlyMap<string, number>>(() => new Map())
   const [materialGeometries, setMaterialGeometries] = useState<ReadonlyMap<string, MaterialAnchorGeometry>>(() => new Map())
+  const materialGeometriesRef = useRef(materialGeometries)
+  materialGeometriesRef.current = materialGeometries
   const [toolbarStates, setToolbarStates] = useState<ReadonlyMap<string, ReaderToolbarState>>(() => new Map())
   const pendingFocusAnchorRef = useRef<{ readonly anchor: Anchor; readonly createdAfter: number } | null>(null)
 
@@ -812,30 +879,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     [activeSelectedSet, annotationsByMaterial],
   )
 
-  const prevReplyTargetsRef = useRef(new Map<string, readonly ReplyTargetSummary[]>())
-  const replyTargetsByAnnotationId = useMemo(() => {
-    const map = new Map<string, readonly ReplyTargetSummary[]>()
-    for (const a of annotations) {
-      if (a.replyTo.length === 0) continue
-      const next: ReplyTargetSummary[] = a.replyTo.map((targetId) => ({
-        id: targetId,
-        code: annotationsById.get(targetId)?.code ?? null,
-      }))
-      const prev = prevReplyTargetsRef.current.get(a.id)
-      if (
-        prev
-        && prev.length === next.length
-        && prev.every((item, idx) => item.id === next[idx]!.id && item.code === next[idx]!.code)
-      ) {
-        map.set(a.id, prev)
-      } else {
-        map.set(a.id, next)
-      }
-    }
-    prevReplyTargetsRef.current = map
-    return map
-  }, [annotations, annotationsById])
-
   const materialsRef = useRef(materials)
   materialsRef.current = materials
   const annotationsRef = useRef(annotations)
@@ -894,6 +937,80 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const annotationAnchorBoxesRef = useRef(annotationAnchorBoxes)
   annotationAnchorBoxesRef.current = annotationAnchorBoxes
 
+  const currentSourceAnnotationId = focusedId ?? (activeSelected.length === 1 ? activeSelected[0]!.id : null)
+  const currentSourceAnnotationIdRef = useRef(currentSourceAnnotationId)
+  currentSourceAnnotationIdRef.current = currentSourceAnnotationId
+
+  const prevResolvedSourceTargetsRef = useRef(new Map<string, ResolvedSourceTarget>())
+  const resolvedSourceTargetsByAnnotationId = useMemo(() => {
+    const map = new Map<string, ResolvedSourceTarget>()
+    for (const a of annotations) {
+      if (
+        !a.anchor
+        || a.anchor.kind !== 'article'
+        || hiddenArticleAnnotationIds.has(a.id)
+        || collapsedArticleIds.has(a.id)
+      ) {
+        continue
+      }
+      const mat = materialsById.get(a.anchor.materialId)
+      if (!mat || mat.presentation !== 'expanded') continue
+      const cardBox = annotationBoxes.get(a.id)
+      const refY = cardBox ? cardBox.y + cardBox.height / 2 : undefined
+      const upstream = resolveMaterialJumpMark(a.id, mat.id, annotations, annotationsById, annotationAnchorBoxes, refY)
+      if (!upstream) continue
+      const next = toResolvedSourceTarget(upstream, mat, t)
+      const prev = prevResolvedSourceTargetsRef.current.get(a.id)
+      map.set(a.id, sameResolvedSourceTarget(prev, next) ? prev! : next)
+    }
+    prevResolvedSourceTargetsRef.current = map
+    return map
+  }, [annotations, annotationsById, materialsById, hiddenArticleAnnotationIds, collapsedArticleIds, annotationBoxes, annotationAnchorBoxes, t])
+
+  const prevReplyTargetsRef = useRef(new Map<string, readonly ReplyTargetSummary[]>())
+  const replyTargetsByAnnotationId = useMemo(() => {
+    const map = new Map<string, readonly ReplyTargetSummary[]>()
+    for (const a of annotations) {
+      if (a.replyTo.length === 0) continue
+      const cardBox = annotationBoxes.get(a.id)
+      const refY = cardBox ? cardBox.y + cardBox.height / 2 : undefined
+      const next: ReplyTargetSummary[] = a.replyTo.map((targetId) => {
+        const target = annotationsById.get(targetId)
+        if (!target) return { id: targetId, code: null }
+        const targetMat = target.anchor ? materialsById.get(target.anchor.materialId) : undefined
+        if (hiddenArticleAnnotationIds.has(targetId) && target.anchor && targetMat?.presentation === 'expanded') {
+          const upstream = resolveMaterialJumpMark(a.id, targetMat.id, annotations, annotationsById, annotationAnchorBoxes, refY)
+          const targetLabel = upstream
+            ? `${targetMat.code} ${targetMat.name} · ${formatMarkSummaryDetail(upstream, targetMat, t)}`
+            : `${targetMat.code} ${targetMat.name}`
+          return {
+            id: targetId,
+            code: target.code,
+            tooltip: t('jumpTo', { target: targetLabel }),
+          }
+        }
+        const preview = annotationPreview(target, targetMat, t)
+        return {
+          id: targetId,
+          code: target.code,
+          tooltip: t('jumpTo', { target: preview ? `${target.code} · ${preview}` : target.code }),
+        }
+      })
+      const prev = prevReplyTargetsRef.current.get(a.id)
+      if (
+        prev
+        && prev.length === next.length
+        && prev.every((item, idx) => item.id === next[idx]!.id && item.code === next[idx]!.code && item.tooltip === next[idx]!.tooltip)
+      ) {
+        map.set(a.id, prev)
+      } else {
+        map.set(a.id, next)
+      }
+    }
+    prevReplyTargetsRef.current = map
+    return map
+  }, [annotations, annotationsById, materialsById, hiddenArticleAnnotationIds, annotationBoxes, annotationAnchorBoxes, t])
+
   const activeToolbar = useMemo(() => {
     const expandedWithToolbar = materials.filter((m) => m.presentation === 'expanded' && toolbarStates.has(m.id))
     if (expandedWithToolbar.length === 0) return null
@@ -926,6 +1043,35 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
     return toolbarStates.get(expandedWithToolbar[0]!.id) ?? null
   }, [materials, toolbarStates, viewportSize.width, viewportSize.height, camera, frontMaterialId, materialBoxes, materialsById])
+
+  const resolvedMaterialJumpTooltip = useCallback((material: MaterialSummary): string | undefined => {
+    if (material.presentation !== 'expanded' || !currentSourceAnnotationId) return undefined
+    const upstream = resolveMaterialJumpMark(
+      currentSourceAnnotationId,
+      material.id,
+      annotations,
+      annotationsById,
+      annotationAnchorBoxes,
+    )
+    if (!upstream) return undefined
+    return t('jumpTo', { target: `${material.code} ${material.name} · ${formatMarkSummaryDetail(upstream, material, t)}` })
+  }, [currentSourceAnnotationId, annotations, annotationsById, annotationAnchorBoxes, t])
+
+  const activeToolbarPaperTooltip = useMemo(() => {
+    if (!activeToolbar) return undefined
+    const mat = materialsById.get(activeToolbar.materialId)
+    return mat ? resolvedMaterialJumpTooltip(mat) : undefined
+  }, [activeToolbar, materialsById, resolvedMaterialJumpTooltip])
+
+  const materialJumpTooltips = useMemo(() => {
+    if (!backupPanelOpen || !currentSourceAnnotationId) return undefined
+    const map = new Map<string, string>()
+    for (const mat of materials) {
+      const tip = resolvedMaterialJumpTooltip(mat)
+      if (tip) map.set(mat.id, tip)
+    }
+    return map.size > 0 ? map : undefined
+  }, [backupPanelOpen, currentSourceAnnotationId, materials, resolvedMaterialJumpTooltip])
 
   const dragOverridesRef = useRef(dragOverrides)
   dragOverridesRef.current = dragOverrides
@@ -1329,6 +1475,21 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const insets = getViewportInsets()
     updateCamera((prev) => focusTopReadableCamera(box, width, height, insets, Math.max(1, prev.zoom)), 'immediate')
   }, [getViewportInsets, updateCamera])
+
+  const focusMaterialNearest = useCallback((box: Box, preferredWorldY?: number) => {
+    const { width, height } = viewportSizeRef.current
+    if (width <= 0 || height <= 0) return
+    const insets = getViewportInsets()
+    updateCamera(
+      (prev) => focusNearestMaterialCamera(box, width, height, prev, insets, preferredWorldY),
+      'immediate',
+    )
+  }, [getViewportInsets, updateCamera])
+
+  const currentViewportCenterWorldY = useCallback(
+    () => viewportCenterWorldY(cameraRef.current, viewportSizeRef.current.height, getViewportInsets()),
+    [getViewportInsets],
+  )
 
   const panToWorldRect = useCallback((worldBox: Box, alignTop = false) => {
     const { width, height } = viewportSizeRef.current
@@ -2107,17 +2268,54 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
   }
 
-  async function handleFocusAnnotation(id: string) {
+  const triggerSourcePulse = useCallback((materialId: string, annotationId: string) => {
+    window.clearTimeout(sourcePulseTimerRef.current)
+    setPulsedSource({ materialId, annotationId })
+    sourcePulseTimerRef.current = window.setTimeout(() => {
+      setPulsedSource(null)
+    }, 1100)
+  }, [])
+
+  const jumpToExpandedMaterialMark = useCallback((material: MaterialSummary, mark: Annotation, focusMark = true) => {
+    setFrontMaterialId(material.id)
+    if (focusMark) setFocusedId(mark.id)
+    const anchor = mark.anchor
+    if (anchor && anchor.kind !== 'article') {
+      const mBox = materialBoxesRef.current.get(material.id)
+      if (mBox) {
+        panToBox(anchorWorldRect(anchor, mBox, materialGeometriesRef.current.get(material.id), mark.id))
+      }
+    }
+    triggerSourcePulse(material.id, mark.id)
+    setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, annotation: mark })
+  }, [panToBox, triggerSourcePulse])
+
+  async function handleFocusAnnotation(id: string, sourceAnnotationId?: string) {
     setFocusedId(id)
     const ann = annotationsById.get(id)
     if (ann && hiddenArticleAnnotationIds.has(id) && ann.anchor) {
       const mat = materialsById.get(ann.anchor.materialId)
-      const mBox = mat ? materialBoxes.get(mat.id) : undefined
-      if (mat && mBox) {
-        setFrontMaterialId(mat.id)
-        if (mBox.height > 1100) focusMaterialTop(mBox)
-        else panToBox(mBox)
-        return
+      if (mat && mat.presentation === 'expanded') {
+        const refSourceId = sourceAnnotationId ?? currentSourceAnnotationIdRef.current
+        const upstreamMark = resolveMaterialJumpMark(
+          refSourceId,
+          mat.id,
+          annotations,
+          annotationsById,
+          annotationAnchorBoxes,
+          currentViewportCenterWorldY(),
+        )
+        if (upstreamMark) {
+          jumpToExpandedMaterialMark(mat, upstreamMark, true)
+          return
+        }
+        const mBox = materialBoxes.get(mat.id)
+        if (mBox) {
+          setFrontMaterialId(mat.id)
+          if (mBox.height > 1100) focusMaterialNearest(mBox)
+          else panToBox(mBox)
+          return
+        }
       }
     }
     if (ann && isInPlaceAnchorAnnotation(ann) && ann.anchor && ann.anchor.kind !== 'article') {
@@ -2141,14 +2339,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     if (box) panToBox(box)
   }
 
-  const triggerSourcePulse = useCallback((materialId: string, annotationId: string) => {
-    window.clearTimeout(sourcePulseTimerRef.current)
-    setPulsedSource({ materialId, annotationId })
-    sourcePulseTimerRef.current = window.setTimeout(() => {
-      setPulsedSource(null)
-    }, 1100)
-  }, [])
-
   async function handleJumpToAnchor(annotation: Annotation) {
     const anchor = annotation.anchor
     if (!anchor) return
@@ -2158,16 +2348,30 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const proxyBox = wasCollapsed && material.articleAnnotationId
       ? annotationBoxes.get(material.articleAnnotationId)
       : undefined
-    setFocusedId(annotation.id)
+    const resolvedMark = anchor.kind === 'article' && !wasCollapsed
+      ? resolveMaterialJumpMark(
+          annotation.id,
+          material.id,
+          annotations,
+          annotationsById,
+          annotationAnchorBoxes,
+          currentViewportCenterWorldY(),
+        )
+      : anchor.kind === 'article' && wasCollapsed
+        ? findUpstreamMaterialAnchorAnnotation(annotation.id, material.id, annotations, { byId: annotationsById })
+        : null
+    const targetAnnotation = resolvedMark ?? annotation
+    const targetAnchor = targetAnnotation.anchor ?? anchor
+    setFocusedId(targetAnnotation.id)
     setFrontMaterialId(material.id)
     if (wasCollapsed) {
       await runMutation({ kind: 'present', materialId: material.id, presentation: 'expanded' }, 'presentError')
     }
-    if (anchor.kind !== 'article') {
+    if (targetAnchor.kind !== 'article') {
       if (!wasCollapsed) {
         const matBox = materialBoxes.get(material.id)
         if (matBox) {
-          panToBox(anchorWorldRect(anchor, matBox, materialGeometries.get(material.id), annotation.id))
+          panToBox(anchorWorldRect(targetAnchor, matBox, materialGeometries.get(material.id), targetAnnotation.id))
         }
       }
     } else {
@@ -2177,11 +2381,17 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         width: material.layout.width,
         height: material.layout.height,
       }
-      if (targetBox.height > 1100) focusMaterialTop(targetBox)
-      else panToBox(targetBox)
+      if (wasCollapsed) {
+        if (targetBox.height > 1100) focusMaterialTop(targetBox)
+        else panToBox(targetBox)
+      } else if (targetBox.height > 1100) {
+        focusMaterialNearest(targetBox)
+      } else {
+        panToBox(targetBox)
+      }
     }
-    triggerSourcePulse(material.id, annotation.id)
-    setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, annotation })
+    triggerSourcePulse(material.id, targetAnnotation.id)
+    setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, annotation: targetAnnotation })
   }
 
   async function createInPlaceAnchor(anchor: Anchor) {
@@ -2313,9 +2523,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     setFocusedId(id)
   }, [])
 
-  const handleAnnotationJump = useCallback((id: string) => {
+  const handleAnnotationJump = useCallback((id: string, sourceAnnotationId?: string) => {
     setFrontAnnotationId(id)
-    void handleFocusAnnotationRef.current(id)
+    void handleFocusAnnotationRef.current(id, sourceAnnotationId)
   }, [])
 
   const handleHoverAnnotation = useCallback((id: string | null) => {
@@ -2399,17 +2609,29 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const material = materialsByIdRef.current.get(materialId)
     if (!material) return
     if (material.presentation === 'expanded') {
+      const upstreamMark = resolveMaterialJumpMark(
+        currentSourceAnnotationIdRef.current,
+        materialId,
+        annotationsRef.current,
+        annotationsByIdRef.current,
+        annotationAnchorBoxesRef.current,
+        currentViewportCenterWorldY(),
+      )
+      if (upstreamMark) {
+        jumpToExpandedMaterialMark(material, upstreamMark, true)
+        return
+      }
       setFrontMaterialId(materialId)
       const mBox = materialBoxesRef.current.get(materialId)
       if (mBox) {
-        if (mBox.height > 1100) focusMaterialTop(mBox)
+        if (mBox.height > 1100) focusMaterialNearest(mBox)
         else panToBox(mBox)
       }
     } else if (material.articleAnnotationId) {
       setFrontAnnotationId(material.articleAnnotationId)
       void handleFocusAnnotationRef.current(material.articleAnnotationId)
     }
-  }, [focusMaterialTop, panToBox])
+  }, [currentViewportCenterWorldY, focusMaterialNearest, jumpToExpandedMaterialMark, panToBox])
 
   const handleCloseBackupPanel = useCallback(() => setBackupPanelOpen(false), [])
 
@@ -2445,18 +2667,32 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const material = materialsByIdRef.current.get(target.materialId)
     if (!material) return
     if (material.presentation === 'expanded') {
-      const mBox = materialBoxesRef.current.get(material.id)
       setFrontMaterialId(material.id)
       if (target.page !== undefined) {
         setFocusRequest({ key: focusSeqRef.current++, materialId: material.id, page: target.page })
-      } else if (mBox) {
-        if (mBox.height > 1100) focusMaterialTop(mBox)
+        return
+      }
+      const upstreamMark = resolveMaterialJumpMark(
+        currentSourceAnnotationIdRef.current,
+        material.id,
+        annotationsRef.current,
+        annotationsByIdRef.current,
+        annotationAnchorBoxesRef.current,
+        currentViewportCenterWorldY(),
+      )
+      if (upstreamMark) {
+        jumpToExpandedMaterialMark(material, upstreamMark, true)
+        return
+      }
+      const mBox = materialBoxesRef.current.get(material.id)
+      if (mBox) {
+        if (mBox.height > 1100) focusMaterialNearest(mBox)
         else panToBox(mBox)
       }
     } else if (material.articleAnnotationId) {
       void handleFocusAnnotationRef.current(material.articleAnnotationId)
     }
-  }, [focusMaterialTop, panToBox])
+  }, [currentViewportCenterWorldY, focusMaterialNearest, jumpToExpandedMaterialMark, panToBox])
 
   const handleReaderInteract = useCallback((materialId: string, clearFocus: boolean) => {
     setFrontMaterialId(materialId)
@@ -2639,12 +2875,27 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [handleCollapseMaterial, handleExpandMaterial])
 
   const handleFocusPaper = useCallback((materialId: string) => {
+    const material = materialsByIdRef.current.get(materialId)
+    if (material?.presentation === 'expanded') {
+      const upstreamMark = resolveMaterialJumpMark(
+        currentSourceAnnotationIdRef.current,
+        materialId,
+        annotationsRef.current,
+        annotationsByIdRef.current,
+        annotationAnchorBoxesRef.current,
+        currentViewportCenterWorldY(),
+      )
+      if (upstreamMark) {
+        jumpToExpandedMaterialMark(material, upstreamMark, true)
+        return
+      }
+    }
     const mBox = materialBoxesRef.current.get(materialId)
     if (!mBox) return
     setFrontMaterialId(materialId)
-    if (mBox.height > 1100) focusMaterialTop(mBox)
+    if (mBox.height > 1100) focusMaterialNearest(mBox)
     else panToBox(mBox)
-  }, [focusMaterialTop, panToBox])
+  }, [currentViewportCenterWorldY, focusMaterialNearest, jumpToExpandedMaterialMark, panToBox])
 
   const handleEditAnnotation = useCallback(async (id: string, revision: number, input: AnnotationInput) => {
     const prevAnn = annotationsByIdRef.current.get(id)
@@ -2864,6 +3115,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 inPlaceCount={inPlaceCount}
                 showMaterialCode={showMaterialCode}
                 sourceTargetActive={sourceTargetActive}
+                resolvedSourceTarget={resolvedSourceTargetsByAnnotationId.get(annotation.id) ?? null}
                 busy={!ready}
                 running={running}
                 getReplyOptions={getReplyOptions}
@@ -3003,6 +3255,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             <ReaderToolbar
               state={activeToolbar}
               showMaterialName={showMaterialCode}
+              paperTooltip={activeToolbarPaperTooltip}
               onFocusPaper={handleFocusPaper}
               t={t}
             />
@@ -3104,7 +3357,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
               viewportSizeRef={viewportSizeRef}
               getViewportInsets={getViewportInsets}
               panToBox={panToBox}
-              focusMaterialTop={focusMaterialTop}
+              focusMaterialNearest={focusMaterialNearest}
               updateCamera={updateCamera}
               t={t}
             />
@@ -3130,6 +3383,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         {backupPanelOpen && materials.length > 0 && (
           <MaterialsBackupPanel
             materials={materials}
+            materialJumpTooltips={materialJumpTooltips}
             busy={backupBusy}
             error={backupError}
             onTogglePresent={handleToggleMaterialPresent}

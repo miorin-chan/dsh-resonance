@@ -69,6 +69,7 @@ export type ReaderToolbarState =
 export interface ReaderToolbarProps {
   readonly state: ReaderToolbarState | null
   readonly showMaterialName?: boolean
+  readonly paperTooltip?: string
   onFocusPaper(materialId: string): void
   t: Translate
 }
@@ -90,7 +91,7 @@ function RegionBoxIcon() {
   )
 }
 
-export const ReaderToolbar = memo(function ReaderToolbar({ state, showMaterialName = false, onFocusPaper, t }: ReaderToolbarProps) {
+export const ReaderToolbar = memo(function ReaderToolbar({ state, showMaterialName = false, paperTooltip, onFocusPaper, t }: ReaderToolbarProps) {
   const currentPdfPage = state?.kind === 'pdf' ? state.currentPage : 1
   const [pageDraft, setPageDraft] = useState(String(currentPdfPage))
   const [editingPage, setEditingPage] = useState(false)
@@ -100,6 +101,8 @@ export const ReaderToolbar = memo(function ReaderToolbar({ state, showMaterialNa
   }, [currentPdfPage, editingPage])
 
   if (!state || state.kind === 'basic') return null
+
+  const paperJumpLabel = paperTooltip ?? t('jumpTo', { target: `${state.code} ${state.name}` })
 
   const commitPage = () => {
     setEditingPage(false)
@@ -120,11 +123,11 @@ export const ReaderToolbar = memo(function ReaderToolbar({ state, showMaterialNa
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="rc-reader-toolbar rc-hud-island">
-        <Tooltip label={state.name} portal>
+        <Tooltip label={paperJumpLabel} portal>
           <button
             type="button"
             className="rc-toolbar-paper"
-            aria-label={state.name}
+            aria-label={paperJumpLabel}
             onClick={() => onFocusPaper(state.materialId)}
           >
             <span className="rc-code-pill rc-code-pill-material">{state.code}</span>

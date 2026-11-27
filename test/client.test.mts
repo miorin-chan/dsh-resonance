@@ -186,6 +186,21 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const tidyBody = canvasSrc.slice(tidyStart, tidyEnd)
   assert.equal(/\b(?:updateCamera|fitBoundsCamera|focusTopReadableCamera)\b/.test(tidyBody), false, 'handleTidyLayout must keep camera stationary')
 
+  assert.ok(canvasSrc.includes('focusNearestMaterialCamera') && canvasSrc.includes('findUpstreamMaterialAnchorAnnotation'))
+  const focusPaperStart = canvasSrc.indexOf('const handleFocusPaper = useCallback(')
+  const focusPaperEnd = canvasSrc.indexOf('\n  const handleEditAnnotation =', focusPaperStart)
+  assert.ok(focusPaperStart > 0 && focusPaperEnd > focusPaperStart)
+  assert.equal(/\bfocusMaterialTop\b/.test(canvasSrc.slice(focusPaperStart, focusPaperEnd)), false, 'handleFocusPaper must land nearest, not top')
+  const jumpMatStart = canvasSrc.indexOf('const handleJumpMaterial = useCallback(')
+  const jumpMatEnd = canvasSrc.indexOf('\n  const handleCloseBackupPanel =', jumpMatStart)
+  assert.ok(jumpMatStart > 0 && jumpMatEnd > jumpMatStart)
+  assert.equal(/\bfocusMaterialTop\b/.test(canvasSrc.slice(jumpMatStart, jumpMatEnd)), false, 'handleJumpMaterial must land nearest, not top')
+
+  const indexSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/AnnotationIndex.tsx'), 'utf8')
+  const readerSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/ReaderFrame.tsx'), 'utf8')
+  assert.match(indexSrc, /className="rc-index-jump"[^>]*title=\{jumpTooltip\}/)
+  assert.match(readerSrc, /className="rc-anchor-chip"[\s\S]*?title=\{t\('jumpTo'/)
+
   const edgesIdx = canvasSrc.indexOf('<EdgesLayer')
   const readerIdx = canvasSrc.indexOf('<ReaderFrame')
   const annIdx = canvasSrc.indexOf('<AnnotationNode')
@@ -317,7 +332,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
             }
             return {
               contents: [
-                'const Comp = (name) => (props) => ({ type: name, props });',
+                'const Comp = (name) => Object.assign((props) => ({ type: name, props }), { displayName: name });',
                 'export const Button = Comp("Button");',
                 'export const FileTypeIcon = Comp("FileTypeIcon");',
                 'export const IconBranchOutlineRegular = Comp("IconBranchOutlineRegular");',
@@ -369,6 +384,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     resizeAnnotationHeight: 'Resize annotation height (double-click for auto height)',
     expandAnnotation: 'Show more',
     collapseAnnotation: 'Show less',
+    jumpTo: 'Jump to {target}',
   })
   const baseNodeProps = {
     x: 0,
@@ -452,6 +468,28 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const footerChips = findElements(pageNoteTree, hasClass('rc-link-chip'))
   assert.equal(footerChips.length, 1)
   assert.deepEqual(footerChips[0].props.children.props.children, ['↩ ', 'A1'])
+  assert.equal(footerChips[0].props.title, 'Jump to A1')
+  assert.equal(footerChips[0].props['aria-label'], 'Jump to A1')
+
+  const jumpedArgs: Array<[string, string | undefined]> = []
+  const hoveredSources: Array<{ readonly materialId: string; readonly annotationId: string } | null> = []
+  const resolvedSourceTree = AnnotationNode({
+    ...baseNodeProps,
+    annotation: articleNote,
+    material: expandedMat,
+    replyTargets: [{ id: 'm1-mark', code: 'A9', tooltip: 'Jump to M1 paper.pdf · A9 · p.4 · Key quote' }],
+    resolvedSourceTarget: { annotationId: 'm1-mark', code: 'A9', page: 4, preview: 'Key quote' },
+    onJumpToAnnotation: (targetId: string, sourceId?: string) => jumpedArgs.push([targetId, sourceId]),
+    onHoverSource: (target: { readonly materialId: string; readonly annotationId: string } | null) => hoveredSources.push(target),
+  })
+  const resolvedBtn = findElements(resolvedSourceTree, hasClass('rc-source-jump-btn'))[0]
+  assert.equal(resolvedBtn.props.title, 'Jump to source · M1 paper.pdf · A9 · p.4 · Key quote')
+  resolvedBtn.props.onMouseEnter()
+  assert.deepEqual(hoveredSources, [{ materialId: 'm1', annotationId: 'm1-mark' }])
+  const resolvedChips = findElements(resolvedSourceTree, hasClass('rc-link-chip'))
+  assert.equal(resolvedChips[0].props.title, 'Jump to M1 paper.pdf · A9 · p.4 · Key quote')
+  resolvedChips[0].props.onClick()
+  assert.deepEqual(jumpedArgs, [['m1-mark', 'a2']])
 
   // 4. Collapsed material proxy card keeps .rc-article-head + expand button, omits jump arrow, and shows hover highlight
   const proxyTree = AnnotationNode({
@@ -997,7 +1035,16 @@ test('createActivityStore isolates reasoning deltas from unrelated UI subscriber
     run: { kind: 'running', id: 'run-1' },
     reasoning: '',
     focus: { kind: 'thinking', annotationIds: [] },
-    steps: [],
+    steps: [
+      {
+        callId: 'c1',
+        tool: 'read_material',
+        status: 'done',
+        detail: { kind: 'read-material', materialCode: 'M1', page: 3 },
+        materialId: 'm1',
+        page: 3,
+      },
+    ],
     turnCreatedIds: [],
     turnUpdatedIds: [],
   })
@@ -1074,7 +1121,7 @@ test('createActivityStore isolates reasoning deltas from unrelated UI subscriber
     ],
   })
   const { ActivityDrawer } = await import(`data:text/javascript;base64,${Buffer.from(overlayBundle.outputFiles[0].text).toString('base64')}`)
-  const t = (k: string) => k
+  const t = (k: string, params?: Record<string, string | number>) => (k === 'jumpTo' ? `Jump to ${params?.target}` : k)
   ;(globalThis as any).__overlayExpanded = false
   const collapsedTree = ActivityDrawer({
     activityStore: store,
@@ -1105,7 +1152,136 @@ test('createActivityStore isolates reasoning deltas from unrelated UI subscriber
       findElements(expandedTree, (el) => typeof el.type === 'function' && findElements(el.type(el.props), hasClass('rc-activity-reasoning')).length > 0).length,
       1,
     )
+    const stepButtons = findElements(expandedTree, hasClass('rc-step-jump'))
+    assert.equal(stepButtons.length, 1)
+    assert.equal(stepButtons[0].props.title, 'Jump to stepReadMaterialPage')
   } finally {
     delete (globalThis as any).__overlayExpanded
   }
+})
+
+test('MaterialsBackupPanel and ReaderToolbar expose jump tooltips without duplicate name tooltips', async () => {
+  const uiBundle = await build({
+    entryPoints: [
+      resolve(import.meta.dirname, '../src/client/canvas/MaterialsBackupPanel.tsx'),
+      resolve(import.meta.dirname, '../src/client/canvas/ReaderToolbar.tsx'),
+    ],
+    outdir: 'out',
+    splitting: false,
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+    plugins: [
+      {
+        name: 'stub-react-jump-ui',
+        setup(b) {
+          b.onResolve({ filter: /^(react(\/jsx-runtime)?|@deepseek-ai\/dsh-client-ui-primitives)$/ }, (args) => ({
+            path: args.path,
+            namespace: 'stub-react-jump-ui',
+          }))
+          b.onLoad({ filter: /.*/, namespace: 'stub-react-jump-ui' }, (args) => {
+            if (args.path === 'react') {
+              return {
+                contents: [
+                  'export const memo = (fn) => fn;',
+                  'export const useEffect = () => {};',
+                  'export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];',
+                ].join('\n'),
+                loader: 'js',
+              }
+            }
+            if (args.path === 'react/jsx-runtime') {
+              return {
+                contents: 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
+                loader: 'js',
+              }
+            }
+            return {
+              contents: [
+                'const Comp = (name) => Object.assign((props) => ({ type: name, props }), { displayName: name });',
+                'export const Button = Comp("Button");',
+                'export const FileTypeIcon = Comp("FileTypeIcon");',
+                'export const fileSizeText = (bytes) => `${bytes} B`;',
+                'export const IconChevronDownOutlineRegular = Comp("IconChevronDown");',
+                'export const IconChevronUpOutlineRegular = Comp("IconChevronUp");',
+                'export const IconCloseOutlineRegular = Comp("IconClose");',
+                'export const IconFlatListOutlineRegular = Comp("IconFlatList");',
+                'export const IconFullscreenOutlineRegular = Comp("IconFullscreen");',
+                'export const IconSearchOutlineRegular = Comp("IconSearch");',
+                'export const StateDot = Comp("StateDot");',
+                'export const Tooltip = Comp("Tooltip");',
+              ].join('\n'),
+              loader: 'js',
+            }
+          })
+        },
+      },
+    ],
+  })
+
+  const backupOut = uiBundle.outputFiles.find((f) => f.path.endsWith('MaterialsBackupPanel.js'))!
+  const toolbarOut = uiBundle.outputFiles.find((f) => f.path.endsWith('ReaderToolbar.js'))!
+  const { MaterialsBackupPanel } = await import(`data:text/javascript;base64,${Buffer.from(backupOut.text).toString('base64')}`)
+  const { ReaderToolbar } = await import(`data:text/javascript;base64,${Buffer.from(toolbarOut.text).toString('base64')}`)
+
+  const t = (key: string, params?: Record<string, string | number>) => {
+    if (key === 'jumpTo') return `Jump to ${params?.target}`
+    return key
+  }
+
+  const backupTree = MaterialsBackupPanel({
+    materials: [
+      { id: 'm1', code: 'M1', name: 'paper.pdf', format: 'pdf', mediaType: 'application/pdf', bytes: 2048, presentation: 'expanded', layout: { x: 0, y: 0, width: 680, height: 880, pinned: true } },
+    ],
+    materialJumpTooltips: new Map([['m1', 'Jump to M1 paper.pdf · A2 · p.3']]),
+    busy: false,
+    error: null,
+    onBackup: async () => {},
+    onRemoveBackup: async () => {},
+    onJump: () => {},
+    onClose: () => {},
+    t,
+  })
+  const backupTooltips = findElements(backupTree, (el) => el.type?.displayName === 'Tooltip' && el.props.portal === true && findElements(el.props.children, hasClass('rc-index-jump')).length > 0)
+  assert.equal(backupTooltips.length, 1)
+  assert.equal(backupTooltips[0].props.label, 'Jump to M1 paper.pdf · A2 · p.3')
+  const backupNames = findElements(backupTree, hasClass('rc-backup-name'))
+  assert.equal(backupNames[0].props.title, undefined)
+
+  const toolbarTree = ReaderToolbar({
+    state: {
+      kind: 'markdown',
+      materialId: 'm1',
+      code: 'M1',
+      name: 'notes.md',
+      mode: 'rendered',
+      setMode: () => {},
+      requestCollapse: () => {},
+    },
+    showMaterialName: true,
+    onFocusPaper: () => {},
+    t,
+  })
+  const paperTooltips = findElements(toolbarTree, (el) => el.type?.displayName === 'Tooltip' && el.props.portal === true && findElements(el.props.children, hasClass('rc-toolbar-paper')).length > 0)
+  assert.equal(paperTooltips.length, 1)
+  assert.equal(paperTooltips[0].props.label, 'Jump to M1 notes.md')
+
+  const overriddenToolbarTree = ReaderToolbar({
+    state: {
+      kind: 'markdown',
+      materialId: 'm1',
+      code: 'M1',
+      name: 'notes.md',
+      mode: 'rendered',
+      setMode: () => {},
+      requestCollapse: () => {},
+    },
+    showMaterialName: true,
+    paperTooltip: 'Jump to M1 notes.md · A2',
+    onFocusPaper: () => {},
+    t,
+  })
+  const overriddenTooltips = findElements(overriddenToolbarTree, (el) => el.type?.displayName === 'Tooltip' && el.props.portal === true && findElements(el.props.children, hasClass('rc-toolbar-paper')).length > 0)
+  assert.equal(overriddenTooltips[0].props.label, 'Jump to M1 notes.md · A2')
 })

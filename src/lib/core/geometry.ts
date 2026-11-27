@@ -339,6 +339,45 @@ export function focusTopReadableCamera(
   }
 }
 
+/**
+ * Pan onto a material while preserving the nearest vertical reading position within its bounds.
+ */
+export function focusNearestMaterialCamera(
+  box: Box,
+  viewportWidth: number,
+  viewportHeight: number,
+  currentCamera: Camera,
+  insets?: ViewportInsets,
+  preferredWorldY?: number,
+): Camera {
+  if (viewportWidth <= 0 || viewportHeight <= 0) return { x: 0, y: 0, zoom: 1 }
+  const left = insets?.left ?? 0
+  const right = insets?.right ?? 0
+  const top = insets?.top ?? 0
+  const bottom = insets?.bottom ?? 0
+  const availW = Math.max(80, viewportWidth - left - right)
+  const availH = Math.max(80, viewportHeight - top - bottom)
+  const fitWidthZoom = availW / Math.max(1, box.width + 64)
+  const readableZoom = clampZoom(Math.min(1, fitWidthZoom))
+  const currentZoom = currentCamera.zoom > 0 ? currentCamera.zoom : 1
+  const zoom = box.height * readableZoom <= availH
+    ? readableZoom
+    : clampZoom(Math.min(Math.max(currentZoom, readableZoom), Math.max(readableZoom, fitWidthZoom)))
+  const centerX = box.x + box.width / 2
+  if (box.height * zoom <= availH) {
+    return focusWorldPoint(centerX, box.y + box.height / 2, viewportWidth, viewportHeight, zoom, insets)
+  }
+  const currentCenterWorldY = (top + availH / 2 - currentCamera.y) / currentZoom
+  const desiredWorldY = preferredWorldY ?? currentCenterWorldY
+  const padY = Math.min(20, availH / 4)
+  const topWorld = box.y + (availH / 2 - padY) / zoom
+  const bottomWorld = box.y + box.height - (availH / 2 - padY) / zoom
+  const minWorldY = Math.min(topWorld, bottomWorld)
+  const maxWorldY = Math.max(topWorld, bottomWorld)
+  const targetWorldY = Math.max(minWorldY, Math.min(maxWorldY, desiredWorldY))
+  return focusWorldPoint(centerX, targetWorldY, viewportWidth, viewportHeight, zoom, insets)
+}
+
 export function clampZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return 1
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom))
@@ -664,6 +703,70 @@ export function descendantIdsOf(rootId: string, annotations: readonly Annotation
     for (const child of children.get(id) ?? []) queue.push(child)
   }
   return result
+}
+
+/**
+ * Find the closest upstream positioned mark on `materialId` along `replyTo` paths ending at `sourceAnnotationId`.
+ */
+export function findUpstreamMaterialAnchorAnnotation(
+  sourceAnnotationId: string,
+  materialId: string,
+  annotations: readonly Annotation[],
+  options?: {
+    readonly byId?: ReadonlyMap<string, Annotation>
+    readonly anchorCenterY?: (annotation: Annotation) => number | undefined
+    readonly referenceY?: number
+  },
+): Annotation | null {
+  let byId = options?.byId
+  if (!byId) {
+    const map = new Map<string, Annotation>()
+    for (const item of annotations) map.set(item.id, item)
+    byId = map
+  }
+  const source = byId.get(sourceAnnotationId)
+  if (!source) return null
+
+  const visited = new Set<string>([sourceAnnotationId])
+  let frontier: string[] = [...source.replyTo]
+  const candidates: Annotation[] = []
+
+  while (frontier.length > 0 && candidates.length === 0) {
+    const nextFrontier: string[] = []
+    for (const id of frontier) {
+      if (visited.has(id)) continue
+      visited.add(id)
+      const item = byId.get(id)
+      if (!item) continue
+      if (item.anchor && item.anchor.materialId === materialId && item.anchor.kind !== 'article') {
+        candidates.push(item)
+        continue
+      }
+      for (const parentId of item.replyTo) {
+        if (!visited.has(parentId)) nextFrontier.push(parentId)
+      }
+    }
+    frontier = nextFrontier
+  }
+
+  if (candidates.length === 0) return null
+  if (candidates.length === 1 || !options?.anchorCenterY || options.referenceY === undefined) {
+    return candidates[0]!
+  }
+
+  const refY = options.referenceY
+  let best = candidates[0]!
+  let bestDist = Infinity
+  for (const cand of candidates) {
+    const cy = options.anchorCenterY(cand)
+    if (cy === undefined || !Number.isFinite(cy)) continue
+    const dist = Math.abs(cy - refY)
+    if (dist < bestDist) {
+      bestDist = dist
+      best = cand
+    }
+  }
+  return best
 }
 
 function normalizeMatchContext(value: string): string {
