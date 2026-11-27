@@ -72,29 +72,181 @@ export function loadPdfRuntime(
   return raceAbort(cachedRuntime, signal)
 }
 
-/** Create a PDF.js BinaryDataFactory backed by the Host's on-demand readPdfAsset RPC. */
-export function createPdfDataFactory(readPdfAsset: WorkbenchApi['readPdfAsset']) {
-  const assetCache = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
+const sharedPdfAssetCache = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
 
+/** Create a PDF.js BinaryDataFactory backed by a shared module-level asset cache and on-demand RPC. */
+export function createPdfDataFactory(readPdfAsset: WorkbenchApi['readPdfAsset']) {
   return class RemotePdfDataFactory {
     async fetch({ kind, filename }: { kind: string; filename: string }): Promise<Uint8Array> {
       const assetKind = kind === 'cMapUrl' ? 'cmaps' : kind === 'standardFontDataUrl' ? 'standard_fonts' : null
       if (!assetKind) throw new Error(`Unsupported PDF resource kind: ${kind}`)
       const key = `${assetKind}:${filename}`
-      let pending = assetCache.get(key)
+      let pending = sharedPdfAssetCache.get(key)
       if (!pending) {
         const controller = new AbortController()
         pending = readPdfAsset(assetKind, filename, controller.signal).catch((error) => {
-          assetCache.delete(key)
+          if (sharedPdfAssetCache.get(key) === pending) {
+            sharedPdfAssetCache.delete(key)
+          }
           throw error
         })
-        assetCache.set(key, pending)
+        sharedPdfAssetCache.set(key, pending)
       }
       const bytes = await pending
       return new Uint8Array(bytes)
     }
   }
 }
+
+export interface SharedPdfWorkerEntry {
+  readonly worker: PDFWorker
+  onError(cb: () => void): () => void
+  dispose(): void
+}
+
+export interface SharedPdfWorkerLease {
+  readonly worker: PDFWorker
+  onError(cb: () => void): () => void
+  release(): void
+  invalidate(): void
+}
+
+interface PoolSlot {
+  readonly entry: SharedPdfWorkerEntry
+  refCount: number
+  disposed: boolean
+}
+
+function createBrowserPdfWorkerEntry(runtime: PdfRuntime): SharedPdfWorkerEntry {
+  const workerUrl = URL.createObjectURL(new Blob([runtime.workerBytes], { type: 'text/javascript' }))
+  const port = new Worker(workerUrl, { type: 'module', name: 'resonance-pdf' })
+  const worker = runtime.pdfjs.PDFWorker.create({ port })
+  const errorListeners = new Set<() => void>()
+  const onPortError = (e: Event) => {
+    e.preventDefault()
+    for (const cb of [...errorListeners]) cb()
+  }
+  port.addEventListener('error', onPortError)
+  let disposed = false
+  return {
+    worker,
+    onError(cb) {
+      errorListeners.add(cb)
+      return () => {
+        errorListeners.delete(cb)
+      }
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      port.removeEventListener('error', onPortError)
+      errorListeners.clear()
+      try {
+        worker.destroy()
+      } catch {
+        // Ignore PDFWorker destroy errors
+      }
+      try {
+        port.terminate()
+      } catch {
+        // Ignore Worker terminate errors
+      }
+      URL.revokeObjectURL(workerUrl)
+    },
+  }
+}
+
+/** Pool a single reference-counted PDF.js worker across open PDF readers with idle teardown. */
+export class SharedPdfWorkerPool {
+  private slot: PoolSlot | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly idleMs: number
+  private readonly createEntry: (runtime: PdfRuntime) => SharedPdfWorkerEntry
+
+  constructor(options?: {
+    readonly idleMs?: number
+    readonly createEntry?: (runtime: PdfRuntime) => SharedPdfWorkerEntry
+  }) {
+    this.idleMs = options?.idleMs ?? 15_000
+    this.createEntry = options?.createEntry ?? createBrowserPdfWorkerEntry
+  }
+
+  get activeLeases(): number {
+    return this.slot?.refCount ?? 0
+  }
+
+  get hasWorker(): boolean {
+    return this.slot !== null && !this.slot.disposed
+  }
+
+  acquire(runtime: PdfRuntime): SharedPdfWorkerLease {
+    this.clearIdleTimer()
+    if (!this.slot || this.slot.disposed) {
+      const entry = this.createEntry(runtime)
+      const createdSlot: PoolSlot = { entry, refCount: 0, disposed: false }
+      entry.onError(() => {
+        this.disposeSlot(createdSlot)
+      })
+      this.slot = createdSlot
+    }
+    const ownedSlot = this.slot
+    ownedSlot.refCount++
+    let active = true
+    return {
+      worker: ownedSlot.entry.worker,
+      onError: (cb) => ownedSlot.entry.onError(cb),
+      release: () => {
+        if (!active) return
+        active = false
+        if (ownedSlot.disposed) return
+        ownedSlot.refCount = Math.max(0, ownedSlot.refCount - 1)
+        if (ownedSlot.refCount === 0 && this.slot === ownedSlot) {
+          this.scheduleIdle(ownedSlot)
+        }
+      },
+      invalidate: () => {
+        if (active) {
+          active = false
+        }
+        this.disposeSlot(ownedSlot)
+      },
+    }
+  }
+
+  disposeNow(): void {
+    if (this.slot) this.disposeSlot(this.slot)
+  }
+
+  private disposeSlot(target: PoolSlot): void {
+    if (this.slot === target) {
+      this.clearIdleTimer()
+      this.slot = null
+    }
+    if (target.disposed) return
+    target.disposed = true
+    target.refCount = 0
+    target.entry.dispose()
+  }
+
+  private scheduleIdle(target: PoolSlot): void {
+    this.clearIdleTimer()
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined
+      if (this.slot === target && target.refCount === 0) {
+        this.disposeSlot(target)
+      }
+    }, this.idleMs)
+    this.idleTimer.unref?.()
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer === undefined) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = undefined
+  }
+}
+
+export const sharedPdfWorkerPool = new SharedPdfWorkerPool()
 
 interface MaterialBytesEntry {
   readonly materialId: string

@@ -737,7 +737,7 @@ test('PdfBitmapCache, MaterialBytesCache, and PriorityRenderQueue manage LRU bud
     write: false,
   })
   const runtimeMod = await import(`data:text/javascript;base64,${Buffer.from(runtimeBundle.outputFiles[0].text).toString('base64')}`)
-  const { MaterialBytesCache, PdfBitmapCache, PriorityRenderQueue } = runtimeMod
+  const { MaterialBytesCache, PdfBitmapCache, PriorityRenderQueue, SharedPdfWorkerPool } = runtimeMod
 
   const bytesCache = new MaterialBytesCache(10)
   bytesCache.set('m1:4:a', 'm1', new Uint8Array([1, 2, 3, 4]))
@@ -798,6 +798,66 @@ test('PdfBitmapCache, MaterialBytesCache, and PriorityRenderQueue manage LRU bud
   queue.notifyResume()
   await queuedDuringMotion
   assert.deepEqual(order, ['near', 'far', 'after-motion'])
+
+  // SharedPdfWorkerPool shares one worker across concurrent leases and tears down after idle timeout
+  let createdWorkers = 0
+  let disposedWorkers = 0
+  const pool = new SharedPdfWorkerPool({
+    idleMs: 30,
+    createEntry: () => {
+      const id = ++createdWorkers
+      const errListeners = new Set<() => void>()
+      return {
+        worker: { id } as any,
+        onError(cb: () => void) {
+          errListeners.add(cb)
+          return () => { errListeners.delete(cb) }
+        },
+        dispose() {
+          disposedWorkers++
+          errListeners.clear()
+        },
+      }
+    },
+  })
+  const fakeRuntime = {} as any
+  const lease1 = pool.acquire(fakeRuntime)
+  const lease2 = pool.acquire(fakeRuntime)
+  assert.equal(lease1.worker, lease2.worker)
+  assert.equal(createdWorkers, 1)
+  assert.equal(pool.activeLeases, 2)
+  assert.equal(pool.hasWorker, true)
+
+  lease1.release()
+  lease1.release() // idempotent double release must not drop refCount twice
+  assert.equal(pool.activeLeases, 1)
+  assert.equal(disposedWorkers, 0)
+
+  lease2.release()
+  assert.equal(pool.activeLeases, 0)
+  // Re-acquiring before idle timeout reuses existing warm worker
+  const lease3 = pool.acquire(fakeRuntime)
+  assert.equal(createdWorkers, 1)
+  assert.equal(disposedWorkers, 0)
+  lease3.release()
+
+  for (let i = 0; i < 20 && pool.hasWorker; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  assert.equal(pool.hasWorker, false)
+  assert.equal(disposedWorkers, 1)
+
+  // Invalidate replaces worker cleanly without letting stale releases affect the next slot
+  const lease4 = pool.acquire(fakeRuntime)
+  assert.equal(createdWorkers, 2)
+  lease4.invalidate()
+  assert.equal(disposedWorkers, 2)
+  const lease5 = pool.acquire(fakeRuntime)
+  assert.equal(createdWorkers, 3)
+  lease4.release() // stale lease release must not decrement activeLeases
+  assert.equal(pool.activeLeases, 1)
+  pool.disposeNow()
+  assert.equal(disposedWorkers, 3)
 })
 
 test('createActivityStore isolates reasoning deltas from unrelated UI subscribers and ActivityDrawer collapses cleanly', async () => {

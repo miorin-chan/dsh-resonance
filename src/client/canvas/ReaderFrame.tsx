@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent, RefObject } from 'react'
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask, TextLayer } from 'pdfjs-dist'
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from 'pdfjs-dist'
 import {
   isInPlaceAnchorAnnotation, MAX_QUOTE, READER_MAX_SIZE, READER_MIN_SIZE,
   type Anchor, type Annotation, type MaterialSummary, type Rect, type WorkbenchApi,
@@ -22,7 +22,7 @@ import {
 import { formatWorkbenchError, markdownLabels, type Translate } from '../format.js'
 import {
   createPdfDataFactory, loadPdfRuntime, materialBytesCache, pdfBitmapCache, PriorityRenderQueue,
-  type PdfJsModule,
+  sharedPdfWorkerPool, type PdfJsModule, type SharedPdfWorkerLease,
 } from './pdf-runtime.js'
 import type { FlatOutlineItem, ReaderToolbarState } from './ReaderToolbar.js'
 import { useCounterScaleRef } from './zoom-registry.js'
@@ -1552,9 +1552,8 @@ const PdfViewer = memo(function PdfViewer({
 
   useEffect(() => {
     const lifetime = new AbortController()
-    let workerUrl: string | undefined
-    let port: Worker | undefined
-    let worker: PDFWorker | undefined
+    let lease: SharedPdfWorkerLease | undefined
+    let offLeaseError: (() => void) | undefined
     let task: PDFDocumentLoadingTask | undefined
     let textLayerClass: PdfJsModule['TextLayer'] | undefined
     pageTextsRef.current.clear()
@@ -1566,19 +1565,17 @@ const PdfViewer = memo(function PdfViewer({
     setCurrentPage(1)
 
     function release() {
-      worker?.destroy()
-      port?.terminate()
+      offLeaseError?.()
+      offLeaseError = undefined
+      lease?.release()
+      lease = undefined
       textLayerClass?.cleanup()
-      if (workerUrl) URL.revokeObjectURL(workerUrl)
-      worker = undefined
-      port = undefined
-      workerUrl = undefined
     }
 
     function dispose() {
       if (lifetime.signal.aborted) return
       lifetime.abort()
-      if (!task || !port) {
+      if (!task) {
         release()
         return
       }
@@ -1595,19 +1592,16 @@ const PdfViewer = memo(function PdfViewer({
       try {
         const runtime = await loadPdfRuntime(readPdfAsset, lifetime.signal)
         if (lifetime.signal.aborted) return
-        const { pdfjs, workerBytes } = runtime
+        const { pdfjs } = runtime
         textLayerClass = pdfjs.TextLayer
-        workerUrl = URL.createObjectURL(new Blob([workerBytes], { type: 'text/javascript' }))
-        port = new Worker(workerUrl, { type: 'module', name: 'resonance-pdf' })
-        port.addEventListener('error', (e) => {
-          e.preventDefault()
-          setPdf('error')
+        lease = sharedPdfWorkerPool.acquire(runtime)
+        offLeaseError = lease.onError(() => {
+          if (!lifetime.signal.aborted) setPdf('error')
           dispose()
-        }, { signal: lifetime.signal })
-        worker = pdfjs.PDFWorker.create({ port })
+        })
         task = pdfjs.getDocument({
           data: bytes.slice(),
-          worker,
+          worker: lease.worker,
           useWorkerFetch: false,
           useWasm: false,
           enableXfa: false,
@@ -1620,8 +1614,6 @@ const PdfViewer = memo(function PdfViewer({
         })
         const document = await task.promise
         if (lifetime.signal.aborted) return
-        URL.revokeObjectURL(workerUrl)
-        workerUrl = undefined
 
         const firstPage = await document.getPage(1)
         if (lifetime.signal.aborted) return
