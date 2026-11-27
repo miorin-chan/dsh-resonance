@@ -9,6 +9,7 @@ import { cubicEdgePath, type MaterialAnchorGeometry } from '../../lib/core/geome
 import type { Box } from '../../lib/core/layout.js'
 import { formatFocus, formatRunFailure, formatStep, markdownLabels, type Translate } from '../format.js'
 import type { WorkbenchKey } from '../labels.js'
+import { useCounterScaleRef } from './zoom-registry.js'
 
 export function ModelFocusNode({
   activity, materialsById, materialBoxes, materialGeometries, annotationBoxes, fallbackAnnotationIds = [], t,
@@ -22,6 +23,7 @@ export function ModelFocusNode({
   t: Translate
 }) {
   const lastAnchorRef = useRef<{ readonly runId: string; readonly box: Box } | null>(null)
+  const pillRef = useCounterScaleRef<HTMLDivElement>()
   const { run, focus } = activity
   if (run.kind !== 'running' || !focus) return null
 
@@ -93,6 +95,7 @@ export function ModelFocusNode({
         })}
       </svg>
       <div
+        ref={pillRef}
         className="rc-model-focus-pill"
         style={{ left: pillBox.x, top: pillBox.y }}
         role="status"

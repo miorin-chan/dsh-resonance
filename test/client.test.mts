@@ -23,12 +23,19 @@ const plugin = moduleEntry.factory((id: string) => {
   if (id === 'zod') return zod
   if (id === 'react') {
     return {
+      createContext: <T,>(defaultValue: T) => ({ Provider: 'Provider', _currentValue: defaultValue }),
       memo: <T,>(fn: T): T => fn,
+      useCallback: <T,>(fn: T): T => fn,
+      useContext: <T,>(ctx: { _currentValue: T }): T => ctx._currentValue,
+      useEffect: () => {},
       useLayoutEffect(fn: () => void | (() => void)) {
         const cleanup = fn()
         if (typeof cleanup === 'function' && activeEffectSink) activeEffectSink.push(cleanup)
       },
       useMemo<T>(fn: () => T): T { return fn() },
+      useRef: <T,>(init: T) => ({ current: init }),
+      useState: <T,>(init: T | (() => T)) => [typeof init === 'function' ? (init as () => T)() : init, () => {}],
+      useSyncExternalStore: <T,>(_sub: unknown, getSnapshot: () => T): T => getSnapshot(),
     }
   }
   if (id === 'react/jsx-runtime') {
@@ -103,6 +110,9 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const readerJsx = canvasSrc.slice(readerStart, readerEnd)
   assert.equal(/\bon[A-Z]\w*=\{(?:async )?\(/.test(readerJsx), false, 'ReaderFrame must receive stable memoized callbacks')
   assert.equal(canvasSrc.includes('.backgroundPosition'), false, 'Dot grid backdrop must translate on GPU rather than repainting backgroundPosition')
+  assert.equal(canvasSrc.includes('querySelectorAll'), false, 'Camera transform loop must not querySelectorAll inside .rc-world')
+  assert.equal(canvasSrc.includes("world.style.setProperty('--rc-zoom'"), false, 'Camera transform loop must not mutate --rc-zoom on .rc-world')
+  assert.equal(canvasSrc.includes('<style>{canvasStyles}</style>'), false, 'Canvas styles must be injected once instead of remounting an inline <style>')
   assert.ok(pdfViewerSrc.includes('shouldRenderPdfBitmap') && pdfViewerSrc.includes('shouldMountPdfTextLayer'), 'PdfViewer must enforce distance LOD and lazy TextLayer mounting')
   assert.equal(pdfViewerSrc.includes('disableFontFace: false'), true, 'PdfViewer must enable native FontFace rendering')
   assert.equal(pdfViewerSrc.includes('disableFontFace: true'), false, 'PdfViewer must not force JS vector path glyphs via disableFontFace: true')
@@ -111,6 +121,8 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')
 
   const canvasStyleSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/canvas-style.ts'), 'utf8')
+  assert.equal(canvasStyleSrc.includes('backdrop-filter'), false, 'Canvas HUD surfaces must avoid full-screen backdrop-filter readback passes')
+  assert.equal(canvasStyleSrc.includes("data-moving='true'"), false, 'Canvas styles must not toggle shadows/transitions via data-moving')
   const ruleBlock = (selector: string): string => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const suffix = selector.endsWith(',') ? '[^{]*\\{' : '\\s*\\{'

@@ -25,6 +25,7 @@ import {
   type PdfJsModule,
 } from './pdf-runtime.js'
 import type { FlatOutlineItem, ReaderToolbarState } from './ReaderToolbar.js'
+import { useCounterScaleRef } from './zoom-registry.js'
 
 export interface ReaderFocusRequest {
   readonly key: number
@@ -249,9 +250,11 @@ function InPlaceMicroBar({
   t: Translate
 }) {
   const [actionBusy, setActionBusy] = useState(false)
+  const barRef = useCounterScaleRef<HTMLDivElement>()
   const { id, code, revision, pendingDeletion } = annotation
   return (
     <div
+      ref={barRef}
       className="rc-inplace-actions"
       style={style}
       role="toolbar"
@@ -961,6 +964,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
   const markRefs = useRef(new Map<string, HTMLElement>())
   const activeContainer = mode === 'source' ? sourceRef : containerRef
   const selectionFab = useSelection(activeContainer, hostRef, true)
+  const selectionFabRef = useCounterScaleRef<HTMLButtonElement>()
   const mdLabels = useMemo(() => markdownLabels(t), [t])
 
   const textHighlights = useMemo(
@@ -982,6 +986,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
   )
 
   const sections = useMemo(() => {
+    if (mode !== 'source') return []
     const edges = new Map<number, number>([[0, 0], [text.length, 0]])
     for (const { anchor: { start, end } } of textHighlights) {
       edges.set(start, (edges.get(start) ?? 0) + 1)
@@ -997,7 +1002,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
         : []
       return { start, end, covering }
     })
-  }, [textHighlights, text.length])
+  }, [mode, textHighlights, text.length])
 
   useLayoutEffect(() => {
     if (mode !== 'rendered') {
@@ -1023,6 +1028,8 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
     }
     return out
   }, [textHighlights, renderedRectsById])
+  const renderedOverlaysRef = useRef(renderedOverlays)
+  renderedOverlaysRef.current = renderedOverlays
 
   const reportGeometryRef = useRef(onReportBodyGeometry)
   reportGeometryRef.current = onReportBodyGeometry
@@ -1039,7 +1046,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
         if (box) markBoxes.set(id, box)
       }
     } else {
-      for (const item of renderedOverlays) {
+      for (const item of renderedOverlaysRef.current) {
         const r = item.rects[0]
         if (r) {
           markBoxes.set(item.annotation.id, {
@@ -1057,7 +1064,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
       textLength: Math.max(1, text.length),
       markBoxes,
     })
-  }, [mode, text, textHighlights, renderedOverlays, bodyRef])
+  }, [mode, text, textHighlightKey, renderedRectsById, bodyRef])
 
   const handledFocusKeyRef = useRef<number | null>(null)
   const panRef = useRef(onPanToWorldRect)
@@ -1219,6 +1226,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
       {showSourceNotice && <p className="rc-inline-notice" role="status">{t('highlightNotFoundInSource')}</p>}
       {selectionFab && (
         <button
+          ref={selectionFabRef}
           type="button"
           className="rc-selection-fab"
           style={selectionFab}
@@ -1531,6 +1539,7 @@ const PdfViewer = memo(function PdfViewer({
   const selectedPageInfoRef = useRef(selectedPageInfo)
   selectedPageInfoRef.current = selectedPageInfo
   const wellRef = useRef<HTMLDivElement>(null)
+  const selectionFabRef = useCounterScaleRef<HTMLButtonElement>()
   const layerRefs = useRef(new Map<number, { layer: HTMLElement; surface: HTMLElement }>())
   const BinaryDataFactory = useMemo(() => createPdfDataFactory(readPdfAsset), [readPdfAsset])
 
@@ -2005,6 +2014,7 @@ const PdfViewer = memo(function PdfViewer({
     >
       {selectedPageInfo?.fab && (
         <button
+          ref={selectionFabRef}
           type="button"
           className="rc-selection-fab"
           style={selectedPageInfo.fab}

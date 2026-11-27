@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
   ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
@@ -21,13 +21,14 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AnnotationIndex } from './AnnotationIndex.js'
 import { annotationPreview, AnnotationNode, type ReplyOptionSummary, type ReplyTargetSummary } from './AnnotationNode.js'
-import { canvasStyles } from './canvas-style.js'
+import { ensureCanvasStyles } from './canvas-style.js'
 import { EdgesLayer } from './EdgesLayer.js'
 import { MaterialsBackupPanel } from './MaterialsBackupPanel.js'
 import { ReaderFrame, type ReaderFocusRequest } from './ReaderFrame.js'
 import { ReaderToolbar, type ReaderToolbarState } from './ReaderToolbar.js'
 import { ActivityDrawer, ModelFocusNode } from './ResonanceOverlay.js'
 import { SelectionBar } from './SelectionBar.js'
+import { createZoomScaleRegistry, ZoomRegistryContext } from './zoom-registry.js'
 
 const EMPTY_MATERIALS: readonly MaterialSummary[] = []
 const EMPTY_ANNOTATIONS: readonly Annotation[] = []
@@ -59,6 +60,36 @@ function scopeSetByMaterial(
   }
   cacheRef.current = next
   return next
+}
+
+function sameToolbarState(a: ReaderToolbarState | undefined, b: ReaderToolbarState | null): boolean {
+  if (!a || !b) return a === b
+  if (a.kind !== b.kind || a.materialId !== b.materialId || a.code !== b.code || a.name !== b.name) {
+    return false
+  }
+  switch (a.kind) {
+    case 'basic':
+      return true
+    case 'markdown':
+      return b.kind === 'markdown' && a.mode === b.mode
+    case 'image':
+      return b.kind === 'image' && a.loaded === b.loaded && a.regionMode === b.regionMode
+    case 'pdf':
+      return (
+        b.kind === 'pdf'
+        && a.ready === b.ready
+        && a.currentPage === b.currentPage
+        && a.totalPages === b.totalPages
+        && a.outline === b.outline
+        && a.outlineOpen === b.outlineOpen
+        && a.searchOpen === b.searchOpen
+        && a.searchQuery === b.searchQuery
+        && a.searchMatchesCount === b.searchMatchesCount
+        && a.activeMatchIdx === b.activeMatchIdx
+        && a.searchIndexing === b.searchIndexing
+        && a.regionMode === b.regionMode
+      )
+  }
 }
 
 export interface ResonanceCanvasProps {
@@ -339,7 +370,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const [camera, setCamera] = useState<Camera>(() => cachedView?.camera ?? { x: 0, y: 0, zoom: 1 })
   const cameraRef = useRef(camera)
   const committedCameraRef = useRef(camera)
-  const lastWorldZoomRef = useRef(camera.zoom)
+  const zoomRegistry = useMemo(() => createZoomScaleRegistry(cachedView?.camera.zoom ?? 1), [])
   const lastGridStepRef = useRef(gridStepForZoom(camera.zoom))
   const cameraRafRef = useRef(0)
   const cameraMovingRef = useRef(false)
@@ -355,7 +386,16 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [])
 
   const viewportRef = useRef<HTMLDivElement>(null)
+  const viewportRectRef = useRef<{ readonly left: number; readonly top: number; readonly width: number; readonly height: number } | null>(null)
+  const syncViewportRect = useCallback(() => {
+    const el = viewportRef.current
+    if (el) viewportRectRef.current = el.getBoundingClientRect()
+  }, [])
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 })
+
+  useLayoutEffect(() => {
+    ensureCanvasStyles(sectionRef.current?.ownerDocument)
+  }, [])
   const viewportSizeRef = useRef(viewportSize)
   viewportSizeRef.current = viewportSize
   const didAutoFitRef = useRef(cachedView?.didAutoFit ?? false)
@@ -834,7 +874,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const handleToolbarState = useCallback((materialId: string, state: ReaderToolbarState | null) => {
     setToolbarStates((prev) => {
       const existing = prev.get(materialId)
-      if (state === null && !existing) return prev
+      if (sameToolbarState(existing, state)) return prev
       const next = new Map(prev)
       if (state === null) next.delete(materialId)
       else next.set(materialId, state)
@@ -846,23 +886,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const world = worldRef.current
     if (world) {
       world.style.transform = `translate3d(${cam.x}px, ${cam.y}px, 0) scale(${cam.zoom})`
-      if (cam.zoom !== lastWorldZoomRef.current || !moving) {
-        const zoomText = String(cam.zoom)
-        if (moving) {
-          for (const pill of world.querySelectorAll<HTMLElement>('.rc-model-focus-pill, .rc-selection-fab, .rc-inplace-actions')) {
-            pill.style.setProperty('--rc-zoom', zoomText)
-          }
-        } else {
-          if (lastWorldZoomRef.current !== cam.zoom) {
-            world.style.setProperty('--rc-zoom', zoomText)
-            lastWorldZoomRef.current = cam.zoom
-          }
-          for (const pill of world.querySelectorAll<HTMLElement>('.rc-model-focus-pill, .rc-selection-fab, .rc-inplace-actions')) {
-            pill.style.removeProperty('--rc-zoom')
-          }
-        }
-      }
     }
+    zoomRegistry.setZoom(cam.zoom)
     if (gridRef.current) {
       const targetStep = gridStepForZoom(cam.zoom)
       if (!moving && lastGridStepRef.current !== targetStep) {
@@ -877,11 +902,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     if (zoomReadoutRef.current) {
       zoomReadoutRef.current.textContent = `${Math.round(cam.zoom * 100)}%`
     }
-    if (sectionRef.current) {
-      if (moving) sectionRef.current.dataset.moving = 'true'
-      else delete sectionRef.current.dataset.moving
-    }
-  }, [])
+  }, [zoomRegistry])
 
   const updateCamera = useCallback((nextOrFn: Camera | ((prev: Camera) => Camera), mode: 'immediate' | 'interactive' = 'immediate') => {
     const next = typeof nextOrFn === 'function' ? nextOrFn(cameraRef.current) : nextOrFn
@@ -895,7 +916,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     if (mode === 'immediate') {
       cameraMovingRef.current = false
       window.clearTimeout(cameraSettleTimerRef.current)
-      if (sectionRef.current) delete sectionRef.current.dataset.moving
       committedCameraRef.current = next
       setCamera(next)
       for (const listener of cameraSettleListenersRef.current) listener()
@@ -1002,7 +1022,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [materialBoxes, annotationBoxes, getViewportInsets, updateCamera])
 
   const zoomViewport = useCallback((factor: number | 'reset') => {
-    const rect = viewportRef.current?.getBoundingClientRect()
+    const rect = viewportRectRef.current ?? (viewportRectRef.current = viewportRef.current?.getBoundingClientRect() ?? null)
     if (!rect) {
       if (factor === 'reset') updateCamera((c) => ({ ...c, zoom: clampZoom(1) }), 'immediate')
       return
@@ -1015,15 +1035,24 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   useEffect(() => {
     const el = viewportRef.current
     if (!el) return
+    const sync = () => {
+      viewportRectRef.current = el.getBoundingClientRect()
+    }
     const observer = new ResizeObserver(([entry]) => {
+      sync()
       setViewportSize({
         width: Math.floor(entry.contentRect.width),
         height: Math.floor(entry.contentRect.height),
       })
     })
     observer.observe(el)
+    window.addEventListener('resize', sync)
+    sync()
     setViewportSize({ width: el.clientWidth, height: el.clientHeight })
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', sync)
+    }
   }, [])
 
   useEffect(() => {
@@ -1080,7 +1109,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         const rawDelta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
         const clamped = Math.max(-40, Math.min(40, rawDelta))
         const factor = Math.exp(-clamped * 0.006)
-        const rect = el.getBoundingClientRect()
+        const rect = viewportRectRef.current ?? (viewportRectRef.current = el.getBoundingClientRect())
         updateCamera((prev) => zoomAtPoint(prev, factor, event.clientX, event.clientY, rect), 'interactive')
         return
       }
@@ -1298,7 +1327,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       }
 
       if (gesture.kind === 'marquee') {
-        const rect = viewportRef.current?.getBoundingClientRect()
+        const rect = viewportRectRef.current ?? (viewportRectRef.current = viewportRef.current?.getBoundingClientRect() ?? null)
         if (!rect) return
         const world = screenToWorld(event.clientX, event.clientY, rect, cameraRef.current)
         gestureRef.current = { ...gesture, currentWX: world.x, currentWY: world.y }
@@ -1317,7 +1346,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         const dy = (event.clientY - gesture.startY) / zoom
         if (!gesture.moved && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < 4) return
         gestureRef.current = { ...gesture, moved: true }
-        if (sectionRef.current) sectionRef.current.dataset.moving = 'true'
         const pos = { x: Math.round(gesture.originX + dx), y: Math.round(gesture.originY + dy) }
         const next = new Map(dragOverridesRef.current)
         next.set(`mat:${gesture.id}`, pos)
@@ -1330,7 +1358,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       if (gesture.kind === 'resizeMaterial') {
         const dw = (event.clientX - gesture.startX) / zoom
         const width = Math.round(Math.min(READER_MAX_SIZE.width, Math.max(READER_MIN_SIZE.width, gesture.originW + dw)))
-        if (sectionRef.current) sectionRef.current.dataset.moving = 'true'
         const next = new Map(resizeOverridesRef.current)
         next.set(gesture.id, { width, height: gesture.originH })
         resizeOverridesRef.current = next
@@ -1344,7 +1371,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         const dy = (event.clientY - gesture.startY) / zoom
         if (!gesture.moved && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < 4) return
         gestureRef.current = { ...gesture, moved: true }
-        if (sectionRef.current) sectionRef.current.dataset.moving = 'true'
         const pos = { x: Math.round(gesture.originX + dx), y: Math.round(gesture.originY + dy) }
         const next = new Map(dragOverridesRef.current)
         next.set(`ann:${gesture.id}`, pos)
@@ -1362,7 +1388,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         const width = Math.round(Math.min(ANNOTATION_MAX_SIZE.width, Math.max(ANNOTATION_MIN_SIZE.width, gesture.originW + dw)))
         const height = Math.round(Math.min(ANNOTATION_MAX_SIZE.height, Math.max(ANNOTATION_MIN_SIZE.height, gesture.originH + dh)))
         if (sectionRef.current) {
-          sectionRef.current.dataset.moving = 'true'
           sectionRef.current.dataset.resizing = 'annotation'
         }
         const next = new Map(annotationResizeOverridesRef.current)
@@ -1384,7 +1409,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       if (gesture.kind === 'marquee') pendingMarquee = null
       flushPendingGesture()
       if (sectionRef.current) {
-        if (!cameraMovingRef.current) delete sectionRef.current.dataset.moving
         delete sectionRef.current.dataset.resizing
       }
 
@@ -1531,7 +1555,6 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     return () => {
       if (dragRaf) window.cancelAnimationFrame(dragRaf)
       if (sectionRef.current) {
-        if (!cameraMovingRef.current) delete sectionRef.current.dataset.moving
         delete sectionRef.current.dataset.resizing
       }
       window.clearTimeout(suppressTimerRef.current)
@@ -1542,6 +1565,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [updateCamera])
 
   function onViewportPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    syncViewportRect()
     const liveCamera = cameraRef.current
     if (event.button === 1 || (event.button === 0 && spaceHeld)) {
       event.preventDefault()
@@ -1560,7 +1584,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       if (target.closest('button, a, input, textarea, select, .rc-hud-cluster, .rc-viewport-dock, .rc-reader-toolbar-dock, .rc-index-panel, .rc-selection-dock, .rc-activity-drawer, .rc-composer-hint, .rc-inline-composer, .rc-banner')) {
         return
       }
-      const rect = viewportRef.current?.getBoundingClientRect()
+      const rect = viewportRectRef.current ?? (viewportRectRef.current = viewportRef.current?.getBoundingClientRect() ?? null)
       if (!rect) return
       const world = screenToWorld(event.clientX, event.clientY, rect, liveCamera)
       gestureRef.current = {
@@ -2118,9 +2142,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       data-selecting={selecting || undefined}
       data-panning={spaceHeld || undefined}
     >
-      <style>{canvasStyles}</style>
-
-      <div className="rc-viewport" ref={viewportRef} onPointerDown={onViewportPointerDown}>
+      <div className="rc-viewport" ref={viewportRef} onPointerEnter={syncViewportRect} onPointerDown={onViewportPointerDown}>
         <div
           ref={gridRef}
           className="rc-grid-backdrop"
@@ -2130,13 +2152,13 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           }}
         />
 
+        <ZoomRegistryContext.Provider value={zoomRegistry}>
         <div
           ref={worldRef}
           className="rc-world"
           style={{
             transform: `translate3d(${liveCamera.x}px, ${liveCamera.y}px, 0) scale(${liveCamera.zoom})`,
-            '--rc-zoom': camera.zoom,
-          } as CSSProperties}
+          }}
         >
           <ModelFocusNode
             activity={activity}
@@ -2339,6 +2361,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             strokeWidth={edgeStrokeWidth}
           />
         </div>
+        </ZoomRegistryContext.Provider>
 
         <div className="rc-hud-bar">
           <div className="rc-hud-cluster rc-hud-left" onPointerDown={(e) => e.stopPropagation()}>

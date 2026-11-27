@@ -165,8 +165,7 @@ export const canvasStyles = `
 .dsh-resonance-canvas .rc-banner,
 .dsh-resonance-canvas .rc-composer-hint {
   border: 1px solid var(--dsw-alias-border-l2);
-  background: color-mix(in srgb, var(--dsw-alias-card-fill) 86%, transparent);
-  backdrop-filter: blur(18px) saturate(140%);
+  background: color-mix(in srgb, var(--dsw-alias-card-fill) 96%, transparent);
   box-shadow: var(--dsw-elevation-panel, 0 4px 16px rgba(0, 0, 0, 0.14));
 }
 
@@ -177,7 +176,7 @@ export const canvasStyles = `
   border: 1px solid var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
   border-radius: var(--dsw-radius-md, 10px);
   background: var(--dsw-alias-card-fill, var(--dsw-alias-bg-base));
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
   overflow: visible;
   z-index: 2;
   transition: opacity 0.14s ease, border-color 0.14s ease;
@@ -870,7 +869,7 @@ export const canvasStyles = `
   border: 1px solid var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
   border-radius: var(--dsw-radius-md, 10px);
   background: var(--dsw-alias-card-fill);
-  box-shadow: var(--dsw-elevation-panel, 0 4px 16px rgba(0, 0, 0, 0.08));
+  box-shadow: var(--dsw-elevation-panel, 0 2px 10px rgba(0, 0, 0, 0.08));
   z-index: 4;
   cursor: default;
   contain: layout style;
@@ -2096,26 +2095,17 @@ export const canvasStyles = `
     inset-block-start: 96px;
   }
 }
-
-.dsh-resonance-canvas[data-moving='true'] .rc-hud-island,
-.dsh-resonance-canvas[data-moving='true'] .rc-toolbar-popover,
-.dsh-resonance-canvas[data-moving='true'] .rc-banner,
-.dsh-resonance-canvas[data-moving='true'] .rc-selection-bar,
-.dsh-resonance-canvas[data-moving='true'] .rc-selection-reply-popover,
-.dsh-resonance-canvas[data-moving='true'] .rc-activity-drawer,
-.dsh-resonance-canvas[data-moving='true'] .rc-index-panel,
-.dsh-resonance-canvas[data-moving='true'] .rc-composer-hint {
-  backdrop-filter: none;
-}
-
-.dsh-resonance-canvas[data-moving='true'] .rc-annotation-node,
-.dsh-resonance-canvas[data-moving='true'] .rc-reader-frame,
-.dsh-resonance-canvas[data-moving='true'] .rc-edge-path {
-  transition: none;
-}
-
-.dsh-resonance-canvas[data-moving='true'] .rc-reader-frame,
-.dsh-resonance-canvas[data-moving='true'] .rc-annotation-node {
-  box-shadow: none;
-}
 `
+
+const STYLE_ATTR = 'data-dsh-resonance-styles'
+
+/** Inject resonance canvas styles once per document head instead of remounting a large inline <style>. */
+export function ensureCanvasStyles(doc?: Document | null): void {
+  const targetDoc = doc ?? (typeof document !== 'undefined' ? document : null)
+  if (!targetDoc?.head) return
+  if (targetDoc.querySelector(`style[${STYLE_ATTR}]`)) return
+  const el = targetDoc.createElement('style')
+  el.setAttribute(STYLE_ATTR, '1')
+  el.textContent = canvasStyles
+  targetDoc.head.appendChild(el)
+}
