@@ -36,4 +36,13 @@ DSH stores uploaded files byte for byte and applies its native image admission a
 An image-capable model can inspect raster originals and PDF page images when local canvas rendering is available.
 PDF text extraction reads the existing text layer.
 
+## Screenshots
+
+The canvas shows two selected annotation cards and the actions available for that selection.
+The screenshots show the Chinese interface.
+
+| | Light | Dark |
+| --- | --- | --- |
+| Resonance canvas | ![Resonance canvas with two selected annotation cards in the light theme](docs/assets/screenshots/main-light.png) | ![Resonance canvas with two selected annotation cards in the dark theme](docs/assets/screenshots/main-dark.png) |
+
 [Project notes](docs/README.md)
