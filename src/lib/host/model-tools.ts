@@ -4,13 +4,14 @@ import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
-import { MAX_QUOTE, MAX_TEXT, type AnnotationInput } from '../core/contract.js'
+import { MAX_QUOTE, MAX_TEXT, sameAnchor, type Anchor, type Annotation, type AnnotationInput } from '../core/contract.js'
 import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, editAnnotation, markAnnotationDeletion, resolveAnnotation, resolveMaterial,
 } from '../core/graph.js'
 import { refId, refIds, type StoredMaterial, type WorkbenchRecord } from '../core/schema.js'
 import { MATERIAL_SOURCE } from '../core/turn.js'
+import { resolveTextQuoteSpan } from './anchor-resolve.js'
 import { readOriginal } from './materials.js'
 import type { PdfPageResult } from './pdf-worker.js'
 import type { WorkbenchHost } from './workbench-host.js'
@@ -31,17 +32,62 @@ const rect = z.strictObject({ x: unit, y: unit, width: unit.gt(0), height: unit.
   .refine(({ x, y, width, height }) => x + width <= 1.000001 && y + height <= 1.000001, 'The rectangle must be inside the page.')
 const quote = z.string().min(1).max(MAX_QUOTE)
 const page = z.number().int().min(1)
+const occurrence = z.number().int().min(1).optional()
+  .describe('1-based match index when the quote appears more than once.')
+const contextBefore = z.string().min(1).max(200).optional()
+  .describe('Short snippet immediately preceding the quote to disambiguate duplicates.')
+const contextAfter = z.string().min(1).max(200).optional()
+  .describe('Short snippet immediately following the quote to disambiguate duplicates.')
+
 const toolAnchor = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('article'), materialId: refId }),
-  z.strictObject({ kind: z.literal('text'), materialId: refId, start: z.number().int().min(0), end: z.number().int().positive(), quote })
-    .refine(({ start, end, quote }) => end - start === quote.length, 'The text span must match the quote length.'),
-  z.strictObject({ kind: z.literal('pdf-text'), materialId: refId, page, quote, rects: z.array(rect).min(1).max(200) }),
-  z.strictObject({ kind: z.literal('region'), materialId: refId, page, rect }),
+  z.strictObject({
+    kind: z.literal('article'),
+    materialId: refId.describe('Material code (M1) or ID.'),
+  }),
+  z.strictObject({
+    kind: z.literal('text'),
+    materialId: refId.describe('Text or Markdown material code (M1) or ID.'),
+    quote: quote.describe('Exact passage to highlight in the text/Markdown original.'),
+    start: z.number().int().min(0).optional().describe('Optional UTF-16 start offset; omit to resolve by quote.'),
+    end: z.number().int().positive().optional().describe('Optional UTF-16 end offset; must accompany start.'),
+    occurrence,
+    contextBefore,
+    contextAfter,
+  })
+    .refine(
+      ({ start, end }) => (start === undefined) === (end === undefined),
+      'Provide both start and end, or omit both to resolve by quote.',
+    )
+    .refine(
+      ({ start, end, quote }) => start === undefined || end === undefined || end - start === quote.length,
+      'The text span must match the quote length.',
+    ),
+  z.strictObject({
+    kind: z.literal('pdf-text'),
+    materialId: refId.describe('PDF material code (M1) or ID.'),
+    page: page.describe('1-based PDF page number.'),
+    quote: quote.describe('Exact passage to highlight on that PDF page.'),
+    rects: z.array(rect).min(1).max(200).optional()
+      .describe('Optional normalized [0,1] page boxes; omit to compute automatically from quote.'),
+    occurrence,
+    contextBefore,
+    contextAfter,
+  }),
+  z.strictObject({
+    kind: z.literal('region'),
+    materialId: refId.describe('PDF or image material code (M1) or ID.'),
+    page: page.optional().describe('1-based page number (required for PDFs; defaults to 1 for images).'),
+    rect: rect.describe('Normalized [0,1] top-left box {x, y, width, height} where (0,0) is top-left and (1,1) is bottom-right.'),
+  }),
 ])
+
 const toolAnnotationInput = z.strictObject({
-  text: z.string().max(MAX_TEXT),
-  replyTo: refIds,
-  anchor: toolAnchor.nullable(),
+  text: z.string().max(MAX_TEXT)
+    .describe('Annotation text in Markdown. Use "" for a standalone in-place highlight/region evidence mark.'),
+  replyTo: refIds
+    .describe('Annotation codes (A1) or IDs this entry replies to or cites as evidence. Use [] for standalone marks or top-level notes.'),
+  anchor: toolAnchor.nullable()
+    .describe('Optional original position anchor (text, pdf-text, region, or article), or null for an unanchored card.'),
 })
 
 const TOOL_OUTPUT: ToolDefinition['output'] = {
@@ -49,13 +95,214 @@ const TOOL_OUTPUT: ToolDefinition['output'] = {
   render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }],
 }
 
-function resolveToolInput(record: WorkbenchRecord, input: z.output<typeof toolAnnotationInput>): AnnotationInput {
+function reuseExistingAnchor(
+  existing: Annotation | undefined,
+  rawAnchor: z.output<typeof toolAnchor>,
+  materialId: string,
+): Anchor | null {
+  const prev = existing?.anchor
+  if (!prev || prev.materialId !== materialId || prev.kind !== rawAnchor.kind) return null
+  switch (rawAnchor.kind) {
+    case 'article':
+      return prev
+    case 'text':
+      if (rawAnchor.start !== undefined && rawAnchor.end !== undefined) {
+        const candidate: Anchor = { kind: 'text', materialId, start: rawAnchor.start, end: rawAnchor.end, quote: rawAnchor.quote }
+        return sameAnchor(prev, candidate) ? prev : null
+      }
+      if (
+        prev.kind === 'text'
+        && prev.quote === rawAnchor.quote
+        && rawAnchor.occurrence === undefined
+        && rawAnchor.contextBefore === undefined
+        && rawAnchor.contextAfter === undefined
+      ) {
+        return prev
+      }
+      return null
+    case 'pdf-text':
+      if (rawAnchor.rects !== undefined) {
+        const candidate: Anchor = { kind: 'pdf-text', materialId, page: rawAnchor.page, quote: rawAnchor.quote, rects: rawAnchor.rects }
+        return sameAnchor(prev, candidate) ? prev : null
+      }
+      if (
+        prev.kind === 'pdf-text'
+        && prev.page === rawAnchor.page
+        && prev.quote === rawAnchor.quote
+        && rawAnchor.occurrence === undefined
+        && rawAnchor.contextBefore === undefined
+        && rawAnchor.contextAfter === undefined
+      ) {
+        return prev
+      }
+      return null
+    case 'region': {
+      const candidate: Anchor = { kind: 'region', materialId, page: rawAnchor.page ?? 1, rect: rawAnchor.rect }
+      return sameAnchor(prev, candidate) ? prev : null
+    }
+  }
+}
+
+async function resolveToolAnchorInput(
+  host: WorkbenchHost,
+  record: WorkbenchRecord,
+  input: z.output<typeof toolAnnotationInput>,
+  signal: AbortSignal,
+  cwd: string,
+  existing?: Annotation,
+): Promise<AnnotationInput> {
   const replyTo = input.replyTo.map((ref) => resolveAnnotation(record, ref).id)
   if (new Set(replyTo).size !== replyTo.length) throw new WorkbenchError('duplicate-ids', 'replyTo targets must be distinct.')
-  const anchor = input.anchor
-    ? { ...input.anchor, materialId: resolveMaterial(record, input.anchor.materialId).id }
-    : null
-  return { text: input.text, replyTo, anchor }
+
+  if (input.anchor === null) {
+    if (!input.text.trim()) throw new WorkbenchError('insight-empty', 'An insight needs text or an original position.')
+    return { text: input.text, replyTo, anchor: null }
+  }
+
+  const rawAnchor = input.anchor
+  const material = resolveMaterial(record, rawAnchor.materialId)
+  const reused = reuseExistingAnchor(existing, rawAnchor, material.id)
+  if (reused) {
+    return { text: input.text, replyTo, anchor: reused }
+  }
+
+  if (existing && record.materials.some((item) => item.articleAnnotationId === existing.id)) {
+    throw new WorkbenchError('article-anchor-fixed', 'The article annotation stays linked to its original.')
+  }
+
+  if (rawAnchor.kind === 'article') {
+    return { text: input.text, replyTo, anchor: { kind: 'article', materialId: material.id } }
+  }
+
+  if (rawAnchor.kind === 'text') {
+    if (material.format !== 'text' && material.format !== 'markdown') {
+      throw new WorkbenchError('anchor-format-mismatch', 'The position does not match the original format.')
+    }
+    const bytes = await readOriginal(host.ctx.attachments, material, signal, cwd)
+    const source = new TextDecoder().decode(bytes)
+    if (rawAnchor.start !== undefined && rawAnchor.end !== undefined) {
+      if (source.slice(rawAnchor.start, rawAnchor.end) !== rawAnchor.quote) {
+        throw new WorkbenchError('quote-mismatch', 'The quoted text does not match the original.')
+      }
+      return {
+        text: input.text,
+        replyTo,
+        anchor: {
+          kind: 'text',
+          materialId: material.id,
+          start: rawAnchor.start,
+          end: rawAnchor.end,
+          quote: rawAnchor.quote,
+        },
+      }
+    }
+    const resolved = resolveTextQuoteSpan(source, rawAnchor.quote, {
+      occurrence: rawAnchor.occurrence,
+      contextBefore: rawAnchor.contextBefore,
+      contextAfter: rawAnchor.contextAfter,
+    })
+    if (!resolved) {
+      throw new WorkbenchError('quote-mismatch', 'The quoted text does not match the original.')
+    }
+    return {
+      text: input.text,
+      replyTo,
+      anchor: {
+        kind: 'text',
+        materialId: material.id,
+        start: resolved.start,
+        end: resolved.end,
+        quote: resolved.quote,
+      },
+    }
+  }
+
+  if (rawAnchor.kind === 'pdf-text') {
+    if (material.format !== 'pdf') {
+      throw new WorkbenchError('anchor-format-mismatch', 'The position does not match the original format.')
+    }
+    const docKey = `${material.attachmentId}:${material.bytes}`
+    const loadBytes = () => readOriginal(host.ctx.attachments, material, signal, cwd)
+    if (rawAnchor.rects !== undefined) {
+      const count = await host.pdfWorker.pageCount({ docKey, loadBytes }, signal)
+      if (!count.ok) throw new Error(count.message)
+      if (rawAnchor.page > count.pages) {
+        throw new WorkbenchError('pdf-page-out-of-range', `This PDF has ${count.pages} pages.`, { pages: count.pages })
+      }
+      return {
+        text: input.text,
+        replyTo,
+        anchor: {
+          kind: 'pdf-text',
+          materialId: material.id,
+          page: rawAnchor.page,
+          quote: rawAnchor.quote,
+          rects: rawAnchor.rects,
+        },
+      }
+    }
+    const located = await host.pdfWorker.locateQuote({
+      docKey,
+      page: rawAnchor.page,
+      quote: rawAnchor.quote,
+      occurrence: rawAnchor.occurrence,
+      contextBefore: rawAnchor.contextBefore,
+      contextAfter: rawAnchor.contextAfter,
+      loadBytes,
+    }, signal)
+    if (!located.ok) {
+      if (located.errorCode === 'pdf-page-out-of-range' && located.pages !== undefined) {
+        throw new WorkbenchError('pdf-page-out-of-range', located.message, { pages: located.pages })
+      }
+      if (located.errorCode === 'quote-mismatch') {
+        throw new WorkbenchError('quote-mismatch', located.message)
+      }
+      throw new Error(located.message)
+    }
+    return {
+      text: input.text,
+      replyTo,
+      anchor: {
+        kind: 'pdf-text',
+        materialId: material.id,
+        page: rawAnchor.page,
+        quote: located.quote,
+        rects: located.rects,
+      },
+    }
+  }
+
+  // region anchor
+  if (material.format === 'image') {
+    const targetPage = rawAnchor.page ?? 1
+    if (targetPage !== 1) {
+      throw new WorkbenchError('anchor-format-mismatch', 'The position does not match the original format.')
+    }
+    return {
+      text: input.text,
+      replyTo,
+      anchor: { kind: 'region', materialId: material.id, page: 1, rect: rawAnchor.rect },
+    }
+  }
+  if (material.format === 'pdf') {
+    if (rawAnchor.page === undefined) {
+      throw new WorkbenchError('anchor-format-mismatch', 'The position does not match the original format.')
+    }
+    const count = await host.pdfWorker.pageCount({
+      docKey: `${material.attachmentId}:${material.bytes}`,
+      loadBytes: () => readOriginal(host.ctx.attachments, material, signal, cwd),
+    }, signal)
+    if (!count.ok) throw new Error(count.message)
+    if (rawAnchor.page > count.pages) {
+      throw new WorkbenchError('pdf-page-out-of-range', `This PDF has ${count.pages} pages.`, { pages: count.pages })
+    }
+    return {
+      text: input.text,
+      replyTo,
+      anchor: { kind: 'region', materialId: material.id, page: rawAnchor.page, rect: rawAnchor.rect },
+    }
+  }
+  throw new WorkbenchError('anchor-format-mismatch', 'The position does not match the original format.')
 }
 
 function stepError(error: unknown) {
@@ -147,7 +394,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
     ),
     tool(
       'read_material',
-      'Read a saved original by material code (M1) or ID. PDFs have 1-based pages. With an image-capable model set visual=true for a PDF page image. Raster originals are presented as images when available.',
+      'Read a saved original by material code (M1) or ID. PDFs have 1-based pages. With an image-capable model set visual=true for a PDF page image (returning imageSize for normalized [0,1] region coordinates). Raster originals are presented as images when available.',
       readInput,
       async (args, exec) => {
         const run = host.active(exec)
@@ -173,7 +420,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
     ),
     tool(
       'add_annotation',
-      'Write one short annotation in the language of the discussion. replyTo accepts annotation codes (A1) or IDs. anchor.materialId accepts material codes (M1) or IDs. Returns the new id, code, and revision.',
+      'Write one annotation or in-place evidence highlight/region mark in the discussion language. For text or pdf-text anchors, provide quote (omit start/end and rects — host resolves exact positions). For region anchors, provide normalized [0,1] top-left rect {x,y,width,height}. Create standalone in-place evidence marks (text: "", replyTo: [], anchor) and cite their codes in replyTo of your commentary card. Returns id, code, and revision.',
       toolAnnotationInput,
       async (args, exec) => {
         const run = host.active(exec)
@@ -186,8 +433,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         )
         try {
           const created = await host.store.update(cwd, exec.signal, async (record) => {
-            const canonical = resolveToolInput(record, args)
-            await host.validateAnchor(record, canonical, exec.signal, cwd)
+            const canonical = await resolveToolAnchorInput(host, record, args, exec.signal, cwd)
             return addAnnotation(record, canonical, 'model', { turn: run.turn })
           })
           host.activity.toolEnd(
@@ -206,7 +452,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
     ),
     tool(
       'edit_annotation',
-      'Edit any annotation by code (A1) or ID using its current revision. Pass its full new text, replyTo, and anchor. Preserve the anchor unless deliberately moving the annotation.',
+      'Edit any annotation by code (A1) or ID using its current revision. Pass its full new text, replyTo, and anchor. Preserve the anchor unless deliberately moving or re-quoting the annotation.',
       z.strictObject({ id: refId, revision, annotation: toolAnnotationInput }),
       async (args, exec) => {
         const run = host.active(exec)
@@ -224,8 +470,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         try {
           const updated = await host.store.update(cwd, exec.signal, async (record) => {
             const target = resolveAnnotation(record, args.id, args.revision)
-            const canonical = resolveToolInput(record, args.annotation)
-            await host.validateAnchor(record, canonical, exec.signal, cwd, { existing: target })
+            const canonical = await resolveToolAnchorInput(host, record, args.annotation, exec.signal, cwd, target)
             return editAnnotation(record, target.id, args.revision, canonical)
           })
           host.activity.toolEnd(
@@ -323,13 +568,17 @@ async function attachImage(
 ): Promise<void> {
   exec.signal.throwIfAborted()
   const name = page === undefined ? material.name : `${material.name} · page ${page}.png`
+  const coordNote = `Normalized region coords [0,1] from top-left (0,0) to bottom-right (1,1), page=${page ?? 1}.`
   const [attachment] = await host.ctx.attachments.saveImages([{ data, mediaType, name }])
   exec.signal.throwIfAborted()
   exec.deferContext({
     id: randomUUID() as MessageId,
     role: 'user',
     source: { kind: MATERIAL_SOURCE },
-    content: [{ type: 'text', text: `Original material ${material.code} (${material.id}): ${name}` }, { type: 'image', attachment }],
+    content: [
+      { type: 'text', text: `Original material ${material.code} (${material.id}): ${name}. ${coordNote}` },
+      { type: 'image', attachment },
+    ],
   })
 }
 
@@ -369,6 +618,9 @@ async function readForModel(
       pages: page.pages,
       ...textChunk(page.text, args.offset),
       imageAttached: page.image !== undefined,
+      ...(page.image && page.imageWidth !== undefined && page.imageHeight !== undefined
+        ? { imageSize: { width: page.imageWidth, height: page.imageHeight } }
+        : {}),
       ...(page.visualError ? { imageUnavailable: page.visualError } : {}),
       ...(args.visual && !visual ? { imageUnavailable: 'The active model does not advertise image input.' } : {}),
     }
@@ -391,7 +643,11 @@ async function readForModel(
   }
   if (material.format === 'image' && await supportsImages(host, exec)) {
     await attachImage(host, material, bytes, material.mediaType as ImageMediaType, exec)
-    return { ...head, imageAttached: true }
+    return {
+      ...head,
+      imageAttached: true,
+      ...(material.image ? { imageSize: { width: material.image.width, height: material.image.height } } : {}),
+    }
   }
   const end = args.offset + 3072
   return {

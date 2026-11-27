@@ -257,6 +257,7 @@ function InPlaceMicroBar({
     <div
       ref={barRef}
       className="rc-inplace-actions"
+      data-author={annotation.author}
       style={style}
       role="toolbar"
       aria-label={code}
@@ -264,6 +265,9 @@ function InPlaceMicroBar({
       onClick={(e) => e.stopPropagation()}
     >
       <span className="rc-code-pill">{code}</span>
+      <span className="rc-author-badge" data-author={annotation.author}>
+        {t(annotation.author === 'user' ? 'you' : 'model')}
+      </span>
       <span className="rc-hud-sep" aria-hidden="true" />
       <Tooltip label={t('summon')} portal>
         <button
@@ -1295,6 +1299,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
                     key={item.id}
                     type="button"
                     className="rc-anchor-chip"
+                    data-author={item.author}
                     title={t('jumpTo', { target: jumpTarget })}
                     data-active={item.id === focusedAnnotationId || selectedIds.has(item.id) || lineageActiveIds?.has(item.id) || undefined}
                     data-pulse={item.id === pulsedAnnotationId || undefined}
@@ -1310,7 +1315,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
           )}
           <div className="rc-highlights-overlay">
             {renderedOverlays.map(({ annotation, rects }) => {
-              const { id, code, pendingDeletion } = annotation
+              const { id, code, author, pendingDeletion } = annotation
               const isFocused = id === focusedAnnotationId
               const isSelected = selectedIds.has(id)
               const isLineage = lineageActiveIds !== null && lineageActiveIds.has(id)
@@ -1325,6 +1330,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
                       type="button"
                       className="rc-highlight-rect"
                       style={{ left: r.x, top: r.y, width: r.width, height: r.height }}
+                      data-author={author}
                       data-focused={isFocused || undefined}
                       data-selected={isSelected || undefined}
                       data-lineage={isLineage || undefined}
@@ -1340,6 +1346,7 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
                     <span
                       className="rc-inplace-badge"
                       style={{ left: first.x, top: first.y }}
+                      data-author={author}
                       data-focused={isFocused || undefined}
                       data-selected={isSelected || undefined}
                       data-pending-deletion={pendingDeletion || undefined}
@@ -1378,11 +1385,15 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
             const isLineage = lineageActiveIds !== null && covering.some((c) => lineageActiveIds.has(c.id))
             const isPulsed = pulsedAnnotationId !== null && covering.some((c) => c.id === pulsedAnnotationId)
             const pendingDel = covering.some((c) => c.pendingDeletion)
+            const hasUser = covering.some((c) => c.author === 'user')
+            const hasModel = covering.some((c) => c.author === 'model')
             const inPlace = isStart && isInPlaceAnchorAnnotation(primary)
             return (
               <mark
                 key={start}
                 className="rc-text-mark"
+                data-author={primary.author}
+                data-author-mixed={(hasUser && hasModel) || undefined}
                 data-focused={isFocused || undefined}
                 data-selected={isSelected || undefined}
                 data-lineage={isLineage || undefined}
@@ -1398,7 +1409,12 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
                 onClick={(event) => handleMarkClick(event, primary.id)}
               >
                 {inPlace && (
-                  <span className="rc-inplace-inline-badge" data-focused={isFocused || undefined} data-selected={isSelected || undefined}>
+                  <span
+                    className="rc-inplace-inline-badge"
+                    data-author={primary.author}
+                    data-focused={isFocused || undefined}
+                    data-selected={isSelected || undefined}
+                  >
                     {primary.code}
                   </span>
                 )}
@@ -2956,7 +2972,7 @@ const PageHighlights = memo(function PageHighlights({
   return (
     <div className="rc-highlights-overlay">
       {annotations.map((annotation) => {
-        const { anchor, id, code, text, pendingDeletion } = annotation
+        const { anchor, id, code, author, text, pendingDeletion } = annotation
         if (anchor?.kind !== 'pdf-text' && anchor?.kind !== 'region') return null
         const rects = anchor.kind === 'region' ? [anchor.rect] : anchor.rects
         const first = rects[0]
@@ -2973,6 +2989,7 @@ const PageHighlights = memo(function PageHighlights({
                 type="button"
                 className="rc-highlight-rect"
                 style={rectangleStyle(rect)}
+                data-author={author}
                 data-region={anchor.kind === 'region' || undefined}
                 data-focused={isFocused || undefined}
                 data-selected={isSelected || undefined}
@@ -2994,6 +3011,7 @@ const PageHighlights = memo(function PageHighlights({
               <span
                 className="rc-inplace-badge"
                 style={{ left: `${first.x * 100}%`, top: `${first.y * 100}%` }}
+                data-author={author}
                 data-region={anchor.kind === 'region' || undefined}
                 data-focused={isFocused || undefined}
                 data-selected={isSelected || undefined}

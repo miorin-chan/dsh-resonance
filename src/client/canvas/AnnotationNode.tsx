@@ -47,6 +47,8 @@ export interface ResolvedSourceTarget {
 export interface ReplyTargetSummary {
   readonly id: string
   readonly code: AnnotationCode | null
+  readonly author?: Annotation['author']
+  readonly sourceTarget?: { readonly materialId: string; readonly annotationId: string }
   readonly tooltip?: string
 }
 
@@ -639,9 +641,17 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
                 key={target.id}
                 type="button"
                 className="rc-link-chip"
+                data-target-author={target.author}
                 title={linkTooltip}
                 aria-label={linkTooltip}
-                onClick={() => onJumpToAnnotation(target.id, id)}
+                onMouseEnter={target.sourceTarget ? () => onHoverSource?.(target.sourceTarget!) : undefined}
+                onMouseLeave={target.sourceTarget ? () => onHoverSource?.(null) : undefined}
+                onFocus={target.sourceTarget ? () => onHoverSource?.(target.sourceTarget!) : undefined}
+                onBlur={target.sourceTarget ? () => onHoverSource?.(null) : undefined}
+                onClick={() => {
+                  if (target.sourceTarget) onHoverSource?.(null)
+                  onJumpToAnnotation(target.id, id)
+                }}
               >
                 <span>↩ {target.code}</span>
               </button>

@@ -1,5 +1,7 @@
 import { Worker } from 'node:worker_threads'
-import type { PdfPageResult, PdfWorkerCommand, PdfWorkerReply } from './pdf-worker.js'
+import type {
+  PdfLocateQuoteResult, PdfPageCountResult, PdfPageResult, PdfWorkerCommand, PdfWorkerReply,
+} from './pdf-worker.js'
 
 export interface PdfWorkerClientOptions {
   readonly idleMs?: number
@@ -14,6 +16,26 @@ export interface PdfWorkerReadOptions {
   readonly visual: boolean
   readonly loadBytes: () => Promise<Uint8Array>
 }
+
+export interface PdfWorkerPageCountOptions {
+  readonly docKey: string
+  readonly loadBytes: () => Promise<Uint8Array>
+}
+
+export interface PdfWorkerLocateQuoteOptions {
+  readonly docKey: string
+  readonly page: number
+  readonly quote: string
+  readonly occurrence?: number
+  readonly contextBefore?: string
+  readonly contextAfter?: string
+  readonly loadBytes: () => Promise<Uint8Array>
+}
+
+type WorkerPayload =
+  | Omit<Extract<PdfWorkerCommand, { kind: 'read' }>, 'id'>
+  | Omit<Extract<PdfWorkerCommand, { kind: 'page-count' }>, 'id'>
+  | Omit<Extract<PdfWorkerCommand, { kind: 'locate-quote' }>, 'id'>
 
 const DEFAULT_IDLE_MS = 30_000
 const DEFAULT_TIMEOUT_MS = 25_000
@@ -50,17 +72,42 @@ export class PdfWorkerClient {
   }
 
   readPage(options: PdfWorkerReadOptions, signal: AbortSignal): Promise<PdfPageResult> {
-    signal.throwIfAborted()
-    if (this.closed) {
-      return Promise.reject(new Error('PDF worker client has closed.'))
-    }
-    const task = this.queue.then(async () => {
-      signal.throwIfAborted()
-      if (this.closed) throw new Error('PDF worker client has closed.')
-      return await this.executeSerialized(options, signal)
-    })
-    this.queue = task.then(() => undefined, () => undefined)
-    return task
+    return this.enqueue(
+      options.docKey,
+      options.loadBytes,
+      (bytes) => ({ kind: 'read', docKey: options.docKey, page: options.page, visual: options.visual, ...(bytes ? { bytes } : {}) }),
+      toPageResult,
+      signal,
+    )
+  }
+
+  pageCount(options: PdfWorkerPageCountOptions, signal: AbortSignal): Promise<PdfPageCountResult> {
+    return this.enqueue(
+      options.docKey,
+      options.loadBytes,
+      (bytes) => ({ kind: 'page-count', docKey: options.docKey, ...(bytes ? { bytes } : {}) }),
+      toPageCountResult,
+      signal,
+    )
+  }
+
+  locateQuote(options: PdfWorkerLocateQuoteOptions, signal: AbortSignal): Promise<PdfLocateQuoteResult> {
+    return this.enqueue(
+      options.docKey,
+      options.loadBytes,
+      (bytes) => ({
+        kind: 'locate-quote',
+        docKey: options.docKey,
+        page: options.page,
+        quote: options.quote,
+        ...(options.occurrence !== undefined ? { occurrence: options.occurrence } : {}),
+        ...(options.contextBefore !== undefined ? { contextBefore: options.contextBefore } : {}),
+        ...(options.contextAfter !== undefined ? { contextAfter: options.contextAfter } : {}),
+        ...(bytes ? { bytes } : {}),
+      }),
+      toLocateQuoteResult,
+      signal,
+    )
   }
 
   async close(): Promise<void> {
@@ -70,16 +117,44 @@ export class PdfWorkerClient {
     await this.shutdownWorker()
   }
 
-  private async executeSerialized(options: PdfWorkerReadOptions, signal: AbortSignal): Promise<PdfPageResult> {
+  private enqueue<T>(
+    docKey: string,
+    loadBytes: () => Promise<Uint8Array>,
+    makePayload: (bytes?: Uint8Array) => WorkerPayload,
+    convert: (reply: Exclude<PdfWorkerReply, { cacheMiss: true }>) => T,
+    signal: AbortSignal,
+  ): Promise<T> {
+    signal.throwIfAborted()
+    if (this.closed) {
+      return Promise.reject(new Error('PDF worker client has closed.'))
+    }
+    const task = this.queue.then(async () => {
+      signal.throwIfAborted()
+      if (this.closed) throw new Error('PDF worker client has closed.')
+      const reply = await this.executeWithCache(docKey, loadBytes, makePayload, signal)
+      if ('cacheMiss' in reply) {
+        return convert({ id: reply.id, ok: false, message: 'PDF document could not be cached.' })
+      }
+      return convert(reply)
+    })
+    this.queue = task.then(() => undefined, () => undefined)
+    return task
+  }
+
+  private async executeWithCache(
+    docKey: string,
+    loadBytes: () => Promise<Uint8Array>,
+    makePayload: (bytes?: Uint8Array) => WorkerPayload,
+    signal: AbortSignal,
+  ): Promise<PdfWorkerReply> {
     this.clearIdleTimer()
     this.activeCount++
     try {
-      const { docKey, page, visual, loadBytes } = options
       if (this.loadedKeys.has(docKey)) {
-        const hitReply = await this.sendRead({ docKey, page, visual }, signal)
+        const hitReply = await this.sendCommand(makePayload(), signal)
         if (!('cacheMiss' in hitReply)) {
           this.touchLoadedKey(docKey)
-          return toPageResult(hitReply)
+          return hitReply
         }
         this.loadedKeys.delete(docKey)
       }
@@ -88,22 +163,18 @@ export class PdfWorkerClient {
       signal.throwIfAborted()
       if (this.closed) throw new Error('PDF worker client has closed.')
 
-      const reply = await this.sendRead({ docKey, bytes, page, visual }, signal)
-      if ('cacheMiss' in reply) {
-        return { ok: false, message: 'PDF document could not be cached.' }
+      const reply = await this.sendCommand(makePayload(bytes), signal)
+      if (!('cacheMiss' in reply)) {
+        this.touchLoadedKey(docKey)
       }
-      this.touchLoadedKey(docKey)
-      return toPageResult(reply)
+      return reply
     } finally {
       this.activeCount--
       this.scheduleIdle()
     }
   }
 
-  private sendRead(
-    payload: Omit<Extract<PdfWorkerCommand, { kind: 'read' }>, 'kind' | 'id'>,
-    signal: AbortSignal,
-  ): Promise<PdfWorkerReply> {
+  private sendCommand(payload: WorkerPayload, signal: AbortSignal): Promise<PdfWorkerReply> {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)])
     deadline.throwIfAborted()
     const worker = this.ensureWorker()
@@ -145,7 +216,7 @@ export class PdfWorkerClient {
       worker.once('error', onError)
       worker.once('exit', onExit)
       try {
-        worker.postMessage({ kind: 'read', id, ...payload } satisfies PdfWorkerCommand)
+        worker.postMessage({ ...payload, id } satisfies PdfWorkerCommand)
       } catch (error) {
         failStuck(error)
       }
@@ -234,8 +305,32 @@ function toPageResult(reply: Exclude<PdfWorkerReply, { cacheMiss: true }>): PdfP
   return {
     ok: true,
     pages: reply.pages,
-    text: reply.text,
+    text: reply.text ?? '',
     ...(reply.image !== undefined ? { image: reply.image } : {}),
+    ...(reply.imageWidth !== undefined ? { imageWidth: reply.imageWidth } : {}),
+    ...(reply.imageHeight !== undefined ? { imageHeight: reply.imageHeight } : {}),
     ...(reply.visualError !== undefined ? { visualError: reply.visualError } : {}),
+  }
+}
+
+function toPageCountResult(reply: Exclude<PdfWorkerReply, { cacheMiss: true }>): PdfPageCountResult {
+  if (!reply.ok) return { ok: false, message: reply.message }
+  return { ok: true, pages: reply.pages }
+}
+
+function toLocateQuoteResult(reply: Exclude<PdfWorkerReply, { cacheMiss: true }>): PdfLocateQuoteResult {
+  if (!reply.ok) {
+    return {
+      ok: false,
+      ...(reply.errorCode !== undefined ? { errorCode: reply.errorCode } : {}),
+      ...(reply.pages !== undefined ? { pages: reply.pages } : {}),
+      message: reply.message,
+    }
+  }
+  return {
+    ok: true,
+    pages: reply.pages,
+    quote: reply.quote ?? '',
+    rects: reply.rects ?? [],
   }
 }

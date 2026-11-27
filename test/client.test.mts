@@ -1285,3 +1285,169 @@ test('MaterialsBackupPanel and ReaderToolbar expose jump tooltips without duplic
   const overriddenTooltips = findElements(overriddenToolbarTree, (el) => el.type?.displayName === 'Tooltip' && el.props.portal === true && findElements(el.props.children, hasClass('rc-toolbar-paper')).length > 0)
   assert.equal(overriddenTooltips[0].props.label, 'Jump to M1 notes.md · A2')
 })
+
+test('unified author color system styles highlights, regions, badges, cards, reply chips, and PDF paper surfaces consistently', async () => {
+  const canvasStyleSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/canvas-style.ts'), 'utf8')
+  const readerSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/ReaderFrame.tsx'), 'utf8')
+  const nodeSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/AnnotationNode.tsx'), 'utf8')
+  const canvasSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/ResonanceCanvas.tsx'), 'utf8')
+
+  const ruleBlock = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const matches = [...canvasStyleSrc.matchAll(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`, 'g'))]
+    assert.ok(matches.length > 0, `Missing CSS rule for ${selector}`)
+    return matches.map((m) => m[1]).join('\n')
+  }
+
+  // Light, dark, and white-paper PDF surface author palettes are all defined
+  const lightCanvas = ruleBlock('.dsh-resonance-canvas')
+  const darkCanvas = ruleBlock('body[data-ds-dark-theme] .dsh-resonance-canvas')
+  const pdfSurface = ruleBlock('.dsh-resonance-canvas .rc-pdf-surface')
+  for (const token of ['--rc-user-accent', '--rc-user-ink', '--rc-user-mark-bg', '--rc-model-accent', '--rc-model-ink', '--rc-model-mark-bg']) {
+    assert.ok(lightCanvas.includes(token), `Light canvas missing ${token}`)
+    assert.ok(darkCanvas.includes(token), `Dark canvas missing ${token}`)
+    assert.ok(pdfSurface.includes(token), `PDF white-paper surface missing ${token}`)
+  }
+
+  // Author styling rules across marks, regions, badges, cards, quote bars, reply chips, and model focus
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-highlight-rect[data-author='user']"), /var\(--rc-user-mark-bg\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-highlight-rect[data-author='model']"), /var\(--rc-model-mark-bg\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-highlight-rect[data-region='true']"), /var\(--rc-user-accent\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-highlight-rect[data-region='true'][data-author='model']"), /var\(--rc-model-accent\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-text-mark[data-author='model']"), /var\(--rc-model-mark-bg\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-text-mark[data-author-mixed='true']"), /linear-gradient\(/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-inplace-badge[data-author='model']"), /var\(--rc-model-badge-bg\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-inplace-actions[data-author='user']"), /var\(--rc-user-accent\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-inplace-actions[data-author='model']"), /var\(--rc-model-accent\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-annotation-node[data-author='user']:not([data-article='true'])"), /var\(--rc-user-accent\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-annotation-node[data-author='model']:not([data-article='true'])"), /var\(--rc-model-accent\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-author-badge[data-author='user']"), /var\(--rc-user-badge-bg\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-author-badge[data-author='model']"), /var\(--rc-model-badge-bg\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-link-chip[data-target-author='user']"), /var\(--rc-user-soft\)/)
+  assert.match(ruleBlock(".dsh-resonance-canvas .rc-link-chip[data-target-author='model']"), /var\(--rc-model-soft\)/)
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-focus-ray'), /var\(--rc-model-accent\)/)
+  assert.match(ruleBlock('.dsh-resonance-canvas .rc-model-focus-pill'), /var\(--rc-model-accent\)/)
+  assert.equal(ruleBlock('.dsh-resonance-canvas .rc-search-hit').includes('#f59e0b'), false, 'Search hits must stay distinct from user amber')
+
+  // Interactive focus and selection rules remain after author rules so interactive states override cleanly
+  const modelRectIdx = canvasStyleSrc.indexOf(".rc-highlight-rect[data-author='model']")
+  const selectedRectIdx = canvasStyleSrc.indexOf(".rc-highlight-rect[data-selected='true']")
+  assert.ok(modelRectIdx > 0 && selectedRectIdx > modelRectIdx)
+
+  // ReaderFrame emits data-author across overlays, source marks, fallback chips, and InPlaceMicroBar
+  assert.match(readerSrc, /className="rc-inplace-actions"[\s\S]*?data-author=\{annotation\.author\}/)
+  assert.match(readerSrc, /className="rc-author-badge"\s+data-author=\{annotation\.author\}/)
+  assert.match(readerSrc, /className="rc-anchor-chip"[\s\S]*?data-author=\{item\.author\}/)
+  assert.match(readerSrc, /className="rc-text-mark"[\s\S]*?data-author=\{primary\.author\}[\s\S]*?data-author-mixed=/)
+  assert.match(readerSrc, /className="rc-highlight-rect"[\s\S]*?data-author=\{author\}/)
+  assert.match(readerSrc, /className="rc-inplace-badge"[\s\S]*?data-author=\{author\}/)
+  assert.ok(canvasSrc.includes('triggerSourcePulse(ann.anchor.materialId, id)'))
+
+  // AnnotationNode emits data-target-author and wires onHoverSource on reply/evidence chips
+  assert.equal(nodeSrc.includes('<Tooltip'), false)
+  const nodeBundle = await build({
+    entryPoints: [resolve(import.meta.dirname, '../src/client/canvas/AnnotationNode.tsx')],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+    plugins: [
+      {
+        name: 'stub-ui-author',
+        setup(b) {
+          b.onResolve({ filter: /^(react(\/jsx-runtime)?|@deepseek-ai\/dsh-client-ui-primitives)$/ }, (args) => ({
+            path: args.path,
+            namespace: 'stub-ui-author',
+          }))
+          b.onLoad({ filter: /.*/, namespace: 'stub-ui-author' }, (args) => {
+            if (args.path === 'react') {
+              return {
+                contents: [
+                  'export const memo = (fn) => fn;',
+                  'export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];',
+                  'export const useRef = (init) => ({ current: init });',
+                  'export const useMemo = (fn) => fn();',
+                  'export const useEffect = () => {};',
+                  'export const useLayoutEffect = () => {};',
+                ].join('\n'),
+                loader: 'js',
+              }
+            }
+            if (args.path === 'react/jsx-runtime') {
+              return {
+                contents: 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
+                loader: 'js',
+              }
+            }
+            return {
+              contents: [
+                'const Comp = (name) => Object.assign((props) => ({ type: name, props }), { displayName: name });',
+                'export const Button = Comp("Button");',
+                'export const FileTypeIcon = Comp("FileTypeIcon");',
+                'export const IconBranchOutlineRegular = Comp("IconBranchOutlineRegular");',
+                'export const IconCheckOutlineRegular = Comp("IconCheckOutlineRegular");',
+                'export const IconChevronDownOutlineRegular = Comp("IconChevronDownOutlineRegular");',
+                'export const IconCloseOutlineRegular = Comp("IconCloseOutlineRegular");',
+                'export const IconEditOutlineRegular = Comp("IconEditOutlineRegular");',
+                'export const IconThinkOutlineRegular = Comp("IconThinkOutlineRegular");',
+                'export const IconTrashOutlineRegular = Comp("IconTrashOutlineRegular");',
+                'export const MarkdownText = Comp("MarkdownText");',
+              ].join('\n'),
+              loader: 'js',
+            }
+          })
+        },
+      },
+    ],
+  })
+  const { AnnotationNode } = await import(`data:text/javascript;base64,${Buffer.from(nodeBundle.outputFiles[0].text).toString('base64')}`)
+  const hoverEvents: unknown[] = []
+  const jumped: unknown[] = []
+  const nodeT = makeTranslator({
+    you: 'You', model: 'Model', insight: 'Insight', articleAnnotation: 'Article', textHighlight: 'Text highlight',
+    regionHighlight: 'Region', summon: 'Summon model', reply: 'Reply', edit: 'Edit', delete: 'Delete',
+    copy: 'Copy', copied: 'Copied', footnotes: 'Footnotes', jumpTo: 'Jump to {target}',
+    resizeAnnotation: 'Resize', resizeAnnotationWidth: 'Resize W', resizeAnnotationHeight: 'Resize H',
+  })
+  const tree = AnnotationNode({
+    annotation: {
+      id: 'a7', code: 'A7', author: 'model', revision: 1, pendingDeletion: false,
+      text: 'Evidence-backed reply', replyTo: ['a1', 'a4'], anchor: null,
+      createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true },
+    },
+    x: 0, y: 0, selected: false, focused: false, selecting: false, lineageState: 'normal', turnBadge: null, busy: false,
+    material: undefined,
+    replyTargets: [
+      { id: 'a1', code: 'A1', author: 'user', tooltip: 'Jump to A1' },
+      { id: 'a4', code: 'A4', author: 'model', sourceTarget: { materialId: 'm1', annotationId: 'a4' }, tooltip: 'Jump to A4' },
+    ],
+    getReplyOptions: () => [],
+    onSelectToggle: () => {},
+    onFocus: () => {},
+    onJumpToAnnotation: (targetId: string, sourceId?: string) => jumped.push([targetId, sourceId]),
+    onHover: () => {},
+    onHoverSource: (target: unknown) => hoverEvents.push(target),
+    onStartMove: () => {},
+    onStartResize: () => {},
+    onResetSize: () => {},
+    onStartReply: () => {},
+    onJumpToAnchor: () => {},
+    onExpandMaterial: async () => {},
+    onEdit: async () => {},
+    onKeep: async () => {},
+    onDelete: async () => {},
+    onMeasureHeight: () => {},
+    t: nodeT,
+  })
+  const chips = findElements(tree, hasClass('rc-link-chip'))
+  assert.equal(chips.length, 2)
+  assert.equal(chips[0].props['data-target-author'], 'user')
+  assert.equal(chips[0].props.onMouseEnter, undefined)
+  assert.equal(chips[1].props['data-target-author'], 'model')
+  assert.deepEqual(chips[1].props.children.props.children, ['↩ ', 'A4'])
+  chips[1].props.onMouseEnter()
+  chips[1].props.onMouseLeave()
+  chips[1].props.onClick()
+  assert.deepEqual(hoverEvents, [{ materialId: 'm1', annotationId: 'a4' }, null, null])
+  assert.deepEqual(jumped, [['a4', 'a7']])
+})

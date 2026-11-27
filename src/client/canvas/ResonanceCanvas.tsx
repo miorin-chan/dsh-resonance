@@ -983,16 +983,26 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           const targetLabel = upstream
             ? `${targetMat.code} ${targetMat.name} · ${formatMarkSummaryDetail(upstream, targetMat, t)}`
             : `${targetMat.code} ${targetMat.name}`
+          const sourceTarget = upstream && upstream.anchor
+            ? { materialId: upstream.anchor.materialId, annotationId: upstream.id }
+            : { materialId: targetMat.id, annotationId: targetId }
           return {
             id: targetId,
             code: target.code,
+            author: target.author,
+            sourceTarget,
             tooltip: t('jumpTo', { target: targetLabel }),
           }
         }
         const preview = annotationPreview(target, targetMat, t)
+        const sourceTarget = target.anchor
+          ? { materialId: target.anchor.materialId, annotationId: target.id }
+          : undefined
         return {
           id: targetId,
           code: target.code,
+          author: target.author,
+          ...(sourceTarget ? { sourceTarget } : {}),
           tooltip: t('jumpTo', { target: preview ? `${target.code} · ${preview}` : target.code }),
         }
       })
@@ -1000,7 +1010,15 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       if (
         prev
         && prev.length === next.length
-        && prev.every((item, idx) => item.id === next[idx]!.id && item.code === next[idx]!.code && item.tooltip === next[idx]!.tooltip)
+        && prev.every((item, idx) => {
+          const other = next[idx]!
+          return item.id === other.id
+            && item.code === other.code
+            && item.author === other.author
+            && item.tooltip === other.tooltip
+            && item.sourceTarget?.materialId === other.sourceTarget?.materialId
+            && item.sourceTarget?.annotationId === other.sourceTarget?.annotationId
+        })
       ) {
         map.set(a.id, prev)
       } else {
@@ -2323,6 +2341,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       if (mat?.presentation === 'collapsed') {
         await runMutation({ kind: 'present', materialId: mat.id, presentation: 'expanded' }, 'presentError')
         setFrontMaterialId(mat.id)
+        triggerSourcePulse(mat.id, id)
         setFocusRequest({ key: focusSeqRef.current++, materialId: mat.id, annotation: ann })
         return
       }
@@ -2330,8 +2349,10 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       const exactBox = annotationAnchorBoxes.get(id)
       if (exactBox) {
         panToBox(exactBox)
+        triggerSourcePulse(ann.anchor.materialId, id)
         return
       }
+      triggerSourcePulse(ann.anchor.materialId, id)
       setFocusRequest({ key: focusSeqRef.current++, materialId: ann.anchor.materialId, annotation: ann })
       return
     }

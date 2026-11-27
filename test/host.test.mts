@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { applyWatchEvent, BYTE_LIMIT, MAX_FILES, type WatchEvent, type WorkbenchSnapshot } from '../lib/core/contract.js'
+import { buildSummonPrompt } from '../lib/core/context.js'
 import { addAnnotation, addMaterial, editAnnotation, emptyRecord, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
 import { mutation, selection, snapshot, watchEvent } from '../lib/core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
+import { locatePdfTextItems, resolveTextQuoteSpan } from '../lib/host/anchor-resolve.js'
 import { describeFile, readOriginal } from '../lib/host/materials.js'
 import { modelTools } from '../lib/host/model-tools.js'
 import { readPdfAsset } from '../lib/host/pdf-assets.js'
@@ -1796,4 +1798,264 @@ test('readOriginal wraps exact unpooled buffers without copying and isolates sub
   assert.equal(fromSlicedImage.byteOffset, 0)
   assert.equal(fromSlicedImage.byteLength, fromSlicedImage.buffer.byteLength)
   assert.deepEqual(fromSlicedImage, Uint8Array.of(1, 2, 3, 4))
+})
+
+test('resolveTextQuoteSpan and locatePdfTextItems resolve exact, disambiguated, multiline, hyphenated, and rotated quotes', () => {
+  const md = '# Intro\n\nAlpha   beta\ngamma.\n\nIntro repeat: Alpha beta delta.\n'
+  assert.deepEqual(resolveTextQuoteSpan(md, 'Alpha   beta\ngamma.'), {
+    start: 9,
+    end: 28,
+    quote: 'Alpha   beta\ngamma.',
+  })
+  // Whitespace-normalized fallback maps back to the canonical source span
+  assert.deepEqual(resolveTextQuoteSpan(md, 'Alpha beta gamma.'), {
+    start: 9,
+    end: 28,
+    quote: 'Alpha   beta\ngamma.',
+  })
+  // Repeated phrase disambiguation via occurrence and context
+  assert.deepEqual(resolveTextQuoteSpan(md, 'Alpha', { occurrence: 2 }), {
+    start: 44,
+    end: 49,
+    quote: 'Alpha',
+  })
+  assert.deepEqual(resolveTextQuoteSpan(md, 'Alpha', { contextAfter: ' beta delta.' }), {
+    start: 44,
+    end: 49,
+    quote: 'Alpha',
+  })
+  assert.equal(resolveTextQuoteSpan(md, 'Alpha', { occurrence: 3 }), null)
+  assert.equal(resolveTextQuoteSpan(md, '   '), null)
+  assert.equal(resolveTextQuoteSpan(md, 'Nonexistent snippet'), null)
+
+  // PDF text items: partial substring, same-line merge, multi-line rects, rotated & cropped transforms
+  const items = [
+    { str: 'We propose', transform: [12, 0, 0, 12, 72, 700], width: 65, height: 12, hasEOL: false },
+    { str: 'algo-', transform: [12, 0, 0, 12, 142, 700], width: 28, height: 12, hasEOL: true },
+    { str: 'rithm X for', transform: [12, 0, 0, 12, 72, 682], width: 60, height: 12, hasEOL: false },
+    { str: 'proofs.', transform: [12, 0, 0, 12, 138, 682], width: 38, height: 12, hasEOL: true },
+    { str: 'algo', transform: [12, 0, 0, 12, 72, 620], width: 24, height: 12, hasEOL: false },
+    { str: 'rithm X and multi-', transform: [12, 0, 0, 12, 96, 620], width: 85, height: 12, hasEOL: false },
+    { str: 'head', transform: [12, 0, 0, 12, 181, 620], width: 24, height: 12, hasEOL: false },
+  ]
+  const normalVp = { width: 612, height: 792, transform: [1, 0, 0, -1, 0, 792] }
+  const multiLine = locatePdfTextItems(items, normalVp, 'propose algorithm X')
+  assert.ok(multiLine)
+  assert.equal(multiLine.rects.length, 2, 'Should merge first line and keep second line separate')
+  assert.ok(multiLine.rects[0]!.y < multiLine.rects[1]!.y, 'Top line must have smaller normalized top y than second line')
+  for (const r of multiLine.rects) {
+    assert.ok(r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 && r.x + r.width <= 1 && r.y + r.height <= 1)
+  }
+
+  // Second occurrence disambiguation across kerning-split items, plus non-EOL hyphenated compound
+  const secondOcc = locatePdfTextItems(items, normalVp, 'algorithm X', { occurrence: 2 })
+  assert.ok(secondOcc)
+  assert.equal(secondOcc.rects.length, 1)
+  assert.ok(secondOcc.rects[0]!.y > multiLine.rects[1]!.y)
+  const compound = locatePdfTextItems(items, normalVp, 'multi-head')
+  assert.ok(compound)
+  assert.equal(compound.rects.length, 1)
+
+  // Cropped and 90-deg rotated viewports keep all projected boxes strictly inside [0, 1]
+  const croppedVp = { width: 500, height: 700, transform: [1, 0, 0, -1, -50, 750] }
+  const cropped = locatePdfTextItems(items, croppedVp, 'proofs.')
+  assert.ok(cropped)
+  assert.equal(cropped.rects.length, 1)
+  assert.ok(cropped.rects[0]!.x > 0.15 && cropped.rects[0]!.x < 0.25)
+
+  const rot90Vp = { width: 792, height: 612, transform: [0, 1, 1, 0, 0, 0] }
+  const rot90 = locatePdfTextItems(items, rot90Vp, 'proofs.')
+  assert.ok(rot90)
+  assert.equal(rot90.rects.length, 1)
+  for (const r of rot90.rects) {
+    assert.ok(r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 && r.x + r.width <= 1 && r.y + r.height <= 1)
+  }
+  assert.equal(locatePdfTextItems(items, normalVp, 'missing pdf phrase'), null)
+})
+
+test('model tools create text, pdf-text, and region evidence highlights by quote or coords and cite them in replyTo', async () => {
+  const fixture = workbench()
+  const pdfBytes = buildTwoPagePdf('Resonance Evidence Alpha', 'Second Page Beta')
+  const mdFile = { attachmentId: 'paper', name: 'notes.md', bytes: fixture.fileBytes.byteLength }
+  await fixture.preStep([native(
+    { type: 'file', attachment: mdFile },
+    { type: 'image', attachment: fixture.image },
+    textPart('Please verify my claim against M1, M2, and the paper.'),
+  )])
+
+  const pdfPath = join(fixture.cwd!, 'evidence.pdf')
+  writeFileSync(pdfPath, pdfBytes)
+  await fixture.preStep([native(textPart('Check @evidence.pdf'))])
+
+  const beforeSummon = await fixture.readRecord()
+  assert.equal(beforeSummon.materials.length, 3)
+  assert.equal(beforeSummon.materials[0]!.code, 'M1')
+  assert.equal(beforeSummon.materials[1]!.code, 'M2')
+  assert.equal(beforeSummon.materials[2]!.code, 'M3')
+  const a1 = beforeSummon.annotations[0]!
+
+  await fixture.host.summon(fixture.agent.id, [a1.id], signal)
+  const [summon] = fixture.agent.inbox.nextTurn.splice(0, 1)
+  await fixture.preStep([summon], () => ({ kind: 'enter', messages: [summon] }))
+
+  // read_material reports imageSize for image and PDF visual=true
+  const readImg = await fixture.tools.get('read_material')!.execute({ materialId: 'M2' }, fixture.exec('c-img')) as any
+  assert.equal(readImg.imageAttached, true)
+  assert.deepEqual(readImg.imageSize, { width: 220, height: 190 })
+
+  const readPdf = await fixture.tools.get('read_material')!.execute({ materialId: 'M3', page: 1, visual: true }, fixture.exec('c-pdf')) as any
+  assert.equal(readPdf.pages, 2)
+  assert.match(readPdf.text, /Resonance Evidence Alpha/)
+  assert.equal(readPdf.imageAttached, true)
+  assert.ok(readPdf.imageSize.width > 0 && readPdf.imageSize.height > 0)
+
+  // 1. Quote-only text highlight (M1 = "# Hello World!")
+  const textEvidence = await fixture.tools.get('add_annotation')!.execute({
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'text', materialId: 'M1', quote: 'Hello World' },
+  }, fixture.exec('c-text-ev')) as any
+  assert.equal(textEvidence.code, 'A3')
+
+  // Reject missing quote and partial start without end
+  await assert.rejects(
+    fixture.tools.get('add_annotation')!.execute({
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'text', materialId: 'M1', quote: 'Missing Quote' },
+    }, fixture.exec('c-text-bad')),
+    { code: 'quote-mismatch' },
+  )
+  await assert.rejects(
+    fixture.tools.get('add_annotation')!.execute({
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'text', materialId: 'M1', quote: 'Hello', start: 2 },
+    }, fixture.exec('c-text-half')),
+    /Provide both start and end/,
+  )
+
+  // 2. Quote-only pdf-text highlight (M3 p.1)
+  const pdfEvidence = await fixture.tools.get('add_annotation')!.execute({
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: 'M3', page: 1, quote: 'Evidence Alpha' },
+  }, fixture.exec('c-pdf-ev')) as any
+  assert.equal(pdfEvidence.code, 'A4')
+
+  await assert.rejects(
+    fixture.tools.get('add_annotation')!.execute({
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'pdf-text', materialId: 'M3', page: 9, quote: 'Evidence Alpha' },
+    }, fixture.exec('c-pdf-oob')),
+    { code: 'pdf-page-out-of-range' },
+  )
+  await assert.rejects(
+    fixture.tools.get('add_annotation')!.execute({
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'pdf-text', materialId: 'M3', page: 1, quote: 'No such phrase' },
+    }, fixture.exec('c-pdf-miss')),
+    { code: 'quote-mismatch' },
+  )
+
+  // 3. Region highlight on PDF and Image (default page=1 on image, reject page=2 on image, reject OOB PDF page & missing PDF page)
+  const pdfRegion = await fixture.tools.get('add_annotation')!.execute({
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'region', materialId: 'M3', page: 2, rect: { x: 0.1, y: 0.08, width: 0.4, height: 0.12 } },
+  }, fixture.exec('c-pdf-reg')) as any
+  assert.equal(pdfRegion.code, 'A5')
+
+  const imgRegion = await fixture.tools.get('add_annotation')!.execute({
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'region', materialId: 'M2', rect: { x: 0.2, y: 0.25, width: 0.5, height: 0.4 } },
+  }, fixture.exec('c-img-reg')) as any
+  assert.equal(imgRegion.code, 'A6')
+
+  await assert.rejects(
+    fixture.tools.get('add_annotation')!.execute({
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'region', materialId: 'M2', page: 2, rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } },
+    }, fixture.exec('c-img-p2')),
+    { code: 'anchor-format-mismatch' },
+  )
+  await assert.rejects(
+    fixture.tools.get('add_annotation')!.execute({
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'region', materialId: 'M3', rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } },
+    }, fixture.exec('c-pdf-nopage')),
+    { code: 'anchor-format-mismatch' },
+  )
+  await assert.rejects(
+    fixture.tools.get('add_annotation')!.execute({
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'region', materialId: 'M3', page: 9, rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } },
+    }, fixture.exec('c-pdf-reg-oob')),
+    { code: 'pdf-page-out-of-range' },
+  )
+
+  // 4. Argument annotation citing all created evidence marks in replyTo
+  const argument = await fixture.tools.get('add_annotation')!.execute({
+    text: 'Supported by M1 quote (A3), M3 text (A4), PDF figure region (A5), and image region (A6).',
+    replyTo: ['A1', 'A3', 'A4', 'A5', 'A6'],
+    anchor: null,
+  }, fixture.exec('c-arg')) as any
+  assert.equal(argument.code, 'A7')
+
+  // 5. edit_annotation preserves pdf-text rects when quote/page unchanged, and re-resolves on quote change
+  await fixture.tools.get('edit_annotation')!.execute({
+    id: 'A4',
+    revision: 1,
+    annotation: {
+      text: 'Direct PDF evidence note',
+      replyTo: [],
+      anchor: { kind: 'pdf-text', materialId: 'M3', page: 1, quote: 'Evidence Alpha' },
+    },
+  }, fixture.exec('c-edit-keep'))
+
+  await fixture.tools.get('edit_annotation')!.execute({
+    id: 'A3',
+    revision: 1,
+    annotation: {
+      text: '',
+      replyTo: [],
+      anchor: { kind: 'text', materialId: 'M1', quote: 'World' },
+    },
+  }, fixture.exec('c-edit-reresolve'))
+
+  const record = await fixture.readRecord()
+  const a3 = resolveAnnotation(record, 'A3')
+  const a4 = resolveAnnotation(record, 'A4')
+  const a5 = resolveAnnotation(record, 'A5')
+  const a6 = resolveAnnotation(record, 'A6')
+  const a7 = resolveAnnotation(record, 'A7')
+
+  assert.equal(a3.author, 'model')
+  assert.deepEqual(a3.anchor, { kind: 'text', materialId: record.materials[0]!.id, start: 8, end: 13, quote: 'World' })
+  assert.equal(a4.author, 'model')
+  assert.equal(a4.anchor?.kind, 'pdf-text')
+  if (a4.anchor?.kind === 'pdf-text') {
+    assert.equal(a4.anchor.page, 1)
+    assert.equal(a4.anchor.quote, 'Evidence Alpha')
+    assert.ok(a4.anchor.rects.length >= 1)
+  }
+  assert.equal(a5.author, 'model')
+  assert.equal(a5.anchor?.kind, 'region')
+  assert.equal(a6.author, 'model')
+  assert.deepEqual(a6.anchor, { kind: 'region', materialId: record.materials[1]!.id, page: 1, rect: { x: 0.2, y: 0.25, width: 0.5, height: 0.4 } })
+  assert.deepEqual(a7.replyTo, [a1.id, a3.id, a4.id, a5.id, a6.id])
+
+  const summonPrompt = buildSummonPrompt(record, [a7.id])
+  assert.match(summonPrompt, /A4 \[parent of selection\] \(model, PDF highlight on M3/)
+  assert.match(summonPrompt, /A5 \[parent of selection\] \(model, region highlight on M3/)
+  assert.match(summonPrompt, /A6 \[parent of selection\] \(model, region highlight on M2/)
+
+  fixture.turnEnd({ kind: 'completed' })
+  await fixture.close()
 })
