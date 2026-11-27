@@ -39,6 +39,7 @@ const plugin = moduleEntry.factory((id: string) => {
     return {
       createContext: <T,>(defaultValue: T) => ({ Provider: 'Provider', _currentValue: defaultValue }),
       memo: <T,>(fn: T): T => fn,
+      startTransition: (fn: () => void) => fn(),
       useCallback: <T,>(fn: T): T => fn,
       useContext: <T,>(ctx: { _currentValue: T }): T => ctx._currentValue,
       useEffect: () => {},
@@ -181,6 +182,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
                   'export const useCallback = (fn) => fn;',
                   'export const useEffect = () => {};',
                   'export const useLayoutEffect = () => {};',
+                  'export const useMemo = (fn) => fn();',
                   'export const useRef = (init) => ({ current: init });',
                 ].join('\n')
               : 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
   ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
@@ -576,9 +576,18 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const lastGridStepRef = useRef(gridStepForZoom(camera.zoom))
   const cameraRafRef = useRef(0)
   const cameraMovingRef = useRef(false)
+  const lastMotionKindRef = useRef<'pan' | 'zoom'>('pan')
   const cameraSettleTimerRef = useRef<number | undefined>(undefined)
+  const cameraMoveStartListenersRef = useRef(new Set<() => void>())
   const cameraSettleListenersRef = useRef(new Set<() => void>())
   const lastInteractiveSyncRef = useRef(0)
+
+  const subscribeCameraMoveStart = useCallback((listener: () => void) => {
+    cameraMoveStartListenersRef.current.add(listener)
+    return () => {
+      cameraMoveStartListenersRef.current.delete(listener)
+    }
+  }, [])
 
   const subscribeCameraSettle = useCallback((listener: () => void) => {
     cameraSettleListenersRef.current.add(listener)
@@ -1105,7 +1114,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         if (target.dataset.lodCompact === 'true') continue
         const id = cardElementIdsRef.current.get(target)
         if (!id) continue
-        const height = Math.round(target.offsetHeight)
+        const borderBlock = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+        const height = Math.round(borderBlock > 0 ? borderBlock : target.offsetHeight)
         if (height > 0) queueMeasuredHeight(id, height)
       }
     })
@@ -1124,11 +1134,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     cardElementsRef.current.set(id, el)
     cardElementIdsRef.current.set(el, id)
     observer?.observe(el)
-    if (el.dataset.lodCompact !== 'true') {
-      const height = Math.round(el.offsetHeight)
-      if (height > 0) queueMeasuredHeight(id, height)
-    }
-  }, [getCardResizeObserver, queueMeasuredHeight])
+  }, [getCardResizeObserver])
 
   useEffect(() => () => {
     if (measureRafRef.current) window.cancelAnimationFrame(measureRafRef.current)
@@ -1186,7 +1192,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [zoomRegistry])
 
   const updateCamera = useCallback((nextOrFn: Camera | ((prev: Camera) => Camera), mode: 'immediate' | 'interactive' = 'immediate') => {
-    const next = typeof nextOrFn === 'function' ? nextOrFn(cameraRef.current) : nextOrFn
+    const prevCam = cameraRef.current
+    const next = typeof nextOrFn === 'function' ? nextOrFn(prevCam) : nextOrFn
+    const isZoomStep = Math.abs(next.zoom - prevCam.zoom) > 1e-6
     cameraRef.current = next
     if (!cameraRafRef.current) {
       cameraRafRef.current = window.requestAnimationFrame(() => {
@@ -1196,33 +1204,42 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
     if (mode === 'immediate') {
       cameraMovingRef.current = false
+      lastMotionKindRef.current = 'pan'
       window.clearTimeout(cameraSettleTimerRef.current)
       committedCameraRef.current = next
       setCamera(next)
       for (const listener of cameraSettleListenersRef.current) listener()
       return
     }
+    const wasMoving = cameraMovingRef.current
     cameraMovingRef.current = true
+    if (isZoomStep) lastMotionKindRef.current = 'zoom'
+    else if (!wasMoving) lastMotionKindRef.current = 'pan'
+    if (!wasMoving) {
+      for (const listener of cameraMoveStartListenersRef.current) listener()
+    }
     const now = performance.now()
     const committed = committedCameraRef.current
     const zoomChanged = Math.abs(next.zoom - committed.zoom) > 0.001
     if (
       !zoomChanged
-      && now - lastInteractiveSyncRef.current >= 260
-      && (Math.abs(next.x - committed.x) >= 480 || Math.abs(next.y - committed.y) >= 480)
+      && now - lastInteractiveSyncRef.current >= 360
+      && (Math.abs(next.x - committed.x) >= 720 || Math.abs(next.y - committed.y) >= 720)
     ) {
       lastInteractiveSyncRef.current = now
       committedCameraRef.current = next
-      setCamera(next)
+      startTransition(() => setCamera(next))
     }
     window.clearTimeout(cameraSettleTimerRef.current)
+    const settleMs = lastMotionKindRef.current === 'zoom' ? 220 : 150
     cameraSettleTimerRef.current = window.setTimeout(() => {
       cameraMovingRef.current = false
+      lastMotionKindRef.current = 'pan'
       applyCameraToDom(cameraRef.current, false)
       committedCameraRef.current = cameraRef.current
       setCamera(cameraRef.current)
       for (const listener of cameraSettleListenersRef.current) listener()
-    }, 140)
+    }, settleMs)
   }, [applyCameraToDom])
 
   useEffect(() => () => {
@@ -2466,7 +2483,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const liveCamera = cameraRef.current
   const gridStep = lastGridStepRef.current
   const cullRect = viewportSize.width > 0 && viewportSize.height > 0
-    ? visibleWorldRect(viewportSize.width, viewportSize.height, camera, 560)
+    ? visibleWorldRect(viewportSize.width, viewportSize.height, camera, 960)
     : null
 
   // @deepseek-ai/dsh-client-ui-conversation 0.2.2-rc.5, ConversationRoot.module.css:

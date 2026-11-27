@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
 import type { Annotation } from '../../lib/core/contract.js'
-import { buildReplyEdges, visibleWorldRect, type Camera } from '../../lib/core/geometry.js'
+import { boxIntersectsRect, buildReplyEdges, visibleWorldRect, type Camera } from '../../lib/core/geometry.js'
 import type { Box } from '../../lib/core/layout.js'
 
 export { buildReplyEdges }
@@ -32,8 +32,12 @@ export const EdgesLayer = memo(function EdgesLayer({
 }: EdgesLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const colorsRef = useRef<ThemeEdgeColors>(DEFAULT_EDGE_COLORS)
-  const latestRef = useRef({ annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, viewportWidth, viewportHeight })
-  latestRef.current = { annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, viewportWidth, viewportHeight }
+  const baseEdges = useMemo(
+    () => buildReplyEdges(annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, null),
+    [annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated],
+  )
+  const latestRef = useRef({ annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, baseEdges, viewportWidth, viewportHeight })
+  latestRef.current = { annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, baseEdges, viewportWidth, viewportHeight }
 
   const refreshColors = useCallback(() => {
     const canvas = canvasRef.current
@@ -53,6 +57,7 @@ export const EdgesLayer = memo(function EdgesLayer({
       annotationAnchorBoxes: anchorBoxes,
       lineageEdges: linEdges,
       dimUnrelated: dim,
+      baseEdges: cachedEdges,
       viewportWidth: vw,
       viewportHeight: vh,
     } = latestRef.current
@@ -73,14 +78,21 @@ export const EdgesLayer = memo(function EdgesLayer({
     if (anns.length === 0) return
 
     const cam = camArg ?? cameraRef.current
-    const boxLookup = boxOverrides && boxOverrides.size > 0
-      ? { get: (id: string) => boxOverrides.get(id) ?? anchorBoxes.get(id) }
-      : anchorBoxes
     const visibleWorld = visibleWorldRect(vw, vh, cam, 36)
-    const edges = buildReplyEdges(anns, boxLookup, linEdges, dim, visibleWorld)
+    const hasOverrides = Boolean(boxOverrides && boxOverrides.size > 0)
+    const edges = hasOverrides
+      ? buildReplyEdges(
+          anns,
+          { get: (id: string) => boxOverrides!.get(id) ?? anchorBoxes.get(id) },
+          linEdges,
+          dim,
+          visibleWorld,
+        )
+      : cachedEdges.filter((edge) => boxIntersectsRect(edge.geometry.bounds, visibleWorld))
     if (edges.length === 0) return
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.lineCap = 'round'
     const baseStrokeWidth = Math.max(1.2, Math.min(2.4, 1.5 * Math.max(0.75, Math.min(1.2, cam.zoom))))
     const colors = colorsRef.current
 
@@ -113,7 +125,6 @@ export const EdgesLayer = memo(function EdgesLayer({
       ctx.strokeStyle = color
       ctx.fillStyle = color
       ctx.lineWidth = lineWidth
-      ctx.lineCap = 'round'
 
       ctx.beginPath()
       ctx.moveTo(sx0, sy0)

@@ -37,7 +37,7 @@ export const PDF_BITMAP_MIN_SCREEN_WIDTH = 280
 export const PDF_TEXT_LAYER_MIN_SCREEN_WIDTH = 300
 export const PDF_MAX_CANVAS_AXIS = 4096
 export const PDF_MAX_CANVAS_PIXELS = 4_500_000
-export const ANNOTATION_LOD_MIN_ZOOM = 0.42
+export const ANNOTATION_LOD_MIN_ZOOM = 0.34
 
 export function shouldRenderAnnotationBody(zoom: number, focused: boolean, editing: boolean): boolean {
   return focused || editing || !Number.isFinite(zoom) || zoom >= ANNOTATION_LOD_MIN_ZOOM
