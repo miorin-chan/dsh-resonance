@@ -2553,6 +2553,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 camera={material.format === 'pdf' ? camera : null}
                 viewportSize={material.format === 'pdf' ? viewportSize : null}
                 isCameraMovingRef={material.format === 'pdf' ? cameraMovingRef : undefined}
+                onCameraMoveStartSubscribe={material.format === 'pdf' ? subscribeCameraMoveStart : undefined}
                 onCameraSettleSubscribe={material.format === 'pdf' ? subscribeCameraSettle : undefined}
                 readMaterial={api.readMaterial}
                 readPdfAsset={api.readPdfAsset}

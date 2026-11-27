@@ -131,6 +131,9 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.ok(pdfViewerSrc.includes('shouldRenderPdfBitmap') && pdfViewerSrc.includes('shouldMountPdfTextLayer'), 'PdfViewer must enforce distance LOD and lazy TextLayer mounting')
   assert.equal(pdfViewerSrc.includes('disableFontFace: false'), true, 'PdfViewer must enable native FontFace rendering')
   assert.equal(pdfViewerSrc.includes('disableFontFace: true'), false, 'PdfViewer must not force JS vector path glyphs via disableFontFace: true')
+  assert.equal(pdfViewerSrc.includes('renderPriority={visibility.centerDistSq}'), false, 'PdfViewer must not bust PdfPageItem memoization with renderPriority prop')
+  assert.equal(pdfViewerSrc.includes('setRenderZoom'), false, 'PdfViewer must not double-debounce camera zoom')
+  assert.ok(pdfViewerSrc.includes('onCameraMoveStartSubscribe') && pdfViewerSrc.includes('pauseAndCancelActive'), 'PdfViewer must cancel active renders on camera motion start')
   assert.ok(clientSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
   assert.ok(clientSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
   assert.equal(clientSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')
@@ -777,6 +780,24 @@ test('PdfBitmapCache, MaterialBytesCache, and PriorityRenderQueue manage LRU bud
   queue.notifyResume()
   await Promise.all([pFar, pNear])
   assert.deepEqual(order, ['near', 'far'])
+
+  // Active render cancelers fire immediately on pauseAndCancelActive and resume only after notifyResume
+  let cancelled = false
+  const unregister = queue.registerActiveCancel(() => { cancelled = true })
+  paused = true
+  const queuedDuringMotion = queue.enqueue(1).then((release: () => void) => {
+    order.push('after-motion')
+    release()
+  })
+  queue.pauseAndCancelActive()
+  assert.equal(cancelled, true)
+  unregister()
+  await Promise.resolve()
+  assert.deepEqual(order, ['near', 'far'])
+  paused = false
+  queue.notifyResume()
+  await queuedDuringMotion
+  assert.deepEqual(order, ['near', 'far', 'after-motion'])
 })
 
 test('createActivityStore isolates reasoning deltas from unrelated UI subscribers and ActivityDrawer collapses cleanly', async () => {

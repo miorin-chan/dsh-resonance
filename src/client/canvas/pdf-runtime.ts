@@ -271,6 +271,7 @@ export class PriorityRenderQueue {
   private readonly concurrency: number
   private readonly isPaused?: () => boolean
   private readonly waiters: RenderWaiter[] = []
+  private readonly activeCancelers = new Set<() => void>()
   private active = 0
   private seq = 0
   private dispatchScheduled = false
@@ -278,6 +279,25 @@ export class PriorityRenderQueue {
   constructor(options?: { readonly concurrency?: number; readonly isPaused?: () => boolean }) {
     this.concurrency = Math.max(1, options?.concurrency ?? 1)
     this.isPaused = options?.isPaused
+  }
+
+  registerActiveCancel(cancel: () => void): () => void {
+    this.activeCancelers.add(cancel)
+    return () => {
+      this.activeCancelers.delete(cancel)
+    }
+  }
+
+  pauseAndCancelActive(): void {
+    const cancelers = [...this.activeCancelers]
+    this.activeCancelers.clear()
+    for (const cancel of cancelers) {
+      try {
+        cancel()
+      } catch {
+        // Ignore cancellation errors on already-finished tasks
+      }
+    }
   }
 
   enqueue(priority: number, signal?: AbortSignal): Promise<() => void> {
@@ -320,7 +340,9 @@ export class PriorityRenderQueue {
       this.dispatch()
     }
     if (yieldFrame && typeof requestAnimationFrame === 'function' && (typeof document === 'undefined' || !document.hidden)) {
-      requestAnimationFrame(() => run())
+      requestAnimationFrame(() => {
+        setTimeout(run, 0)
+      })
     } else {
       queueMicrotask(run)
     }
