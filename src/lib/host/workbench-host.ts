@@ -17,7 +17,7 @@ import {
   resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial, sameAnchor,
 } from '../core/graph.js'
 import { applyResolvedMentions, scanFileMentions } from '../core/mentions.js'
-import { mutation, type SessionRecord } from '../core/schema.js'
+import { mutation, type WorkbenchRecord } from '../core/schema.js'
 import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from '../core/turn.js'
 import { ActivityTracker } from './activity.js'
 import {
@@ -44,7 +44,7 @@ export class WorkbenchHost {
   readonly activity: ActivityTracker
 
   constructor(readonly ctx: Context, readonly store: WorkbenchStore) {
-    this.activity = new ActivityTracker((id) => this.store.notify(id))
+    this.activity = new ActivityTracker((id) => this.store.notifySession(id))
   }
 
   workspaceOf(session: Session): string {
@@ -95,7 +95,7 @@ export class WorkbenchHost {
 
   async readMaterial(id: SessionId, materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
     const cwd = await this.assertSession(id, signal)
-    const record = await this.store.read(id, cwd, signal)
+    const record = await this.store.read(cwd, signal)
     return readOriginal(this.ctx.attachments, resolveMaterial(record, materialId), signal, cwd)
   }
 
@@ -110,7 +110,7 @@ export class WorkbenchHost {
   }
 
   async validateAnchor(
-    record: SessionRecord,
+    record: WorkbenchRecord,
     input: AnnotationInput,
     signal: AbortSignal,
     cwd?: string,
@@ -145,7 +145,7 @@ export class WorkbenchHost {
         throw new WorkbenchError('staged-upload-missing', 'The uploaded file is no longer available. Please upload it again.')
       }
       const draft = staged.type === 'file' ? describeFile(staged.attachment) : describeImage(staged.attachment)
-      await this.store.update(id, cwd, signal, async (record) => {
+      await this.store.update(cwd, signal, async (record) => {
         replaceMaterial(record, operation.materialId, draft)
       })
       if (typeof this.ctx.fileUploads.bindPrompt === 'function' && typeof this.ctx.fileUploads.retirePrompt === 'function') {
@@ -157,8 +157,8 @@ export class WorkbenchHost {
       return
     }
     if (operation.kind === 'backupToWorkspace') {
-      await this.store.serial(id, signal, async () => {
-        const record = await this.store.read(id, cwd, signal)
+      await this.store.serial(cwd, signal, async () => {
+        const record = await this.store.read(cwd, signal)
         const targets = operation.materialId !== undefined
           ? [resolveMaterial(record, operation.materialId)]
           : record.materials
@@ -180,14 +180,14 @@ export class WorkbenchHost {
             throw firstMissingError
           }
         } finally {
-          this.store.notify(id)
+          this.store.notifyWorkspace(cwd)
         }
       })
       return
     }
     if (operation.kind === 'removeWorkspaceBackup') {
-      await this.store.serial(id, signal, async () => {
-        const record = await this.store.read(id, cwd, signal)
+      await this.store.serial(cwd, signal, async () => {
+        const record = await this.store.read(cwd, signal)
         const targets = operation.materialId !== undefined
           ? [resolveMaterial(record, operation.materialId)]
           : record.materials
@@ -196,12 +196,12 @@ export class WorkbenchHost {
             await removeMaterialWorkspaceBackup(material, cwd)
           }
         } finally {
-          this.store.notify(id)
+          this.store.notifyWorkspace(cwd)
         }
       })
       return
     }
-    await this.store.update(id, cwd, signal, async (record) => {
+    await this.store.update(cwd, signal, async (record) => {
       switch (operation.kind) {
         case 'add':
           await this.validateAnchor(record, operation.annotation, signal, cwd)
@@ -254,7 +254,7 @@ export class WorkbenchHost {
     const failures = this.inputFailures.get(id)
     if (!failures?.delete(messageId)) return
     if (failures.size === 0) this.inputFailures.delete(id)
-    this.store.notify(id)
+    this.store.notifySession(id)
   }
 
   private requestIdFor(agent: Agent, message: UserMessage): string | undefined {
@@ -277,9 +277,9 @@ export class WorkbenchHost {
     try {
       this.assertPreset(agent.session)
       const cwd = this.workspaceOf(agent.session)
-      const existing = await this.store.read(id, cwd, this.inputLifetime.signal)
+      const existing = await this.store.read(cwd, this.inputLifetime.signal)
       if (!existing.submissions.includes(message.id)) {
-        await this.store.update(id, cwd, this.inputLifetime.signal, async (record) => {
+        await this.store.update(cwd, this.inputLifetime.signal, async (record) => {
           this.assertPreset(agent.session)
           if (record.submissions.includes(message.id)) return
           const explicitParts = message.content.filter((part) => part.type === 'file' || part.type === 'image')
@@ -364,7 +364,7 @@ export class WorkbenchHost {
       let failures = this.inputFailures.get(id)
       if (!failures) this.inputFailures.set(id, failures = new Map())
       failures.set(message.id, failure)
-      this.store.notify(id)
+      this.store.notifySession(id)
       return false
     } finally {
       this.claimedInputs.get(agent)?.delete(message.id)
@@ -425,10 +425,10 @@ export class WorkbenchHost {
   }
 
   async summon(id: SessionId, refs: readonly string[], signal: AbortSignal): Promise<void> {
-    await this.store.serial(id, signal, async () => {
-      const cwd = await this.assertSession(id, signal)
+    const cwd = await this.assertSession(id, signal)
+    await this.store.serial(cwd, signal, async () => {
       if (!refs.length) throw new WorkbenchError('empty-selection', 'Select at least one annotation.')
-      const record = await this.store.read(id, cwd, signal)
+      const record = await this.store.read(cwd, signal)
       const canonicalIds = refs.map((ref) => resolveAnnotation(record, ref).id)
       if (new Set(canonicalIds).size !== canonicalIds.length) throw new WorkbenchError('duplicate-ids', 'IDs must be distinct.')
       const agent = await this.resolveAgent(id, signal)

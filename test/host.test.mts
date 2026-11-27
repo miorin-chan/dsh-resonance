@@ -11,7 +11,7 @@ import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
 import { describeFile } from '../lib/host/materials.js'
 import { modelTools } from '../lib/host/model-tools.js'
 import { readPdfAsset } from '../lib/host/pdf-assets.js'
-import { defaultSessionFileIO, sessionFilePath, storedSessionDocument, WorkbenchStore, workspaceAttachmentPath } from '../lib/host/store.js'
+import { defaultWorkbenchFileIO, storedWorkbenchDocument, workbenchFilePath, WorkbenchStore, workspaceAttachmentPath, workspaceKey } from '../lib/host/store.js'
 import { WorkbenchHost } from '../lib/host/workbench-host.js'
 import { descriptors } from '../lib/rpc.js'
 
@@ -72,10 +72,10 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
     whenIdle() { return Promise.resolve() },
   }
   const store = new WorkbenchStore({
-    read: (filePath, readSignal) => defaultSessionFileIO.read(filePath, readSignal),
+    read: (filePath, readSignal) => defaultWorkbenchFileIO.read(filePath, readSignal),
     async write(filePath, record) {
       if (failWrite) throw new Error('write failed')
-      await defaultSessionFileIO.write(filePath, record)
+      await defaultWorkbenchFileIO.write(filePath, record)
       writes++
     },
   })
@@ -187,7 +187,7 @@ function workbench(preset = 'resonance', workspaceArg?: string | null) {
     deferredContexts,
     get concluded() { return concluded },
     created(source: string) { return handlers.get('agent/created')?.({ agent, source }) },
-    readRecord() { return store.read(session.id, cwd ?? '') },
+    readRecord() { return store.read(cwd ?? '') },
     get writes() { return writes },
     rejectWrites(value: boolean) { failWrite = value },
     rejectGlobalReads(value: boolean) { failGlobalRead = value },
@@ -520,7 +520,7 @@ test('annotation resize persists across disk reload, survives moves and applyLay
   assert.equal(record.annotations[0]!.layout.pinned, false)
 
   const reopened = new WorkbenchStore()
-  const reloaded = await reopened.read(fixture.agent.id, workspace, signal)
+  const reloaded = await reopened.read(workspace, signal)
   assert.equal(reloaded.annotations[0]!.layout.width, 540)
   assert.equal(reloaded.annotations[0]!.layout.height, 310)
   await reopened.close()
@@ -540,12 +540,14 @@ test('annotation resize persists across disk reload, survives moves and applyLay
 
   // Resetting size removes width & height keys from persisted JSON
   await fixture.host.mutate(fixture.agent.id, { kind: 'resizeAnnotation', id: a1.id, width: null, height: null }, signal)
-  const rawJson = JSON.parse(readFileSync(sessionFilePath(workspace, fixture.agent.id), 'utf8'))
+  const rawJson = JSON.parse(readFileSync(workbenchFilePath(workspace), 'utf8'))
   assert.deepEqual(rawJson.record.annotations[0].layout, { x: 180, y: 120, pinned: false })
 
-  // Backward compatibility: legacy session JSON without width/height parses cleanly
-  const legacySessionId = 'legacy-session'
-  const legacyPath = sessionFilePath(workspace, legacySessionId)
+  // Backward compatibility: legacy workbench JSON without width/height parses cleanly
+  const legacyWorkspace = mkdtempSync(join(tmpdir(), 'resonance-legacy-layout-'))
+  t.after(() => rmSync(legacyWorkspace, { recursive: true, force: true }))
+  mkdirSync(join(legacyWorkspace, '.dsh', 'resonance'), { recursive: true })
+  const legacyPath = workbenchFilePath(legacyWorkspace)
   writeFileSync(legacyPath, JSON.stringify({
     version: 1,
     record: {
@@ -569,7 +571,7 @@ test('annotation resize persists across disk reload, survives moves and applyLay
     },
   }))
   const legacyStore = new WorkbenchStore()
-  const legacyRecord = await legacyStore.read(legacySessionId, workspace, signal)
+  const legacyRecord = await legacyStore.read(legacyWorkspace, signal)
   assert.deepEqual(legacyRecord.annotations[0]!.layout, { x: 60, y: 60, pinned: true })
   await legacyStore.close()
 
@@ -594,10 +596,10 @@ test('concurrent writes preserve both annotations and failed transaction leaves 
 
   let rejectWrite = false
   const store = new WorkbenchStore({
-    read: (filePath, readSignal) => defaultSessionFileIO.read(filePath, readSignal),
+    read: (filePath, readSignal) => defaultWorkbenchFileIO.read(filePath, readSignal),
     async write(filePath, record) {
       if (rejectWrite) throw new Error('write failed')
-      await defaultSessionFileIO.write(filePath, record)
+      await defaultWorkbenchFileIO.write(filePath, record)
     },
   })
   const watchSignal = new AbortController()
@@ -612,57 +614,60 @@ test('concurrent writes preserve both annotations and failed transaction leaves 
   const stream = store.watch('session', workspace, () => ({ activity: idle }), watchSignal.signal)[Symbol.asyncIterator]()
   assert.deepEqual((await stream.next()).value.annotations, [])
   await Promise.all([
-    store.update('session', workspace, signal, async (record) => {
+    store.update(workspace, signal, async (record) => {
       await Promise.resolve()
       addAnnotation(record, insight('first'), 'user')
     }),
-    store.update('session', workspace, signal, (record) => {
+    store.update(workspace, signal, (record) => {
       addAnnotation(record, insight('second'), 'model')
     }),
   ])
   assert.deepEqual((await stream.next()).value.annotations.map((item) => item.text), ['first', 'second'])
   rejectWrite = true
-  await assert.rejects(store.update('session', workspace, signal, (record) => {
+  await assert.rejects(store.update(workspace, signal, (record) => {
     addAnnotation(record, insight('third'), 'user')
   }), /write failed/)
-  assert.equal((await store.read('session', workspace, signal)).annotations.length, 2)
+  assert.equal((await store.read(workspace, signal)).annotations.length, 2)
   const pending = stream.next()
   watchSignal.abort()
   assert.equal((await pending).done, true)
   await store.close()
 })
 
-test('workspace storage writes versioned session JSON under .dsh/resonance without creating .gitignore', async (t) => {
+test('workspace storage writes versioned workbench JSON under .dsh/resonance without creating .gitignore', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'resonance-disk-'))
   t.after(() => rmSync(workspace, { recursive: true, force: true }))
 
   const store = new WorkbenchStore()
   // Empty read does not create .dsh/resonance/
-  assert.equal((await store.read('session_1', workspace, signal)).annotations.length, 0)
+  assert.equal((await store.read(workspace, signal)).annotations.length, 0)
   assert.equal(existsSync(join(workspace, '.dsh', 'resonance')), false)
 
-  await store.update('session_1', workspace, signal, (record) => {
+  await store.update(workspace, signal, (record) => {
     addAnnotation(record, insight('persisted note'), 'user')
   })
 
-  const target = sessionFilePath(workspace, 'session_1')
-  assert.equal(target, join(workspace, '.dsh', 'resonance', 'sessions', 'session_1.json'))
+  const target = workbenchFilePath(workspace)
+  assert.equal(target, join(workspace, '.dsh', 'resonance', 'workbench.json'))
+  assert.equal(workbenchFilePath(join(workspace, '.')), target)
+  assert.equal(workspaceKey(`${workspace}/./sub/..`), workspaceKey(workspace))
   assert.equal(existsSync(target), true)
+  assert.equal(existsSync(join(workspace, '.dsh', 'resonance', 'sessions')), false)
   assert.equal(existsSync(join(workspace, '.dsh', 'resonance', '.gitignore')), false)
 
-  const parsed = storedSessionDocument.parse(JSON.parse(readFileSync(target, 'utf8')))
+  const parsed = storedWorkbenchDocument.parse(JSON.parse(readFileSync(target, 'utf8')))
   assert.equal(parsed.version, 1)
   assert.equal(parsed.record.annotations[0]?.text, 'persisted note')
   await store.close()
 
   // Reopening with a fresh WorkbenchStore reads the persisted record from disk
   const reopened = new WorkbenchStore()
-  const reloaded = await reopened.read('session_1', workspace, signal)
+  const reloaded = await reopened.read(workspace, signal)
   assert.deepEqual(reloaded.annotations.map((item) => item.text), ['persisted note'])
   await reopened.close()
 })
 
-test('missing or non-absolute workspace cwd and unsafe session IDs are rejected', async (t) => {
+test('missing or non-absolute workspace cwd is rejected', async (t) => {
   const missingCwd = workbench('resonance', null)
   await assert.rejects(missingCwd.host.watch(missingCwd.agent.id, signal)[Symbol.asyncIterator]().next(), { code: 'workspace-required' })
   await assert.rejects(missingCwd.host.mutate(missingCwd.agent.id, { kind: 'add', annotation: insight('no cwd') }, signal), { code: 'workspace-required' })
@@ -684,8 +689,8 @@ test('missing or non-absolute workspace cwd and unsafe session IDs are rejected'
   await stream.return?.()
 
   const relativeStore = new WorkbenchStore()
-  await assert.rejects(relativeStore.read('session', 'relative/workspace', signal), { code: 'workspace-required' })
-  assert.throws(() => sessionFilePath('/tmp/ws', '../escape'), /Invalid Resonance session ID/)
+  await assert.rejects(relativeStore.read('relative/workspace', signal), { code: 'workspace-required' })
+  assert.throws(() => workbenchFilePath('relative/ws'), { code: 'workspace-required' })
   await relativeStore.close()
   await missingCwd.close()
 })
@@ -755,28 +760,28 @@ test('traversal attachmentId skips workspace backup lookup and falls back to glo
 
   const fixture = workbench('resonance', workspace)
   const store = new WorkbenchStore()
-  await store.update(fixture.agent.id, workspace, signal, (record) => {
+  await store.update(workspace, signal, (record) => {
     addMaterial(record, describeFile({ attachmentId: '../../.dsh-secret' as any, name: 'notes.md', bytes: 14 }))
   })
-  const mat = (await store.read(fixture.agent.id, workspace, signal)).materials[0]!
+  const mat = (await store.read(workspace, signal)).materials[0]!
   await assert.rejects(fixture.host.readMaterial(fixture.agent.id, mat.id, signal), /AssertionError/)
   await store.close()
   await fixture.close()
 })
 
-test('corrupted or unsupported-version workspace session JSON rejects on read', async (t) => {
+test('corrupted or unsupported-version workspace workbench JSON rejects on read', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'resonance-corrupt-'))
   t.after(() => rmSync(workspace, { recursive: true, force: true }))
 
-  const filePath = sessionFilePath(workspace, 'broken')
-  mkdirSync(join(workspace, '.dsh', 'resonance', 'sessions'), { recursive: true })
+  const filePath = workbenchFilePath(workspace)
+  mkdirSync(join(workspace, '.dsh', 'resonance'), { recursive: true })
   writeFileSync(filePath, '{not valid json')
 
   const store = new WorkbenchStore()
-  await assert.rejects(store.read('broken', workspace, signal), SyntaxError)
+  await assert.rejects(store.read(workspace, signal), SyntaxError)
 
   writeFileSync(filePath, JSON.stringify({ version: 99, record: {} }))
-  await assert.rejects(store.read('broken', workspace, signal))
+  await assert.rejects(store.read(workspace, signal))
   await store.close()
 })
 
@@ -1163,4 +1168,326 @@ test('assertSession observes agentPreset projection, disposes the observation, a
   assert.equal(seenProjectionMode, 'all')
   assert.equal(disposed, 1)
   await wrongPreset.close()
+})
+
+function multiWorkbench(workspaces: Readonly<Record<string, string>>, preset = 'resonance') {
+  let ioReads = 0
+  let hostPathLookups = 0
+  let storedSeq = 0
+  const storedFiles = new Map<string, Uint8Array>()
+  const hostPaths = new Map<string, string>()
+  const handlers = new Map<string, (...args: unknown[]) => unknown>()
+  const file = { attachmentId: 'paper', name: 'notes.md', bytes: 14 }
+  const fileBytes = new TextEncoder().encode('# Hello World!')
+
+  const store = new WorkbenchStore({
+    async read(filePath, readSignal) {
+      ioReads++
+      return defaultWorkbenchFileIO.read(filePath, readSignal)
+    },
+    write: (filePath, record) => defaultWorkbenchFileIO.write(filePath, record),
+  })
+
+  const agents = new Map<string, any>()
+  const sessions = new Map<string, any>()
+  for (const [id, cwd] of Object.entries(workspaces)) {
+    const session = { id, header: { cwd }, inheritedEventCount: 0 }
+    const agent: any = {
+      id,
+      session,
+      status: 'idle',
+      model: { current: () => ({ provider: 'mock', model: 'mock-vision' }) },
+      inbox: {
+        nextStep: [] as any[],
+        nextTurn: [] as any[],
+        append(target: string, message: any) { this[target === 'next-step' ? 'nextStep' : 'nextTurn'].push(message) },
+        remove(msgId: string) {
+          for (const queue of [this.nextStep, this.nextTurn]) {
+            const index = queue.findIndex((message: any) => message.id === msgId)
+            if (index < 0) continue
+            const [message] = queue.splice(index, 1)
+            handlers.get('agent/inbox/discarded')?.({ agent, message })
+            return true
+          }
+          return false
+        },
+      },
+      followup(message: any) { this.inbox.append('next-turn', message) },
+      cancel() {},
+      runMaintenance(job: (s: AbortSignal) => unknown) { return job(signal) },
+      whenIdle() { return Promise.resolve() },
+    }
+    sessions.set(id, session)
+    agents.set(id, agent)
+  }
+
+  const ctx: any = {
+    on(name: string, handler: (...args: unknown[]) => unknown) { handlers.set(name, handler) },
+    agentPresets: { presetForSession: () => preset },
+    sessionQuery: {
+      async observeSession(id: string, options?: { projectionMode?: 'all' | 'none' }) {
+        const session = sessions.get(id)
+        if (!session) throw new Error(`Unknown session: ${id}`)
+        return {
+          header: session.header,
+          events: [],
+          inheritedEventCount: 0,
+          ...(options?.projectionMode === 'none' ? {} : { projections: { values: { agentPreset: preset } } }),
+          [Symbol.dispose]() {},
+        }
+      },
+    },
+    sessionController: {
+      resolveAgent: async (id: string) => {
+        const agent = agents.get(id)
+        return agent ? { agent } : { error: new Error(`Unknown agent: ${id}`) }
+      },
+    },
+    agents: {
+      get: (id: string) => agents.get(id),
+      turnBoundaryOf: () => ({ lastTurn: 0 }),
+    },
+    fileUploads: {
+      resolve: () => undefined,
+      retirePrompt() {},
+    },
+    attachments: {
+      async saveFileStream(input: any) {
+        const chunks: Uint8Array[] = []
+        for await (const chunk of input.data) chunks.push(Uint8Array.from(chunk))
+        const total = chunks.reduce((sum, item) => sum + item.byteLength, 0)
+        const bytes = new Uint8Array(total)
+        let offset = 0
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+        const attachmentId = `stored-${++storedSeq}`
+        storedFiles.set(attachmentId, bytes)
+        return { attachmentId, name: input.name ?? 'file', bytes: total }
+      },
+      async *readFileStream(ref: any) {
+        const stored = storedFiles.get(ref.attachmentId)
+        if (stored !== undefined) {
+          yield stored
+          return
+        }
+        assert.deepEqual(ref, file)
+        yield fileBytes
+      },
+      fileHostPath(ref: any) {
+        hostPathLookups++
+        return hostPaths.get(ref.attachmentId)
+      },
+      imageHostPath(ref: any) {
+        hostPathLookups++
+        return hostPaths.get(ref.attachmentId)
+      },
+    },
+    llm: { async resolveModelInfo() { return { inputModalities: ['text', 'image'] } } },
+    tools: { get: () => ({}) },
+    logger: { warn() {} },
+  }
+
+  const host = new WorkbenchHost(ctx, store)
+  host.installGuards(ctx)
+  const tools = new Map(modelTools(host).map((def) => [def.name, def]))
+
+  return {
+    host,
+    store,
+    tools,
+    file,
+    fileBytes,
+    agent(id: string) { return agents.get(id)! },
+    setHostPath(attachmentId: string, hostPath: string) { hostPaths.set(attachmentId, hostPath) },
+    get ioReads() { return ioReads },
+    get hostPathLookups() { return hostPathLookups },
+    preStep(id: string, messages: unknown[], next = () => assert.fail('should bypass the model decision'), step = 1) {
+      return handlers.get('agent/pre-step')?.({ agent: agents.get(id)!, messages, turn: 1, step, signal }, next)
+    },
+    streamFrame(id: string, frame: unknown) {
+      handlers.get('agent/assistant-stream')?.({ agent: agents.get(id)!, frame })
+    },
+    turnEnd(id: string, reason: unknown) {
+      handlers.get('session/event')?.(sessions.get(id)!, { type: 'turn/end', data: { turn: 1, reason } })
+    },
+    exec(id: string, callId = 'call-1') {
+      return {
+        callId,
+        rootCallId: callId,
+        agent: agents.get(id)!,
+        signal,
+        concludeTurn() {},
+        deferContext() {},
+      } as any
+    },
+    close() { return host.close() },
+  }
+}
+
+async function readUntil<T>(stream: AsyncIterator<T>, predicate: (value: T) => boolean): Promise<T> {
+  for (let i = 0; i < 32; i++) {
+    const step = await stream.next()
+    assert.equal(step.done, false)
+    if (predicate(step.value)) return step.value
+  }
+  assert.fail('Watch stream did not satisfy predicate within 32 snapshots.')
+}
+
+test('different sessions in the same workspace share one canvas with path normalization and mutex concurrent writes', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-shared-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+
+  const mw = multiWorkbench({ 'session-a': workspace, 'session-b': join(workspace, '.') })
+  const watchAc = new AbortController()
+  const streamB = mw.host.watch('session-b', watchAc.signal)[Symbol.asyncIterator]()
+  const initB = (await streamB.next()).value
+  assert.equal(initB.materials.length, 0)
+  assert.equal(initB.annotations.length, 0)
+
+  await mw.preStep('session-a', [native({ type: 'file', attachment: mw.file }, textPart('Shared paper insight'))])
+  const fromA = (await streamB.next()).value
+  assert.equal(fromA.materials.length, 1)
+  assert.equal(fromA.materials[0].code, 'M1')
+  assert.equal(fromA.annotations[0].code, 'A1')
+  assert.equal(fromA.annotations[0].text, 'Shared paper insight')
+
+  assert.deepEqual(await mw.host.readMaterial('session-b', fromA.materials[0].id, signal), mw.fileBytes)
+
+  await mw.host.mutate('session-b', {
+    kind: 'add',
+    annotation: insight('Reply from B', [fromA.annotations[0].id]),
+  }, signal)
+  const fromB = (await streamB.next()).value
+  assert.equal(fromB.annotations[1].code, 'A2')
+  assert.equal(fromB.annotations[1].text, 'Reply from B')
+
+  await Promise.all([
+    mw.host.mutate('session-a', { kind: 'add', annotation: insight('Concurrent A') }, signal),
+    mw.host.mutate('session-b', { kind: 'add', annotation: insight('Concurrent B') }, signal),
+  ])
+
+  const latest = await mw.store.read(workspace, signal)
+  assert.deepEqual(latest.annotations.map((item) => item.code), ['A1', 'A2', 'A3', 'A4'])
+  assert.deepEqual(new Set(latest.annotations.slice(2).map((item) => item.text)), new Set(['Concurrent A', 'Concurrent B']))
+
+  watchAc.abort()
+  await mw.close()
+})
+
+test('split notifications avoid disk reads on session-only updates and broadcast workspace writes across concurrent runs', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'resonance-split-notify-'))
+  const globalDir = mkdtempSync(join(tmpdir(), 'resonance-split-global-'))
+  t.after(() => {
+    rmSync(workspace, { recursive: true, force: true })
+    rmSync(globalDir, { recursive: true, force: true })
+  })
+
+  const mw = multiWorkbench({ 'session-a': workspace, 'session-b': workspace })
+  const globalPath = join(globalDir, 'notes-global')
+  writeFileSync(globalPath, mw.fileBytes)
+  mw.setHostPath(mw.file.attachmentId, globalPath)
+
+  await mw.preStep('session-a', [native({ type: 'file', attachment: mw.file }, textPart('Base insight'))])
+  const base = await mw.store.read(workspace, signal)
+  const m1 = base.materials[0]!
+
+  const watchAc = new AbortController()
+  const streamA = mw.host.watch('session-a', watchAc.signal)[Symbol.asyncIterator]()
+  const streamB = mw.host.watch('session-b', watchAc.signal)[Symbol.asyncIterator]()
+  const initA = (await streamA.next()).value
+  const initB = (await streamB.next()).value
+  assert.equal(initA.materials[0].backupState, 'global')
+  assert.equal(initB.materials[0].backupState, 'global')
+
+  const readsBefore = mw.ioReads
+  const lookupsBefore = mw.hostPathLookups
+
+  // Hold streamB.next() pending to assert session-a updates do not spuriously wake session-b
+  const nextBPromise = streamB.next()
+
+  // Session-only activity updates on session-a reuse cached canvas without watcher disk reads or stating backups
+  await mw.host.summon('session-a', ['A1'], signal)
+  const snapARunning = (await streamA.next()).value
+  assert.equal(snapARunning.activity.run.kind, 'running')
+  assert.equal(mw.ioReads, readsBefore + 1)
+  assert.equal(mw.hostPathLookups, lookupsBefore)
+  const [summonA] = mw.agent('session-a').inbox.nextTurn.splice(0, 1)
+  await mw.preStep('session-a', [summonA], () => ({ kind: 'enter', messages: [summonA] }))
+
+  const readsBeforeStream = mw.ioReads
+  mw.streamFrame('session-a', {
+    type: 'chunk',
+    attemptId: 'att-a',
+    revision: 1,
+    index: 0,
+    time: 1,
+    chunk: { type: 'reasoning-delta', index: 0, text: 'Reading M1 carefully.' },
+  })
+  mw.streamFrame('session-a', {
+    type: 'chunk',
+    attemptId: 'att-a',
+    revision: 1,
+    index: 1,
+    time: 2,
+    chunk: { type: 'block-start', index: 1, blockType: 'tool-call' },
+  })
+  const snapAReasoning = await readUntil(streamA, (snap) => snap.activity.reasoning === 'Reading M1 carefully.')
+  assert.equal(snapAReasoning.activity.reasoning, 'Reading M1 carefully.')
+  assert.equal(mw.ioReads, readsBeforeStream)
+  assert.equal(mw.hostPathLookups, lookupsBefore)
+
+  // Session-only inputError on session-a also avoids watcher disk reads and backup lookups
+  const readsBeforeError = mw.ioReads
+  await mw.preStep('session-a', [native(textPart('x'.repeat(20_001)))])
+  const snapAError = await readUntil(streamA, (snap) => snap.inputError?.code === 'text-too-long')
+  assert.deepEqual(snapAError.inputError, { code: 'text-too-long', params: { max: 20_000 } })
+  assert.equal(mw.ioReads, readsBeforeError + 2)
+  assert.equal(mw.hostPathLookups, lookupsBefore)
+
+  const bStatus = await Promise.race([
+    nextBPromise.then(() => 'woke-early'),
+    new Promise<'quiet'>((resolve) => setTimeout(() => resolve('quiet'), 25)),
+  ])
+  assert.equal(bStatus, 'quiet')
+
+  // Session-b can concurrently start its own run while session-a is running, also without watcher disk reads
+  const readsBeforeSummonB = mw.ioReads
+  await mw.host.summon('session-b', ['A1'], signal)
+  const snapBRunning = (await nextBPromise).value
+  assert.equal(snapBRunning.activity.run.kind, 'running')
+  assert.equal(snapBRunning.inputError, undefined)
+  assert.equal(mw.ioReads, readsBeforeSummonB + 1)
+  assert.equal(mw.hostPathLookups, lookupsBefore)
+
+  // Workspace mutation via model tool in session-a reloads disk once per watcher and broadcasts to both sessions
+  const readsBeforeAdd = mw.ioReads
+  const added = await mw.tools.get('add_annotation')!.execute({
+    text: 'Model A note',
+    replyTo: ['A1'],
+    anchor: null,
+  }, mw.exec('session-a', 'c-add')) as any
+
+  const snapAAfterAdd = await readUntil(
+    streamA,
+    (snap) => snap.annotations.some((item: any) => item.id === added.id) && snap.activity.turnCreatedIds.includes(added.id),
+  )
+  const snapBAfterAdd = await readUntil(streamB, (snap) => snap.annotations.some((item: any) => item.id === added.id))
+  assert.ok(mw.ioReads >= readsBeforeAdd + 3)
+  assert.equal(mw.hostPathLookups, lookupsBefore + 2)
+  assert.deepEqual(snapAAfterAdd.activity.turnCreatedIds, [added.id])
+  assert.deepEqual(snapBAfterAdd.activity.turnCreatedIds, [])
+
+  // Workspace backup broadcast updates backupState on both watchers
+  await mw.host.mutate('session-a', { kind: 'backupToWorkspace', materialId: m1.id }, signal)
+  const snapABacked = await readUntil(streamA, (snap) => snap.materials[0]?.backupState === 'workspace')
+  const snapBBacked = await readUntil(streamB, (snap) => snap.materials[0]?.backupState === 'workspace')
+  assert.equal(snapABacked.materials[0]?.backupState, 'workspace')
+  assert.equal(snapBBacked.materials[0]?.backupState, 'workspace')
+
+  mw.turnEnd('session-a', { kind: 'completed' })
+  mw.turnEnd('session-b', { kind: 'completed' })
+  watchAc.abort()
+  await mw.close()
 })

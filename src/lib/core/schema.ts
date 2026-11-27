@@ -89,14 +89,14 @@ export const storedMaterial = z.strictObject({
 })
 export type StoredMaterial = z.infer<typeof storedMaterial>
 
-export const sessionRecord = z.strictObject({
+export const workbenchRecord = z.strictObject({
   nextMaterialSeq: z.number().int().min(1),
   nextAnnotationSeq: z.number().int().min(1),
   materials: z.array(storedMaterial),
   annotations: z.array(annotation),
   submissions: z.array(id),
 })
-export type SessionRecord = z.infer<typeof sessionRecord>
+export type WorkbenchRecord = z.infer<typeof workbenchRecord>
 
 export const workbenchErrorCode = z.enum(WORKBENCH_ERROR_CODES)
 export const errorParams = z.record(z.string(), z.union([z.string(), z.number()]))

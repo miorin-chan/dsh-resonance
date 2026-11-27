@@ -2,7 +2,7 @@
 
 [简体中文](README.zh.md)
 
-Co-read papers with a model on a session-bound spatial canvas of movable readers and linked annotation cards.
+Co-read papers with a model on a workspace-shared spatial canvas of movable readers and linked annotation cards.
 
 Run `npm install` in this checkout with Node.js 24 or newer.
 In DeepSeek Harness `0.2.2-rc.5`, open **Plugins → Add plugin** and choose this directory.
@@ -21,10 +21,10 @@ The bundle is listed as **Resonance mode**.
    A live focus indicator and expandable activity drawer stream model reasoning and tool steps
    as response annotations appear on the canvas.
 
-Open a Resonance session from its workspace and select the **Resonance** tab to return to the canvas.
-Canvas state and annotations are saved per session in `<workspace>/.dsh/resonance/sessions/<sessionId>.json`,
-using monotonic short codes (`M1`, `A1`, ...) alongside stable UUIDs.
-Native session forks do not copy the workbench.
+Open any Resonance session from its workspace and select the **Resonance** tab to return to the canvas.
+Canvas state and annotations are shared across the workspace in `<workspace>/.dsh/resonance/workbench.json`,
+using monotonic short codes (`M1`, `A1`, ...) alongside stable UUIDs; new or forked Resonance sessions
+in the same workspace automatically see the same workbench, while active model runs and camera state stay per session.
 Uploaded originals are stored in DSH's global attachment store (`~/.dsh/attachments/v1/objects/...`) by default,
 while reads check `<workspace>/.dsh/resonance/attachments/<attachmentId>` first and fall back
 to the global store when absent.

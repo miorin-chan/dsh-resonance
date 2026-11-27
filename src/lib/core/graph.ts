@@ -6,9 +6,9 @@ import {
 export { sameAnchor } from './contract.js'
 import { WorkbenchError } from './errors.js'
 import { placeNewAnnotation, placeNewMaterial } from './layout.js'
-import type { SessionRecord, StoredMaterial } from './schema.js'
+import type { StoredMaterial, WorkbenchRecord } from './schema.js'
 
-export type StoredAnnotation = SessionRecord['annotations'][number]
+export type StoredAnnotation = WorkbenchRecord['annotations'][number]
 
 function cloneAnchor(anchor: Anchor | null): StoredAnnotation['anchor'] {
   if (!anchor) return null
@@ -30,11 +30,11 @@ function cloneAnchor(anchor: Anchor | null): StoredAnnotation['anchor'] {
   }
 }
 
-export function emptyRecord(): SessionRecord {
+export function emptyRecord(): WorkbenchRecord {
   return { nextMaterialSeq: 1, nextAnnotationSeq: 1, materials: [], annotations: [], submissions: [] }
 }
 
-export function resolveMaterial(record: SessionRecord, ref: string): StoredMaterial {
+export function resolveMaterial(record: WorkbenchRecord, ref: string): StoredMaterial {
   const byId = record.materials.find((item) => item.id === ref)
   if (byId) return byId
   const normalized = ref.trim().toUpperCase()
@@ -43,7 +43,7 @@ export function resolveMaterial(record: SessionRecord, ref: string): StoredMater
   throw new WorkbenchError('material-not-found', 'This original does not belong to the current workbench.')
 }
 
-export function resolveAnnotation(record: SessionRecord, ref: string, revision?: number): StoredAnnotation {
+export function resolveAnnotation(record: WorkbenchRecord, ref: string, revision?: number): StoredAnnotation {
   const normalized = ref.trim().toUpperCase()
   const annotation = record.annotations.find((item) => item.id === ref || item.code === normalized)
   if (!annotation) throw new WorkbenchError('annotation-not-found', 'This annotation is no longer in the workbench.')
@@ -53,7 +53,7 @@ export function resolveAnnotation(record: SessionRecord, ref: string, revision?:
   return annotation
 }
 
-function wouldFormCycle(record: SessionRecord, editingId: string, replyTo: readonly string[]): boolean {
+function wouldFormCycle(record: WorkbenchRecord, editingId: string, replyTo: readonly string[]): boolean {
   const byId = new Map(record.annotations.map((item) => [item.id, item]))
   const visited = new Set<string>()
   const queue = [...replyTo]
@@ -70,7 +70,7 @@ function wouldFormCycle(record: SessionRecord, editingId: string, replyTo: reado
 
 /** Both browser and model call the same validators before writing an annotation. */
 export function checkAnnotation(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   input: AnnotationInput,
   editingId?: string,
   skipAnchorFormatCheck = false,
@@ -97,7 +97,7 @@ export function checkAnnotation(
 export type MaterialPayloadDraft = Pick<StoredMaterial, 'name' | 'format' | 'mediaType' | 'bytes' | 'attachmentId' | 'image'>
 
 export function replaceMaterial(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   materialRef: string,
   draft: MaterialPayloadDraft,
 ): StoredMaterial {
@@ -113,7 +113,7 @@ export function replaceMaterial(
 }
 
 export function addMaterial(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   draft: Omit<StoredMaterial, 'code' | 'layout'>,
 ): StoredMaterial {
   const material: StoredMaterial = {
@@ -126,7 +126,7 @@ export function addMaterial(
 }
 
 export function addAnnotation(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   input: AnnotationInput,
   author: Annotation['author'],
   options?: {
@@ -167,7 +167,7 @@ export function addAnnotation(
 }
 
 export function editAnnotation(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   ref: string,
   revision: number,
   input: AnnotationInput,
@@ -190,7 +190,7 @@ export function editAnnotation(
   return before
 }
 
-export function deleteAnnotation(record: SessionRecord, id: string, revision: number, now = Date.now()): void {
+export function deleteAnnotation(record: WorkbenchRecord, id: string, revision: number, now = Date.now()): void {
   const target = resolveAnnotation(record, id, revision)
   record.annotations = record.annotations.filter((annotation) => annotation.id !== target.id)
   for (const annotation of record.annotations) {
@@ -204,7 +204,7 @@ export function deleteAnnotation(record: SessionRecord, id: string, revision: nu
 }
 
 export function markAnnotationDeletion(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   ref: string,
   revision: number,
   pending: boolean,
@@ -220,7 +220,7 @@ export function markAnnotationDeletion(
 }
 
 export function presentMaterial(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   materialRef: string,
   presentation: MaterialPresentation,
   excerpt?: string,
@@ -288,25 +288,25 @@ export function presentMaterial(
   material.presentation = 'expanded'
 }
 
-export function moveMaterial(record: SessionRecord, materialId: string, x: number, y: number): void {
+export function moveMaterial(record: WorkbenchRecord, materialId: string, x: number, y: number): void {
   const material = resolveMaterial(record, materialId)
   material.layout = { ...material.layout, x: Math.round(x), y: Math.round(y), pinned: true }
 }
 
-export function resizeMaterial(record: SessionRecord, materialId: string, width: number, height: number): void {
+export function resizeMaterial(record: WorkbenchRecord, materialId: string, width: number, height: number): void {
   const material = resolveMaterial(record, materialId)
   const clampedWidth = Math.round(Math.min(READER_MAX_SIZE.width, Math.max(READER_MIN_SIZE.width, width)))
   const clampedHeight = Math.round(Math.min(READER_MAX_SIZE.height, Math.max(READER_MIN_SIZE.height, height)))
   material.layout = { ...material.layout, width: clampedWidth, height: clampedHeight }
 }
 
-export function moveAnnotation(record: SessionRecord, id: string, x: number, y: number): void {
+export function moveAnnotation(record: WorkbenchRecord, id: string, x: number, y: number): void {
   const annotation = resolveAnnotation(record, id)
   annotation.layout = { ...annotation.layout, x: Math.round(x), y: Math.round(y), pinned: true }
 }
 
 export function resizeAnnotation(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   id: string,
   width: number | null,
   height: number | null,
@@ -327,7 +327,7 @@ export function resizeAnnotation(
 }
 
 export function applyLayout(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   materials: readonly { readonly materialId: string; readonly x: number; readonly y: number; readonly pinned: boolean }[],
   annotations: readonly { readonly id: string; readonly x: number; readonly y: number; readonly pinned: boolean }[],
 ): void {

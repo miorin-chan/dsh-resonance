@@ -1,6 +1,6 @@
 import type { Annotation } from './contract.js'
 import { resolveAnnotation } from './graph.js'
-import type { SessionRecord, StoredMaterial } from './schema.js'
+import type { StoredMaterial, WorkbenchRecord } from './schema.js'
 
 const CONTEXT_TEXT_LIMIT = 600
 
@@ -73,7 +73,7 @@ function formatAnnotationBlock(
 }
 
 /** Assemble selected annotations, direct upstream/downstream context, and material catalog for the model turn. */
-export function buildSummonPrompt(record: SessionRecord, selectedRefs: readonly string[]): string {
+export function buildSummonPrompt(record: WorkbenchRecord, selectedRefs: readonly string[]): string {
   const annotationsById = new Map(record.annotations.map((item) => [item.id, item]))
   const materialsById = new Map(record.materials.map((item) => [item.id, item]))
   const selected = selectedRefs.map((ref) => resolveAnnotation(record, ref))

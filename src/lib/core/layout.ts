@@ -4,7 +4,7 @@ import {
   type MaterialSummary,
 } from './contract.js'
 import { anchorWorldRect, type MaterialAnchorGeometry } from './geometry.js'
-import type { SessionRecord } from './schema.js'
+import type { WorkbenchRecord } from './schema.js'
 
 export interface Box {
   readonly x: number
@@ -53,7 +53,7 @@ export function annotationWidthOf(annotation: Pick<Annotation, 'layout'>): numbe
 }
 
 export function occupiedBoxes(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   exclude?: { readonly materialId?: string; readonly annotationId?: string },
   options?: { readonly materialHeights?: ReadonlyMap<string, number> },
 ): Box[] {
@@ -131,7 +131,7 @@ export function findFreeSpot(
   return { x: Math.round(maxRight + gap), y: baseY }
 }
 
-export function placeNewMaterial(record: SessionRecord): MaterialLayout {
+export function placeNewMaterial(record: WorkbenchRecord): MaterialLayout {
   const expanded = record.materials.filter((item) => item.presentation === 'expanded')
   const preferred = expanded.length === 0
     ? { x: 60, y: 60 }
@@ -141,7 +141,7 @@ export function placeNewMaterial(record: SessionRecord): MaterialLayout {
 }
 
 export function placeNewAnnotation(
-  record: SessionRecord,
+  record: WorkbenchRecord,
   input: AnnotationInput,
   preferred?: { readonly x: number; readonly y: number },
   sizeOverride?: { readonly width?: number; readonly height?: number },
@@ -158,7 +158,7 @@ export function placeNewAnnotation(
     const hiddenArticles = hiddenExpandedArticleAnnotationIds(record.materials)
     const parents = input.replyTo
       .map((targetId) => record.annotations.find((item) => item.id === targetId))
-      .filter((item): item is SessionRecord['annotations'][number] => item !== undefined)
+      .filter((item): item is WorkbenchRecord['annotations'][number] => item !== undefined)
     if (parents.length > 0) {
       const parentEdges = parents.map((parent) => {
         if ((hiddenArticles.has(parent.id) || isInPlaceAnchorAnnotation(parent)) && parent.anchor) {

@@ -10,7 +10,7 @@ import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, editAnnotation, markAnnotationDeletion, resolveAnnotation, resolveMaterial,
 } from '../core/graph.js'
-import { refId, refIds, type SessionRecord, type StoredMaterial } from '../core/schema.js'
+import { refId, refIds, type StoredMaterial, type WorkbenchRecord } from '../core/schema.js'
 import { MATERIAL_SOURCE } from '../core/turn.js'
 import { readOriginal } from './materials.js'
 import type { PdfPageRequest, PdfPageResult } from './pdf-worker.js'
@@ -50,7 +50,7 @@ const TOOL_OUTPUT: ToolDefinition['output'] = {
   render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }],
 }
 
-function resolveToolInput(record: SessionRecord, input: z.output<typeof toolAnnotationInput>): AnnotationInput {
+function resolveToolInput(record: WorkbenchRecord, input: z.output<typeof toolAnnotationInput>): AnnotationInput {
   const replyTo = input.replyTo.map((ref) => resolveAnnotation(record, ref).id)
   if (new Set(replyTo).size !== replyTo.length) throw new WorkbenchError('duplicate-ids', 'replyTo targets must be distinct.')
   const anchor = input.anchor
@@ -96,7 +96,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
-        const record = await host.store.read(sessionId, cwd, exec.signal)
+        const record = await host.store.read(cwd, exec.signal)
         const resolved = ids?.map((ref) => resolveAnnotation(record, ref))
         const targetIds = resolved?.map((item) => item.id) ?? []
         const codes = resolved?.length ? resolved.map((item) => item.code) : undefined
@@ -135,7 +135,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           { kind: 'listing-materials', annotationIds: [] },
         )
         try {
-          const { materials } = await host.store.read(sessionId, cwd, exec.signal)
+          const { materials } = await host.store.read(cwd, exec.signal)
           const page = paginate(materials, offset, limit)
           const items = page.items.map(({ attachmentId, image, layout, ...item }) => item)
           host.activity.toolEnd(sessionId, exec.callId, 'done', { detail: { kind: 'list-materials', count: items.length } })
@@ -154,7 +154,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
-        const material = resolveMaterial(await host.store.read(sessionId, cwd, exec.signal), args.materialId)
+        const material = resolveMaterial(await host.store.read(cwd, exec.signal), args.materialId)
         const pageNum = material.format === 'pdf' ? args.page : undefined
         const detail = { kind: 'read-material' as const, materialCode: material.code, ...(pageNum !== undefined ? { page: pageNum } : {}) }
         host.activity.toolStart(
@@ -186,7 +186,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           { kind: 'writing-annotation', annotationIds: [] },
         )
         try {
-          const created = await host.store.update(sessionId, cwd, exec.signal, async (record) => {
+          const created = await host.store.update(cwd, exec.signal, async (record) => {
             const canonical = resolveToolInput(record, args)
             await host.validateAnchor(record, canonical, exec.signal, cwd)
             return addAnnotation(record, canonical, 'model', { turn: run.turn })
@@ -213,7 +213,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
-        const preTarget = (await host.store.read(sessionId, cwd, exec.signal)).annotations.find(
+        const preTarget = (await host.store.read(cwd, exec.signal)).annotations.find(
           (item) => item.id === args.id || item.code === args.id.trim().toUpperCase(),
         )
         const targetCode = preTarget?.code ?? args.id
@@ -223,7 +223,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           { kind: 'editing-annotation', targetCode, annotationIds: preTarget ? [preTarget.id] : [] },
         )
         try {
-          const updated = await host.store.update(sessionId, cwd, exec.signal, async (record) => {
+          const updated = await host.store.update(cwd, exec.signal, async (record) => {
             const target = resolveAnnotation(record, args.id, args.revision)
             const canonical = resolveToolInput(record, args.annotation)
             await host.validateAnchor(record, canonical, exec.signal, cwd, { existing: target })
@@ -251,7 +251,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
-        const preTarget = (await host.store.read(sessionId, cwd, exec.signal)).annotations.find(
+        const preTarget = (await host.store.read(cwd, exec.signal)).annotations.find(
           (item) => item.id === id || item.code === id.trim().toUpperCase(),
         )
         const targetCode = preTarget?.code ?? id
@@ -261,7 +261,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           { kind: 'flagging-deletion', targetCode, pending, annotationIds: preTarget ? [preTarget.id] : [] },
         )
         try {
-          const item = await host.store.update(sessionId, cwd, exec.signal, (record) => markAnnotationDeletion(record, id, revision, pending))
+          const item = await host.store.update(cwd, exec.signal, (record) => markAnnotationDeletion(record, id, revision, pending))
           host.activity.toolEnd(
             sessionId,
             exec.callId,
