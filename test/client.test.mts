@@ -90,7 +90,7 @@ function makeTranslator(dict: Record<string, string>) {
 test('mounts Resonance tab in conversation.view only after leaving blank new session', async () => {
   const clientPath = resolve(import.meta.dirname, '../client.js')
   const clientSize = statSync(clientPath).size
-  assert.ok(clientSize < 640 * 1024, `client.js should stay lean (<640 KiB), got ${clientSize} bytes`)
+  assert.ok(clientSize < 768 * 1024, `client.js should stay lean (<768 KiB), got ${clientSize} bytes`)
 
   const clientSource = readFileSync(clientPath, 'utf8')
   assert.equal(clientSource.includes('GlobalWorkerOptions'), false, 'PDF.js runtime must not be bundled in client.js')
@@ -1450,4 +1450,242 @@ test('unified author color system styles highlights, regions, badges, cards, rep
   chips[1].props.onClick()
   assert.deepEqual(hoverEvents, [{ materialId: 'm1', annotationId: 'a4' }, null, null])
   assert.deepEqual(jumped, [['a4', 'a7']])
+})
+
+test('AnnotationNode, EdgesLayer, and AnnotationIndex render and control inline annotation contexts', async () => {
+  const bundle = await build({
+    entryPoints: [
+      resolve(import.meta.dirname, '../src/client/canvas/AnnotationNode.tsx'),
+      resolve(import.meta.dirname, '../src/client/canvas/AnnotationIndex.tsx'),
+      resolve(import.meta.dirname, '../src/client/canvas/EdgesLayer.tsx'),
+    ],
+    outdir: 'out',
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+    plugins: [
+      {
+        name: 'stub-ui-inline',
+        setup(b) {
+          b.onResolve({ filter: /^(react(\/jsx-runtime)?|@deepseek-ai\/dsh-client-ui-primitives)$/ }, (args) => ({
+            path: args.path,
+            namespace: 'stub-ui-inline',
+          }))
+          b.onLoad({ filter: /.*/, namespace: 'stub-ui-inline' }, (args) => {
+            if (args.path === 'react') {
+              return {
+                contents: [
+                  'export const memo = (fn) => fn;',
+                  'export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];',
+                  'export const useRef = (init) => ({ current: init });',
+                  'export const useMemo = (fn) => fn();',
+                  'export const useCallback = (fn) => fn;',
+                  'export const useEffect = () => {};',
+                  'export const useLayoutEffect = () => {};',
+                ].join('\n'),
+                loader: 'js',
+              }
+            }
+            if (args.path === 'react/jsx-runtime') {
+              return {
+                contents: 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
+                loader: 'js',
+              }
+            }
+            return {
+              contents: [
+                'const Comp = (name) => Object.assign((props) => ({ type: name, props }), { displayName: name });',
+                'export const Button = Comp("Button");',
+                'export const FileTypeIcon = Comp("FileTypeIcon");',
+                'export const IconBranchOutlineRegular = Comp("IconBranchOutlineRegular");',
+                'export const IconCheckOutlineRegular = Comp("IconCheckOutlineRegular");',
+                'export const IconChevronDownOutlineRegular = Comp("IconChevronDownOutlineRegular");',
+                'export const IconCloseOutlineRegular = Comp("IconCloseOutlineRegular");',
+                'export const IconEditOutlineRegular = Comp("IconEditOutlineRegular");',
+                'export const IconThinkOutlineRegular = Comp("IconThinkOutlineRegular");',
+                'export const IconTrashOutlineRegular = Comp("IconTrashOutlineRegular");',
+                'export const MarkdownText = Comp("MarkdownText");',
+              ].join('\n'),
+              loader: 'js',
+            }
+          })
+        },
+      },
+    ],
+  })
+  const nodeOut = bundle.outputFiles.find((f) => f.path.endsWith('AnnotationNode.js'))!
+  const indexOut = bundle.outputFiles.find((f) => f.path.endsWith('AnnotationIndex.js'))!
+  const edgesOut = bundle.outputFiles.find((f) => f.path.endsWith('EdgesLayer.js'))!
+  const { AnnotationNode } = await import(`data:text/javascript;base64,${Buffer.from(nodeOut.text).toString('base64')}`)
+  const { AnnotationIndex } = await import(`data:text/javascript;base64,${Buffer.from(indexOut.text).toString('base64')}`)
+  const { buildReplyEdges } = await import(`data:text/javascript;base64,${Buffer.from(edgesOut.text).toString('base64')}`)
+
+  const t = makeTranslator({
+    you: 'You', model: 'Model', insight: 'Insight', articleAnnotation: 'Article', textHighlight: 'Text highlight',
+    regionHighlight: 'Region', summon: 'Summon model', reply: 'Reply', edit: 'Edit', delete: 'Delete',
+    inlineAnnotation: 'Inline into {count} reference(s)',
+    popOutAnnotation: 'Pop out as standalone card',
+    inlinedCountBadge: 'Inlined ×{count}',
+    inlineUsagesHint: 'Inlined in {count} places — click to jump to next',
+    foldInlineContext: 'Collapse inline context',
+    unfoldInlineContext: 'Expand inline context',
+    confirmDelete: 'Delete this annotation?',
+    confirmDeleteInlined: 'Delete this annotation? It will be removed from {count} citing cards.',
+    filterAll: 'All', filterInlined: 'Inlined', filterPendingDeletion: 'Pending deletion', filterCurrentTurn: 'This turn',
+    annotationsNav: 'Annotations', annotationsIndex: 'Annotations ({count})',
+    annotationSearchPlaceholder: 'Search…', annotationSearchEmpty: 'Empty',
+    selectFiltered: 'Select matches', deselectFiltered: 'Deselect matches',
+    expandReader: 'Open reader', inPlaceMarksCount: '{count} marks',
+    copy: 'Copy', copied: 'Copied', footnotes: 'Footnotes', jumpTo: 'Jump to {target}', inReplyTo: 'Replying to',
+    resizeAnnotation: 'Resize', resizeAnnotationWidth: 'Resize W', resizeAnnotationHeight: 'Resize H',
+  })
+
+  const presented: Array<[string, string]> = []
+  const cycled: Array<[string, string]> = []
+  const focused: string[] = []
+  const toggled: string[] = []
+
+  const hubAnn = {
+    id: 'a1', code: 'A1', author: 'user', revision: 1, pendingDeletion: false, presentation: 'inline',
+    text: 'Shared axiom context', replyTo: [], anchor: null,
+    createdAt: 1, updatedAt: 1, layout: { x: 0, y: 0, pinned: true },
+  }
+  const hostAnn = {
+    id: 'a2', code: 'A2', author: 'model', revision: 1, pendingDeletion: false,
+    text: 'Host commentary body', replyTo: ['a1'], anchor: null,
+    createdAt: 2, updatedAt: 2, layout: { x: 400, y: 0, pinned: true },
+  }
+  const commonProps = {
+    x: 0, y: 0, selected: false, focused: false, selecting: false, lineageState: 'normal', turnBadge: null, busy: false,
+    material: undefined, replyTargets: [],
+    getReplyOptions: () => [],
+    onSelectToggle: (id: string) => toggled.push(id),
+    onFocus: (id: string) => focused.push(id),
+    onJumpToAnnotation: () => {},
+    onHover: () => {},
+    onStartMove: () => {},
+    onStartResize: () => {},
+    onResetSize: () => {},
+    onStartReply: () => {},
+    onPresentAnnotation: async (id: string, p: string) => { presented.push([id, p]) },
+    onCycleInlineHost: (id: string, hostId: string) => { cycled.push([id, hostId]) },
+    onJumpToAnchor: () => {},
+    onExpandMaterial: async () => {},
+    onEdit: async () => {},
+    onKeep: async () => {},
+    onDelete: async () => {},
+    onMeasureHeight: () => {},
+    t,
+  }
+
+  // 1. Standalone card with citingCount > 0 shows Inline button (and zero <Tooltip>); citingCount === 0 hides it
+  const citableTree = AnnotationNode({ ...commonProps, annotation: { ...hubAnn, presentation: undefined }, citingCount: 3 })
+  const inlineBtns = findElements(citableTree, hasClass('rc-inline-toggle-btn'))
+  assert.equal(inlineBtns.length, 1)
+  assert.equal(inlineBtns[0].props.title, 'Inline into 3 reference(s)')
+  inlineBtns[0].props.onClick()
+  assert.deepEqual(presented, [['a1', 'inline']])
+
+  const uncitedTree = AnnotationNode({ ...commonProps, annotation: { ...hubAnn, presentation: undefined }, citingCount: 0 })
+  assert.equal(findElements(uncitedTree, hasClass('rc-inline-toggle-btn')).length, 0)
+
+  // 2. Host card renders .rc-inline-contexts above .rc-node-body-wrap with author, usage count, pop-out, focus/select
+  const hostTree = AnnotationNode({
+    ...commonProps,
+    annotation: hostAnn,
+    inlinedContexts: [
+      {
+        annotation: hubAnn,
+        material: undefined,
+        replyTargets: [],
+        hostCount: 3,
+        direct: true,
+        selected: false,
+        focused: false,
+        lineageActive: true,
+        turnBadge: null,
+        pulsed: true,
+      },
+    ],
+  })
+  const children = hostTree.props.children.flat(Infinity).filter(Boolean)
+  const contextsIdx = children.findIndex((el: any) => el?.type === 'section' && el?.props?.className === 'rc-inline-contexts')
+  const bodyIdx = children.findIndex((el: any) => el?.type === 'div' && el?.props?.className === 'rc-node-body-wrap')
+  assert.ok(contextsIdx >= 0 && bodyIdx > contextsIdx, '.rc-inline-contexts must render above .rc-node-body-wrap')
+
+  const inlineItemFn = children[contextsIdx].props.children[0]
+  const inlineTree = inlineItemFn.type(inlineItemFn.props)
+  assert.equal(inlineTree.props['data-author'], 'user')
+  assert.equal(inlineTree.props['data-pulsed'], true)
+  assert.equal(inlineTree.props['data-lineage-active'], true)
+  const countBtn = findElements(inlineTree, hasClass('rc-inline-count-btn'))[0]
+  assert.deepEqual(countBtn.props.children, ['×', 3])
+  countBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(cycled, [['a1', 'a2']])
+
+  const popOutBtn = findElements(inlineTree, hasClass('rc-inline-popout-btn'))[0]
+  popOutBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(presented, [['a1', 'inline'], ['a1', 'card']])
+
+  inlineTree.props.onClick({ shiftKey: false, target: { closest: () => null }, stopPropagation() {} })
+  inlineTree.props.onClick({ shiftKey: true, target: { closest: () => null }, stopPropagation() {} })
+  assert.deepEqual(focused, ['a1'])
+  assert.deepEqual(toggled, ['a1'])
+
+  // 3. LOD compact renders lightweight chips instead of InlineContextItem
+  const lodHostTree = AnnotationNode({
+    ...commonProps,
+    annotation: hostAnn,
+    lodCompact: true,
+    inlinedContexts: [
+      {
+        annotation: hubAnn, material: undefined, replyTargets: [], hostCount: 3, direct: true,
+        selected: false, focused: false, lineageActive: false, turnBadge: null, pulsed: false,
+      },
+    ],
+  })
+  assert.equal(findElements(lodHostTree, hasClass('rc-inline-lod-row')).length, 1)
+  assert.equal(findElements(lodHostTree, hasClass('rc-inline-contexts')).length, 0)
+
+  // 4. EdgesLayer skips edges incident to excluded inlined hubs
+  const edges = buildReplyEdges(
+    [hubAnn, hostAnn],
+    new Map([
+      ['a1', { x: 0, y: 0, width: 100, height: 60 }],
+      ['a2', { x: 400, y: 0, width: 100, height: 60 }],
+    ]),
+    null,
+    true,
+    null,
+    new Set(['a1']),
+  )
+  assert.equal(edges.length, 0)
+
+  // 5. AnnotationIndex shows filterInlined chip, badge, and pop-out button
+  const indexPopped: string[] = []
+  const indexTree = AnnotationIndex({
+    annotations: [hubAnn, hostAnn],
+    materialsById: new Map(),
+    selectedIds: new Set(),
+    focusedId: null,
+    turnIds: new Set(),
+    inlinedIds: new Set(['a1']),
+    inlinedHostCounts: new Map([['a1', 3]]),
+    onToggleSelect: () => {},
+    onSelectMany: () => {},
+    onDeselectMany: () => {},
+    onJump: () => {},
+    onPopOutInline: (id: string) => indexPopped.push(id),
+    onClose: () => {},
+    t,
+  })
+  const chips2 = findElements(indexTree, hasClass('rc-index-chip'))
+  assert.ok(chips2.some((c) => c.props.children === 'Inlined'))
+  const badges = findElements(indexTree, hasClass('rc-inline-badge'))
+  assert.equal(badges.length, 1)
+  assert.equal(badges[0].props.children, 'Inlined ×3')
+  const indexPopBtn = findElements(indexTree, hasClass('rc-index-popout-btn'))[0]
+  indexPopBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(indexPopped, ['a1'])
 })

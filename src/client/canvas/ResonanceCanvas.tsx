@@ -4,7 +4,7 @@ import {
   ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
   hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
   READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor, sameAnnotation, sameMaterialSummary,
-  type Anchor, type Annotation, type AnnotationInput,
+  type Anchor, type Annotation, type AnnotationInput, type AnnotationPresentation,
   type MaterialPresentation, type MaterialSummary, type Mutation, type WorkbenchApi,
 } from '../../lib/core/contract.js'
 import {
@@ -13,6 +13,7 @@ import {
   lineageOf, screenToWorld, shouldRenderAnnotationBody, snapToDevicePixel, visibleWorldRect, zoomAtPoint,
   anchorWorldRect, type Camera, type MaterialAnchorGeometry, type ViewportInsets,
 } from '../../lib/core/geometry.js'
+import { resolveInlinePresentation } from '../../lib/core/inline.js'
 import {
   annotationWidthOf, computeTidyLayout, estimateAnnotationHeight, snapAnnotationWidth,
   type Box, type TidyLayoutPlan,
@@ -25,8 +26,8 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AnnotationIndex } from './AnnotationIndex.js'
 import {
-  annotationPreview, AnnotationNode, type AnnotationResizeAxis, type ReplyOptionSummary,
-  type ReplyTargetSummary, type ResolvedSourceTarget,
+  annotationPreview, AnnotationNode, type AnnotationResizeAxis, type InlinedContextView,
+  type ReplyOptionSummary, type ReplyTargetSummary, type ResolvedSourceTarget,
 } from './AnnotationNode.js'
 import { ensureCanvasStyles } from './canvas-style.js'
 import { EdgesLayer } from './EdgesLayer.js'
@@ -44,6 +45,21 @@ const EMPTY_MATERIALS: readonly MaterialSummary[] = []
 const EMPTY_ANNOTATIONS: readonly Annotation[] = []
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 const EMPTY_REPLY_TARGETS: readonly ReplyTargetSummary[] = []
+const EMPTY_INLINED_CONTEXTS: readonly InlinedContextView[] = []
+
+function sameInlinedContextView(a: InlinedContextView, b: InlinedContextView): boolean {
+  return a.annotation === b.annotation
+    && a.material === b.material
+    && a.replyTargets === b.replyTargets
+    && a.hostCount === b.hostCount
+    && a.direct === b.direct
+    && a.selected === b.selected
+    && a.focused === b.focused
+    && a.lineageActive === b.lineageActive
+    && a.turnBadge === b.turnBadge
+    && a.pulsed === b.pulsed
+    && a.resolvedSourceTarget === b.resolvedSourceTarget
+}
 
 function scopeSetByMaterial(
   sourceSet: ReadonlySet<string> | null,
@@ -200,6 +216,7 @@ type UndoEntry =
   | { readonly kind: 'addAnnotation'; readonly anchor: Anchor; readonly createdAfter: number }
   | { readonly kind: 'editAnnotation'; readonly id: string; readonly before: AnnotationInput; readonly after: AnnotationInput }
   | { readonly kind: 'markDeletion'; readonly id: string; readonly beforePending: boolean; readonly afterPending: boolean }
+  | { readonly kind: 'presentAnnotation'; readonly id: string; readonly before: AnnotationPresentation; readonly after: AnnotationPresentation }
   | { readonly kind: 'presentMaterial'; readonly materialId: string; readonly before: MaterialPresentation; readonly after: MaterialPresentation; readonly excerpt?: string }
   | { readonly kind: 'deleteAnnotation'; readonly deleted: Annotation; readonly restoredAt?: number }
 
@@ -504,6 +521,8 @@ function computeMinAnnotationHeight(cardEl: HTMLElement | null): number {
     visibleChildren++
     if (child.classList.contains('rc-node-body-wrap') || child.classList.contains('rc-node-body')) {
       hasBody = true
+    } else if (child.classList.contains('rc-inline-contexts')) {
+      chromeHeight += Math.min(child.offsetHeight, 96)
     } else {
       chromeHeight += child.offsetHeight
     }
@@ -724,6 +743,9 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const [hoveredSourceTarget, setHoveredSourceTarget] = useState<{ readonly materialId: string; readonly annotationId: string } | null>(null)
   const [pulsedSource, setPulsedSource] = useState<{ readonly materialId: string; readonly annotationId: string } | null>(null)
   const sourcePulseTimerRef = useRef<number | undefined>(undefined)
+  const [pulsedInline, setPulsedInline] = useState<{ readonly hostId: string; readonly annotationId: string } | null>(null)
+  const inlinePulseTimerRef = useRef<number | undefined>(undefined)
+  const lastInlineHostRef = useRef(new Map<string, string>())
   const [frontMaterialId, setFrontMaterialId] = useState<string | null>(null)
   const [frontAnnotationId, setFrontAnnotationId] = useState<string | null>(null)
   const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string, number>>(() => new Map())
@@ -751,6 +773,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const measureRafRef = useRef(0)
   const cardResizeObserverRef = useRef<ResizeObserver | null>(null)
   const suppressClickIdRef = useRef<string | null>(null)
+  const suppressDragClickRef = useRef(false)
   const suppressTimerRef = useRef<number | undefined>(undefined)
 
   const [inlineComposer, setInlineComposer] = useState<InlineComposerState | null>(null)
@@ -888,18 +911,35 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const annotationsByIdRef = useRef(annotationsById)
   annotationsByIdRef.current = annotationsById
 
+  const inlineState = useMemo(
+    () => resolveInlinePresentation(materials, annotations),
+    [materials, annotations],
+  )
+  const inlineStateRef = useRef(inlineState)
+  inlineStateRef.current = inlineState
+
   const annotationBoxes = useMemo(() => {
     const map = new Map<string, Box>()
     for (const a of annotations) {
-      if (inPlaceAnnotationIds.has(a.id) || hiddenArticleAnnotationIds.has(a.id)) continue
+      if (
+        inPlaceAnnotationIds.has(a.id)
+        || hiddenArticleAnnotationIds.has(a.id)
+        || inlineState.effectivelyInlinedIds.has(a.id)
+      ) continue
       const isMaterialProxy = collapsedArticleIds.has(a.id)
       const pos = dragOverrides.get(`ann:${a.id}`)
       const size = annotationResizeOverrides.get(a.id)
       const width = (size ? size.width : a.layout.width) ?? annotationWidthOf(a, { isMaterialProxy })
+      const inlinedContexts = inlineState.inlinedEntriesByHostId.get(a.id)?.map((entry) => entry.annotation)
       const height = (size ? size.height ?? undefined : undefined)
         ?? measuredHeights.get(a.id)
         ?? (size ? undefined : a.layout.height)
-        ?? estimateAnnotationHeight(a, { isMaterialProxy, width })
+        ?? estimateAnnotationHeight(a, {
+          isMaterialProxy,
+          width,
+          inlinedContexts,
+          excludedReplyIds: inlineState.effectivelyInlinedIds,
+        })
       map.set(a.id, {
         x: pos?.x ?? a.layout.x,
         y: pos?.y ?? a.layout.y,
@@ -908,7 +948,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       })
     }
     return map
-  }, [annotations, inPlaceAnnotationIds, hiddenArticleAnnotationIds, collapsedArticleIds, dragOverrides, annotationResizeOverrides, measuredHeights])
+  }, [annotations, inPlaceAnnotationIds, hiddenArticleAnnotationIds, collapsedArticleIds, inlineState, dragOverrides, annotationResizeOverrides, measuredHeights])
   const annotationBoxesRef = useRef(annotationBoxes)
   annotationBoxesRef.current = annotationBoxes
 
@@ -936,6 +976,21 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [annotations, inPlaceAnnotationIds, hiddenArticleAnnotationIds, annotationBoxes, materialsById, materialBoxes, materialGeometries])
   const annotationAnchorBoxesRef = useRef(annotationAnchorBoxes)
   annotationAnchorBoxesRef.current = annotationAnchorBoxes
+
+  const focusAnchorBoxes = useMemo(() => {
+    if (inlineState.hostsByInlinedId.size === 0) return annotationAnchorBoxes
+    const map = new Map<string, Box>(annotationAnchorBoxes)
+    for (const [inlinedId, hosts] of inlineState.hostsByInlinedId) {
+      for (const hostId of hosts) {
+        const box = annotationAnchorBoxes.get(hostId)
+        if (box) {
+          map.set(inlinedId, box)
+          break
+        }
+      }
+    }
+    return map
+  }, [annotationAnchorBoxes, inlineState.hostsByInlinedId])
 
   const currentSourceAnnotationId = focusedId ?? (activeSelected.length === 1 ? activeSelected[0]!.id : null)
   const currentSourceAnnotationIdRef = useRef(currentSourceAnnotationId)
@@ -971,10 +1026,13 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   const replyTargetsByAnnotationId = useMemo(() => {
     const map = new Map<string, readonly ReplyTargetSummary[]>()
     for (const a of annotations) {
-      if (a.replyTo.length === 0) continue
+      const replyIds = inlineState.effectivelyInlinedIds.has(a.id)
+        ? a.replyTo
+        : a.replyTo.filter((targetId) => !inlineState.effectivelyInlinedIds.has(targetId))
+      if (replyIds.length === 0) continue
       const cardBox = annotationBoxes.get(a.id)
       const refY = cardBox ? cardBox.y + cardBox.height / 2 : undefined
-      const next: ReplyTargetSummary[] = a.replyTo.map((targetId) => {
+      const next: ReplyTargetSummary[] = replyIds.map((targetId) => {
         const target = annotationsById.get(targetId)
         if (!target) return { id: targetId, code: null }
         const targetMat = target.anchor ? materialsById.get(target.anchor.materialId) : undefined
@@ -1027,7 +1085,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
     prevReplyTargetsRef.current = map
     return map
-  }, [annotations, annotationsById, materialsById, hiddenArticleAnnotationIds, annotationBoxes, annotationAnchorBoxes, t])
+  }, [annotations, annotationsById, materialsById, hiddenArticleAnnotationIds, inlineState.effectivelyInlinedIds, annotationBoxes, annotationAnchorBoxes, t])
 
   const activeToolbar = useMemo(() => {
     const expandedWithToolbar = materials.filter((m) => m.presentation === 'expanded' && toolbarStates.has(m.id))
@@ -1184,6 +1242,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         if (rev === undefined) return null
         const pending = direction === 'undo' ? entry.beforePending : entry.afterPending
         await runMutationRef.current({ kind: pending ? 'markDeletion' : 'keep', id: entry.id, revision: rev })
+        return entry
+      }
+      case 'presentAnnotation': {
+        const presentation = direction === 'undo' ? entry.before : entry.after
+        await runMutationRef.current({ kind: 'presentAnnotation', id: entry.id, presentation })
         return entry
       }
       case 'presentMaterial': {
@@ -1465,6 +1528,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     window.clearTimeout(cameraSettleTimerRef.current)
     window.clearTimeout(hoverTimerRef.current)
     window.clearTimeout(sourcePulseTimerRef.current)
+    window.clearTimeout(inlinePulseTimerRef.current)
   }, [])
 
   const getViewportInsets = useCallback((): ViewportInsets => {
@@ -1652,8 +1716,12 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         if (scrollableBody && scrollableBody.scrollHeight > scrollableBody.clientHeight + 1) {
           return
         }
+        const scrollableInline = target?.closest('.rc-annotation-node[data-custom-height="true"]:is([data-focused="true"], :has(.rc-inline-item[data-focused="true"])) .rc-inline-contexts') as HTMLElement | null
+        if (scrollableInline && scrollableInline.scrollHeight > scrollableInline.clientHeight + 1) {
+          return
+        }
         if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
-          const wideBlock = target?.closest('.rc-annotation-node[data-focused="true"] .rc-node-body pre, .rc-annotation-node[data-focused="true"] .rc-node-body table') as HTMLElement | null
+          const wideBlock = target?.closest('.rc-annotation-node[data-focused="true"] .rc-node-body pre, .rc-annotation-node[data-focused="true"] .rc-node-body table, .rc-inline-item[data-focused="true"] .rc-inline-item-body pre, .rc-inline-item[data-focused="true"] .rc-inline-item-body table') as HTMLElement | null
           if (wideBlock && wideBlock.scrollWidth > wideBlock.clientWidth + 1) {
             return
           }
@@ -2079,7 +2147,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           setSelectedIds((prev) => {
             const next = new Set(prev)
             for (const ann of annotationsRef.current) {
-              if (hiddenArticleAnnotationIdsRef.current.has(ann.id)) continue
+              if (hiddenArticleAnnotationIdsRef.current.has(ann.id) || inlineStateRef.current.effectivelyInlinedIds.has(ann.id)) continue
               const annBox = annotationAnchorBoxesRef.current.get(ann.id)
               if (annBox && boxIntersectsRect(annBox, box)) next.add(ann.id)
             }
@@ -2150,9 +2218,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         const drag = activeDrag
         activeDrag = null
         suppressClickIdRef.current = gesture.id
+        suppressDragClickRef.current = true
         window.clearTimeout(suppressTimerRef.current)
         suppressTimerRef.current = window.setTimeout(() => {
           if (suppressClickIdRef.current === gesture.id) suppressClickIdRef.current = null
+          suppressDragClickRef.current = false
         }, 0)
         if (!cancelled && drag && drag.key === key) {
           const { pos } = drag
@@ -2187,9 +2257,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         }
         if (gesture.moved) {
           suppressClickIdRef.current = gesture.id
+          suppressDragClickRef.current = true
           window.clearTimeout(suppressTimerRef.current)
           suppressTimerRef.current = window.setTimeout(() => {
             if (suppressClickIdRef.current === gesture.id) suppressClickIdRef.current = null
+            suppressDragClickRef.current = false
           }, 0)
           if (!cancelled && size && size.id === gesture.id) {
             const nextWidth = gesture.axis === 'height' ? gesture.originPersistedW : size.width
@@ -2294,6 +2366,40 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }, 1100)
   }, [])
 
+  const triggerInlinePulse = useCallback((hostId: string, annotationId: string) => {
+    window.clearTimeout(inlinePulseTimerRef.current)
+    setPulsedInline({ hostId, annotationId })
+    inlinePulseTimerRef.current = window.setTimeout(() => {
+      setPulsedInline(null)
+    }, 1100)
+  }, [])
+
+  const pickNearestHost = useCallback((hosts: readonly string[]): string => {
+    if (hosts.length <= 1) return hosts[0]!
+    const { width, height } = viewportSizeRef.current
+    const cam = cameraRef.current
+    if (width <= 0 || height <= 0 || cam.zoom <= 0) return hosts[0]!
+    const insets = getViewportInsets()
+    const availW = Math.max(80, width - (insets.left ?? 0) - (insets.right ?? 0))
+    const availH = Math.max(80, height - (insets.top ?? 0) - (insets.bottom ?? 0))
+    const centerWX = ((insets.left ?? 0) + availW / 2 - cam.x) / cam.zoom
+    const centerWY = ((insets.top ?? 0) + availH / 2 - cam.y) / cam.zoom
+    let best = hosts[0]!
+    let bestDist = Infinity
+    for (const hostId of hosts) {
+      const box = annotationBoxesRef.current.get(hostId)
+      if (!box) continue
+      const dx = box.x + box.width / 2 - centerWX
+      const dy = box.y + box.height / 2 - centerWY
+      const dist = dx * dx + dy * dy
+      if (dist < bestDist) {
+        bestDist = dist
+        best = hostId
+      }
+    }
+    return best
+  }, [getViewportInsets])
+
   const jumpToExpandedMaterialMark = useCallback((material: MaterialSummary, mark: Annotation, focusMark = true) => {
     setFrontMaterialId(material.id)
     if (focusMark) setFocusedId(mark.id)
@@ -2309,6 +2415,20 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [panToBox, triggerSourcePulse])
 
   async function handleFocusAnnotation(id: string, sourceAnnotationId?: string) {
+    if (inlineStateRef.current.effectivelyInlinedIds.has(id)) {
+      const hosts = inlineStateRef.current.hostsByInlinedId.get(id) ?? []
+      if (sourceAnnotationId && hosts.includes(sourceAnnotationId)) {
+        lastInlineHostRef.current.set(id, sourceAnnotationId)
+        setFrontAnnotationId(sourceAnnotationId)
+        setFocusedId(id)
+        const hostBox = annotationBoxes.get(sourceAnnotationId)
+        if (hostBox) ensureBoxVisible(hostBox, 0.75)
+        triggerInlinePulse(sourceAnnotationId, id)
+        return
+      }
+      handleCycleInlineHostRef.current(id)
+      return
+    }
     setFocusedId(id)
     const ann = annotationsById.get(id)
     if (ann && hiddenArticleAnnotationIds.has(id) && ann.anchor) {
@@ -2441,11 +2561,12 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     })
   }
 
-  function openReplyComposer(parent: Annotation) {
-    const inPlace = isInPlaceAnchorAnnotation(parent)
-    const anchorBox = annotationAnchorBoxes.get(parent.id)
-    const matBox = parent.anchor ? materialBoxes.get(parent.anchor.materialId) : undefined
-    const isMaterialProxy = collapsedArticleIdsRef.current.has(parent.id)
+  function openReplyComposer(parent: Annotation, anchorHostId?: string) {
+    const effectiveHostBox = anchorHostId ? annotationBoxes.get(anchorHostId) : undefined
+    const inPlace = !effectiveHostBox && isInPlaceAnchorAnnotation(parent)
+    const anchorBox = effectiveHostBox ?? annotationAnchorBoxes.get(parent.id)
+    const matBox = !effectiveHostBox && parent.anchor ? materialBoxes.get(parent.anchor.materialId) : undefined
+    const isMaterialProxy = !effectiveHostBox && collapsedArticleIdsRef.current.has(parent.id)
     const parentWidth = anchorBox?.width ?? annotationWidthOf(parent, { isMaterialProxy })
     const x = inPlace && matBox
       ? Math.round(matBox.x + matBox.width + 48)
@@ -2536,9 +2657,12 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
   }, [])
 
   const handleAnnotationFocus = useCallback((id: string) => {
-    setFrontAnnotationId(id)
-    if (suppressClickIdRef.current === id) {
+    if (!inlineStateRef.current.effectivelyInlinedIds.has(id)) {
+      setFrontAnnotationId(id)
+    }
+    if (suppressClickIdRef.current === id || suppressDragClickRef.current) {
       suppressClickIdRef.current = null
+      suppressDragClickRef.current = false
       return
     }
     setFocusedId(id)
@@ -2857,8 +2981,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
       })
   }, [])
 
-  const handleOpenReply = useCallback((parent: Annotation) => {
-    openReplyComposerRef.current(parent)
+  const handleOpenReply = useCallback((parent: Annotation, anchorHostId?: string) => {
+    openReplyComposerRef.current(parent, anchorHostId)
   }, [])
 
   const handleSummonOne = useCallback((id: string) => {
@@ -2945,6 +3069,80 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     }
   }, [showDeleteToast])
 
+  const handleCycleInlineHost = useCallback((inlinedId: string, currentHostId?: string) => {
+    const hosts = inlineStateRef.current.hostsByInlinedId.get(inlinedId)
+    if (!hosts || hosts.length === 0) return
+    let targetHostId: string
+    if (currentHostId) {
+      const idx = hosts.indexOf(currentHostId)
+      targetHostId = idx >= 0 ? hosts[(idx + 1) % hosts.length]! : hosts[0]!
+    } else {
+      const lastHost = lastInlineHostRef.current.get(inlinedId)
+      if (focusedIdRef.current === inlinedId && lastHost && hosts.includes(lastHost) && hosts.length > 1) {
+        const idx = hosts.indexOf(lastHost)
+        targetHostId = hosts[(idx + 1) % hosts.length]!
+      } else {
+        targetHostId = pickNearestHost(hosts)
+      }
+    }
+    lastInlineHostRef.current.set(inlinedId, targetHostId)
+    setFrontAnnotationId(targetHostId)
+    setFocusedId(inlinedId)
+    const box = annotationBoxesRef.current.get(targetHostId)
+    if (box) panToBox(box)
+    triggerInlinePulse(targetHostId, inlinedId)
+  }, [panToBox, pickNearestHost, triggerInlinePulse])
+  const handleCycleInlineHostRef = useRef(handleCycleInlineHost)
+  handleCycleInlineHostRef.current = handleCycleInlineHost
+
+  const handlePresentAnnotation = useCallback(async (id: string, presentation: AnnotationPresentation) => {
+    const ann = annotationsByIdRef.current.get(id)
+    const before: AnnotationPresentation = ann?.presentation === 'inline' ? 'inline' : 'card'
+    await runMutationRef.current({ kind: 'presentAnnotation', id, presentation })
+    if (before !== presentation) {
+      pushUndoRef.current({ kind: 'presentAnnotation', id, before, after: presentation })
+    }
+    if (presentation === 'inline') {
+      const predicted = resolveInlinePresentation(
+        materialsRef.current,
+        annotationsRef.current.map((item) => (item.id === id ? { ...item, presentation: 'inline' } : item)),
+      )
+      const hosts = predicted.hostsByInlinedId.get(id) ?? []
+      if (hosts.length > 0) {
+        const { width, height } = viewportSizeRef.current
+        const insets = getViewportInsets()
+        const cam = cameraRef.current
+        const visibleHost = width > 0 && height > 0
+          ? hosts.find((hid) => {
+              const box = annotationBoxesRef.current.get(hid)
+              return box ? boxVisibleInViewport(box, width, height, cam, insets) : false
+            })
+          : undefined
+        const targetHost = visibleHost ?? pickNearestHost(hosts)
+        lastInlineHostRef.current.set(id, targetHost)
+        setFrontAnnotationId(targetHost)
+        setFocusedId(id)
+        if (!visibleHost) {
+          const box = annotationBoxesRef.current.get(targetHost)
+          if (box) panToBox(box)
+        }
+        triggerInlinePulse(targetHost, id)
+      }
+      return
+    }
+    setFrontAnnotationId(id)
+    setFocusedId(id)
+    if (ann) {
+      const w = ann.layout.width ?? annotationWidthOf(ann, { isMaterialProxy: false })
+      const h = ann.layout.height ?? estimateAnnotationHeight(ann, { isMaterialProxy: false, width: w })
+      ensureBoxVisible({ x: ann.layout.x, y: ann.layout.y, width: w, height: h }, 0.75)
+    }
+  }, [ensureBoxVisible, getViewportInsets, panToBox, pickNearestHost, triggerInlinePulse])
+
+  const handlePopOutInline = useCallback((id: string) => {
+    void handlePresentAnnotation(id, 'card')
+  }, [handlePresentAnnotation])
+
   const handleTidyLayout = useCallback(async () => {
     if (!ready || (materials.length === 0 && annotations.length === 0)) return
     const before: TidyLayoutPlan = {
@@ -2962,6 +3160,44 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     () => new Set([...activityMeta.turnCreatedIds, ...activityMeta.turnUpdatedIds]),
     [activityMeta.turnCreatedIds, activityMeta.turnUpdatedIds],
   )
+  const prevInlinedContextsRef = useRef(new Map<string, readonly InlinedContextView[]>())
+  const inlinedContextsByHostId = useMemo(() => {
+    const map = new Map<string, readonly InlinedContextView[]>()
+    for (const [hostId, entries] of inlineState.inlinedEntriesByHostId) {
+      const next: InlinedContextView[] = entries.map((entry) => {
+        const ann = entry.annotation
+        const turnBadge = createdTurnSet.has(ann.id)
+          ? 'new'
+          : updatedTurnSet.has(ann.id)
+            ? 'updated'
+            : null
+        return {
+          annotation: ann,
+          material: ann.anchor ? materialsById.get(ann.anchor.materialId) : undefined,
+          replyTargets: replyTargetsByAnnotationId.get(ann.id) ?? EMPTY_REPLY_TARGETS,
+          hostCount: inlineState.hostsByInlinedId.get(ann.id)?.length ?? 0,
+          direct: entry.direct,
+          selected: activeSelectedSet.has(ann.id),
+          focused: focusedId === ann.id,
+          lineageActive: Boolean(lineage?.nodes.has(ann.id)),
+          turnBadge,
+          pulsed: pulsedInline?.hostId === hostId && pulsedInline.annotationId === ann.id,
+          resolvedSourceTarget: resolvedSourceTargetsByAnnotationId.get(ann.id) ?? null,
+        }
+      })
+      const prev = prevInlinedContextsRef.current.get(hostId)
+      if (prev && prev.length === next.length && prev.every((item, idx) => sameInlinedContextView(item, next[idx]!))) {
+        map.set(hostId, prev)
+      } else {
+        map.set(hostId, next)
+      }
+    }
+    prevInlinedContextsRef.current = map
+    return map
+  }, [
+    inlineState.inlinedEntriesByHostId, inlineState.hostsByInlinedId, materialsById, replyTargetsByAnnotationId,
+    activeSelectedSet, focusedId, lineage, createdTurnSet, updatedTurnSet, pulsedInline, resolvedSourceTargetsByAnnotationId,
+  ])
   const activeSelectedIds = useMemo(() => activeSelected.map((a) => a.id), [activeSelected])
   const fallbackAnnotationIds = lastSummonIds.length > 0 ? lastSummonIds : activeSelectedIds
   const running = activityMeta.run.kind === 'running'
@@ -3019,7 +3255,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             materialsById={materialsById}
             materialBoxes={materialBoxes}
             materialGeometries={materialGeometries}
-            annotationBoxes={annotationAnchorBoxes}
+            annotationBoxes={focusAnchorBoxes}
             fallbackAnnotationIds={fallbackAnnotationIds}
             t={t}
           />
@@ -3079,13 +3315,20 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           })}
 
           {annotations.map((annotation) => {
-            if (inPlaceAnnotationIds.has(annotation.id) || hiddenArticleAnnotationIds.has(annotation.id)) return null
+            if (
+              inPlaceAnnotationIds.has(annotation.id)
+              || hiddenArticleAnnotationIds.has(annotation.id)
+              || inlineState.effectivelyInlinedIds.has(annotation.id)
+            ) return null
             const box = annotationBoxes.get(annotation.id)
             const isFocused = focusedId === annotation.id
             const isSelected = activeSelectedSet.has(annotation.id)
+            const inlinedContexts = inlinedContextsByHostId.get(annotation.id) ?? EMPTY_INLINED_CONTEXTS
+            const hasInlinedFocus = inlinedContexts.some((entry) => entry.focused)
+            const hasInlinedFocusOrSelect = hasInlinedFocus || inlinedContexts.some((entry) => entry.selected)
             const isDraggingOrResizing = dragOverrides.has(`ann:${annotation.id}`) || annotationResizeOverrides.has(annotation.id)
             const isComposerTarget = inlineComposer?.parent.id === annotation.id
-            if (cullRect && box && !isFocused && !isSelected && !isDraggingOrResizing && !isComposerTarget && !boxIntersectsRect(box, cullRect)) {
+            if (cullRect && box && !isFocused && !isSelected && !hasInlinedFocusOrSelect && !isDraggingOrResizing && !isComposerTarget && !boxIntersectsRect(box, cullRect)) {
               return null
             }
             const pos = { x: box?.x ?? annotation.layout.x, y: box?.y ?? annotation.layout.y }
@@ -3113,7 +3356,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             const cardWidth = resizeOverride ? (resizeOverride.width ?? undefined) : annotation.layout.width
             const cardHeight = resizeOverride ? (resizeOverride.height ?? undefined) : annotation.layout.height
             const isResizing = Boolean(resizeOverride && !resizeOverride.settled)
-            const lodCompact = !shouldRenderAnnotationBody(camera.zoom, isFocused, false)
+            const lodCompact = !shouldRenderAnnotationBody(camera.zoom, isFocused || hasInlinedFocus, false)
+            const isFront = frontAnnotationId === annotation.id || hasInlinedFocus
             return (
               <AnnotationNode
                 key={annotation.id}
@@ -3127,9 +3371,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 resizing={isResizing}
                 material={mat}
                 replyTargets={replyTargetsByAnnotationId.get(annotation.id) ?? EMPTY_REPLY_TARGETS}
+                citingCount={inlineState.citingHostCountById.get(annotation.id) ?? 0}
+                inlinedContexts={inlinedContexts}
                 selected={isSelected}
                 focused={isFocused}
-                front={frontAnnotationId === annotation.id}
+                front={isFront}
                 selecting={selecting}
                 lineageState={lineageState}
                 turnBadge={turnBadge}
@@ -3150,6 +3396,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 onResetSize={handleResetAnnotationSize}
                 onStartReply={handleOpenReply}
                 onSummonOne={handleSummonOne}
+                onPresentAnnotation={handlePresentAnnotation}
+                onCycleInlineHost={handleCycleInlineHost}
                 onJumpToAnchor={handleJumpToAnchorCb}
                 onExpandMaterial={handleExpandMaterial}
                 onEdit={handleEditAnnotation}
@@ -3218,6 +3466,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           annotations={annotations}
           annotationAnchorBoxes={annotationAnchorBoxes}
           lineageEdges={lineage?.edges ?? null}
+          excludedNodeIds={inlineState.effectivelyInlinedIds}
           dimUnrelated={dimUnrelated}
           viewportWidth={viewportSize.width}
           viewportHeight={viewportSize.height}
@@ -3370,8 +3619,8 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
               activityStore={activityStore}
               activeSelected={activeSelected}
               focusedId={focusedId}
-              annotationAnchorBoxes={annotationAnchorBoxes}
-              annotationBoxes={annotationBoxes}
+              annotationAnchorBoxes={focusAnchorBoxes}
+              annotationBoxes={focusAnchorBoxes}
               materialBoxes={materialBoxes}
               materialGeometries={materialGeometries}
               materialsById={materialsById}
@@ -3392,10 +3641,13 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
             selectedIds={activeSelectedSet}
             focusedId={focusedId}
             turnIds={turnAnnotationSet}
+            inlinedIds={inlineState.effectivelyInlinedIds}
+            inlinedHostCounts={inlineState.citingHostCountById}
             onToggleSelect={handleIndexToggleSelect}
             onSelectMany={handleIndexSelectMany}
             onDeselectMany={handleIndexDeselectMany}
             onJump={handleAnnotationJump}
+            onPopOutInline={handlePopOutInline}
             onClose={handleCloseIndex}
             t={t}
           />

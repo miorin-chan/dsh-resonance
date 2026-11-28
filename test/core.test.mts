@@ -11,9 +11,11 @@ import {
 import { watchEvent } from '../lib/core/schema.js'
 import { buildSummonPrompt } from '../lib/core/context.js'
 import {
-  addAnnotation, addMaterial, deleteAnnotation, editAnnotation, emptyRecord,
-  moveAnnotation, moveMaterial, presentMaterial, replaceMaterial, resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial,
+  addAnnotation, addMaterial, applyLayout, deleteAnnotation, editAnnotation, emptyRecord,
+  moveAnnotation, moveMaterial, presentAnnotation, presentMaterial, replaceMaterial, resizeAnnotation, resizeMaterial,
+  resolveAnnotation, resolveMaterial,
 } from '../lib/core/graph.js'
+import { resolveInlinePresentation } from '../lib/core/inline.js'
 import {
   anchorWorldRect, ANNOTATION_LOD_MIN_ZOOM, boxIntersectsRect, boxVisibleInViewport, buildReplyEdges,
   clampZoom, computePdfCanvasDimensions, computePdfPageLayout, computePdfPageVisibility,
@@ -1531,4 +1533,154 @@ test('tidy layout preserves vertical order across uneven-depth threads, locked L
     assert.ok(boxes.get(x1.id)!.y < boxes.get(botL1.id)!.y)
     assert.ok(boxes.get(yTop.id)!.y < boxes.get(yBot.id)!.y)
   }
+})
+
+test('inline annotation presentation resolves fan-out, chains, diamonds, fallbacks, and decouples layout and edges', () => {
+  const record = emptyRecord()
+  const m1 = addMaterial(record, describeFile({ name: 'paper-1.pdf', bytes: 8192, attachmentId: 'att-inline-1' }))
+  const m2 = addMaterial(record, describeFile({ name: 'paper-2.md', bytes: 1024, attachmentId: 'att-inline-2' }))
+
+  const pageLayout = computePdfPageLayout(
+    Array.from({ length: 4 }, () => ({ width: 600, height: 800 })),
+    m1.layout.width,
+  )
+  const pageMap = new Map(pageLayout.pages.map((p) => [p.page, { x: p.x, y: p.surfaceY, width: p.width, height: p.height }]))
+  const matHeights = new Map([[m1.id, pageLayout.totalHeight + 42]])
+  const matGeoms = new Map<string, MaterialAnchorGeometry>([[m1.id, { kind: 'pdf', headerHeight: 42, pages: pageMap }]])
+
+  const markP1 = addAnnotation(record, {
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: m1.id, page: 1, quote: 'Claim on p1', rects: [{ x: 0.1, y: 0.15, width: 0.4, height: 0.04 }] },
+  }, 'user', { now: 10 })
+  const markP4 = addAnnotation(record, {
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'pdf-text', materialId: m1.id, page: 4, quote: 'Claim on p4', rects: [{ x: 0.1, y: 0.65, width: 0.4, height: 0.04 }] },
+  }, 'user', { now: 20 })
+  const markM2 = addAnnotation(record, {
+    text: '',
+    replyTo: [],
+    anchor: { kind: 'text', materialId: m2.id, start: 0, end: 5, quote: 'Hello' },
+  }, 'user', { now: 30 })
+
+  // Starfish hub H (and chained upstream hub G) referenced across M1 p.1, M1 p.4, and M2
+  const g = addAnnotation(record, insight('Grandparent axiom G'), 'user', { now: 40 })
+  const h = addAnnotation(record, insight('Shared core lemma H\n\nDetailed explanation for co-reading.', [g.id]), 'model', { now: 50 })
+  moveAnnotation(record, h.id, 999, 888)
+  const c1 = addAnnotation(record, insight('Usage near page 1', [markP1.id, h.id]), 'user', { now: 60 })
+  const c2 = addAnnotation(record, insight('Usage near page 4', [markP4.id, h.id]), 'model', { now: 70 })
+  const c3 = addAnnotation(record, insight('Usage on M2 (diamond with G)', [markM2.id, g.id, h.id]), 'user', { now: 80 })
+
+  // Collapse M2 to test proxy rejection and proxy fallback
+  presentMaterial(record, m2.id, 'collapsed', 'M2 summary')
+  const proxy = resolveAnnotation(record, m2.articleAnnotationId!)
+
+  // 1. presentAnnotation rejects material proxies and in-place marks
+  assert.throws(() => presentAnnotation(record, proxy.id, 'inline'), { code: 'annotation-inline-unsupported' })
+  assert.throws(() => presentAnnotation(record, markP1.id, 'inline'), { code: 'annotation-inline-unsupported' })
+
+  // 2. presentAnnotation preserves revision, updatedAt, and layout
+  const hRevBefore = h.revision
+  const hUpdatedBefore = h.updatedAt
+  const hLayoutBefore = { ...h.layout }
+  presentAnnotation(record, h.id, 'inline')
+  assert.equal(h.presentation, 'inline')
+  assert.equal(h.revision, hRevBefore)
+  assert.equal(h.updatedAt, hUpdatedBefore)
+  assert.deepEqual(h.layout, hLayoutBefore)
+
+  presentAnnotation(record, g.id, 'inline')
+  presentMaterial(record, m2.id, 'expanded')
+
+  // 3. Chained + diamond resolution flattens in topological order without duplicates
+  const state = resolveInlinePresentation(record.materials, record.annotations)
+  assert.equal(state.effectivelyInlinedIds.has(g.id), true)
+  assert.equal(state.effectivelyInlinedIds.has(h.id), true)
+  assert.deepEqual(state.hostsByInlinedId.get(h.id), [c1.id, c2.id, c3.id])
+  assert.deepEqual(state.hostsByInlinedId.get(g.id), [c1.id, c2.id, c3.id])
+  assert.deepEqual(
+    state.inlinedEntriesByHostId.get(c1.id)?.map((e) => [e.annotation.id, e.direct]),
+    [[g.id, false], [h.id, true]],
+  )
+  assert.deepEqual(
+    state.inlinedEntriesByHostId.get(c3.id)?.map((e) => [e.annotation.id, e.direct]),
+    [[g.id, true], [h.id, true]],
+  )
+
+  // 4. occupiedBoxes excludes inlined nodes and adds height to host cards
+  const baseC1Height = estimateAnnotationHeight(c1, { isMaterialProxy: false })
+  const withInlineC1Height = estimateAnnotationHeight(c1, {
+    isMaterialProxy: false,
+    inlinedContexts: [g, h],
+    excludedReplyIds: state.effectivelyInlinedIds,
+  })
+  assert.ok(withInlineC1Height > baseC1Height)
+  const boxes = occupiedBoxes(record, undefined, { materialHeights: matHeights })
+  assert.equal(boxes.some((b) => b.x === hLayoutBefore.x && b.y === hLayoutBefore.y), false)
+
+  // 5. Tidy layout uses inlined nodes as cut points: c1 stays near p1, c2 stays near p4, c3 stays in M2 zone (not synthesis!)
+  const plan = computeTidyLayout(record, undefined, matHeights, matGeoms)
+  const planById = new Map(plan.annotations.map((item) => [item.id, item]))
+  assert.equal(planById.has(g.id), false)
+  assert.equal(planById.has(h.id), false)
+  assert.ok(planById.get(c1.id)!.y < planById.get(c2.id)!.y - 800, 'c1 and c2 must stay separated near p1 and p4')
+  const m2Plan = plan.materials.find((m) => m.materialId === m2.id)!
+  assert.ok(
+    planById.get(c3.id)!.x > m2Plan.x + m2.layout.width && planById.get(c3.id)!.x < m2Plan.x + m2.layout.width + 200,
+    'c3 must remain in M2 zone rather than being pushed to synthesis',
+  )
+  applyLayout(record, plan.materials, plan.annotations)
+  assert.deepEqual(h.layout, hLayoutBefore, 'Tidy layout must preserve hidden inlined node coordinates')
+
+  // 6. placeNewAnnotation anchors near non-inlined co-parent rather than hidden hub coordinates
+  const c4 = addAnnotation(record, insight('Another p4 note', [markP4.id, h.id]), 'user', { now: 90 })
+  assert.ok(Math.abs(c4.layout.x - (m1.layout.x + m1.layout.width + 52)) < 420)
+  assert.ok(c4.layout.y >= m1.layout.y)
+
+  // 7. buildReplyEdges skips inlined endpoints while lineageOf, buildSummonPrompt, and filterAnnotations reflect true topology
+  const boxMap = new Map<string, Box>(
+    plan.annotations.map((a) => [a.id, { x: a.x, y: a.y, width: 320, height: 140 }]),
+  )
+  boxMap.set(h.id, { x: h.layout.x, y: h.layout.y, width: 320, height: 140 })
+  boxMap.set(g.id, { x: g.layout.x, y: g.layout.y, width: 320, height: 140 })
+  const edges = buildReplyEdges(record.annotations, boxMap, null, true, null, state.effectivelyInlinedIds)
+  assert.equal(edges.some((e) => e.key.includes(h.id) || e.key.includes(g.id)), false)
+
+  const lin = lineageOf(h.id, record.annotations)
+  assert.ok(lin.nodes.has(g.id) && lin.nodes.has(c1.id) && lin.nodes.has(c2.id) && lin.nodes.has(c3.id))
+  const prompt = buildSummonPrompt(record, [c1.id])
+  assert.match(prompt, new RegExp(h.code))
+  assert.deepEqual(
+    filterAnnotations(record.annotations, { filter: 'inlined', inlinedIds: state.effectivelyInlinedIds }).map((a) => a.id),
+    [g.id, h.id],
+  )
+
+  // 8. Zero-black-hole fallback: deleting all hosts of H (c1..c4) reverts H to standalone hosting G;
+  //    and inlined child citing only a collapsed article proxy falls back when that material expands
+  deleteAnnotation(record, c1.id, c1.revision, 100)
+  deleteAnnotation(record, c2.id, c2.revision, 101)
+  deleteAnnotation(record, c3.id, c3.revision, 102)
+  deleteAnnotation(record, c4.id, c4.revision, 103)
+  const fallbackState = resolveInlinePresentation(record.materials, record.annotations)
+  assert.equal(fallbackState.effectivelyInlinedIds.has(h.id), false, 'Orphaned H must fall back to visible standalone card')
+  assert.equal(fallbackState.effectivelyInlinedIds.has(g.id), true, 'G remains inlined inside recovered H')
+  assert.deepEqual(fallbackState.hostsByInlinedId.get(g.id), [h.id])
+
+  presentAnnotation(record, g.id, 'card')
+  presentAnnotation(record, h.id, 'card')
+  const m2Expanded = resolveAnnotation(record, proxy.id)
+  assert.ok(m2Expanded.id === proxy.id)
+  presentMaterial(record, m2.id, 'collapsed', 'M2 summary')
+  const proxyChild = addAnnotation(record, insight('Note citing collapsed M2', [h.id]), 'user', { now: 110 })
+  assert.ok(proxyChild.id)
+  // H cited only by proxy? Let's test proxy directly as sole host of a dedicated inline note
+  const soleProxyNote = addAnnotation(record, insight('Citing only proxy'), 'user', { now: 111 })
+  editAnnotation(record, proxy.id, proxy.revision, { text: proxy.text, replyTo: [soleProxyNote.id], anchor: proxy.anchor }, 112)
+  presentAnnotation(record, soleProxyNote.id, 'inline')
+  assert.equal(resolveInlinePresentation(record.materials, record.annotations).effectivelyInlinedIds.has(soleProxyNote.id), true)
+  presentMaterial(record, m2.id, 'expanded')
+  assert.equal(resolveInlinePresentation(record.materials, record.annotations).effectivelyInlinedIds.has(soleProxyNote.id), false)
+  presentMaterial(record, m2.id, 'collapsed')
+  assert.equal(resolveInlinePresentation(record.materials, record.annotations).effectivelyInlinedIds.has(soleProxyNote.id), true)
 })

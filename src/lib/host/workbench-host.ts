@@ -13,7 +13,7 @@ import { MAX_FILES, MAX_TEXT, PRESET, sameInputFailure, type Annotation, type An
 import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, addMaterial, applyLayout, checkAnnotation, deleteAnnotation, editAnnotation,
-  markAnnotationDeletion, moveAnnotation, moveMaterial, presentMaterial, replaceMaterial,
+  markAnnotationDeletion, moveAnnotation, moveMaterial, presentAnnotation, presentMaterial, replaceMaterial,
   resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial, sameAnchor,
 } from '../core/graph.js'
 import { applyResolvedMentions, scanFileMentions } from '../core/mentions.js'
@@ -246,6 +246,9 @@ export class WorkbenchHost {
         case 'markDeletion':
         case 'keep':
           markAnnotationDeletion(record, operation.id, operation.revision, operation.kind === 'markDeletion')
+          break
+        case 'presentAnnotation':
+          presentAnnotation(record, operation.id, operation.presentation)
           break
         case 'present':
           presentMaterial(record, operation.materialId, operation.presentation, operation.excerpt)

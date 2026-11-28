@@ -50,6 +50,7 @@ const anchor = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('region'), materialId: id, page, rect }),
 ])
 
+const annotationPresentation = z.enum(['card', 'inline'])
 const annotationFields = { text: body, replyTo: ids, anchor: anchor.nullable() }
 export const annotationInput = z.strictObject(annotationFields)
 export const annotation = z.strictObject({
@@ -59,6 +60,7 @@ export const annotation = z.strictObject({
   author: z.enum(['user', 'model']),
   revision,
   pendingDeletion: z.boolean(),
+  presentation: annotationPresentation.optional(),
   createdAt: timestamp,
   updatedAt: timestamp,
   turn: z.number().int().positive().optional(),
@@ -202,6 +204,7 @@ export const mutation = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('delete'), ...change }),
   z.strictObject({ kind: z.literal('markDeletion'), ...change }),
   z.strictObject({ kind: z.literal('keep'), ...change }),
+  z.strictObject({ kind: z.literal('presentAnnotation'), id, presentation: annotationPresentation }),
   z.strictObject({ kind: z.literal('present'), materialId: id, presentation, excerpt: body.optional() }),
   z.strictObject({ kind: z.literal('replaceMaterial'), materialId: id, receiptId: z.string().min(1).max(256) }),
   z.strictObject({ kind: z.literal('backupToWorkspace'), materialId: id.optional() }),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
-  ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor,
-  type Anchor, type Annotation, type AnnotationInput, type MaterialPresentation,
+  ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, isInPlaceAnchorAnnotation, READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor,
+  type Anchor, type Annotation, type AnnotationInput, type AnnotationPresentation, type MaterialPresentation,
 } from './contract.js'
 export { sameAnchor } from './contract.js'
 import { WorkbenchError } from './errors.js'
@@ -215,6 +215,24 @@ export function markAnnotationDeletion(
     item.pendingDeletion = pending
     item.revision++
     item.updatedAt = now
+  }
+  return item
+}
+
+/** Toggle presentation between standalone card and inline context without altering content revision or saved geometry. */
+export function presentAnnotation(
+  record: WorkbenchRecord,
+  ref: string,
+  presentation: AnnotationPresentation,
+): StoredAnnotation {
+  const item = resolveAnnotation(record, ref)
+  if (presentation === 'inline') {
+    if (record.materials.some((material) => material.articleAnnotationId === item.id) || isInPlaceAnchorAnnotation(item)) {
+      throw new WorkbenchError('annotation-inline-unsupported', 'This annotation cannot be inlined.')
+    }
+    item.presentation = 'inline'
+  } else {
+    delete item.presentation
   }
   return item
 }

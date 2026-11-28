@@ -23,6 +23,8 @@ export const ANNOTATION_CARD_WIDTH_SNAP_THRESHOLD = 10
 export const ANNOTATION_CARD_MIN_HEIGHT = 84
 export const ANNOTATION_BODY_SOFT_MAX_HEIGHT = 440
 export const ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS = 40
+export const ANNOTATION_INLINE_BODY_SOFT_MAX_HEIGHT = 140
+export const ANNOTATION_INLINE_BODY_SOFT_FOLD_HYSTERESIS = 24
 export const ANNOTATION_EDIT_MIN_WIDTH = 400
 export const ANNOTATION_MIN_SIZE = { width: 220, height: 72 } as const
 export const ANNOTATION_MAX_SIZE = { width: 960, height: 1200 } as const
@@ -65,12 +67,15 @@ export interface AnnotationInput {
   readonly anchor: Anchor | null
 }
 
+export type AnnotationPresentation = 'card' | 'inline'
+
 export interface Annotation extends AnnotationInput {
   readonly id: string
   readonly code: AnnotationCode
   readonly author: 'user' | 'model'
   readonly revision: number
   readonly pendingDeletion: boolean
+  readonly presentation?: AnnotationPresentation
   readonly createdAt: number
   readonly updatedAt: number
   readonly turn?: number
@@ -130,6 +135,7 @@ export function sameAnnotation(a: Annotation, b: Annotation): boolean {
     && a.text === b.text
     && a.revision === b.revision
     && a.pendingDeletion === b.pendingDeletion
+    && (a.presentation ?? 'card') === (b.presentation ?? 'card')
     && a.createdAt === b.createdAt
     && a.updatedAt === b.updatedAt
     && a.turn === b.turn
@@ -355,6 +361,7 @@ export type Mutation =
     }
   | { readonly kind: 'edit'; readonly id: string; readonly revision: number; readonly annotation: AnnotationInput }
   | { readonly kind: 'delete' | 'markDeletion' | 'keep'; readonly id: string; readonly revision: number }
+  | { readonly kind: 'presentAnnotation'; readonly id: string; readonly presentation: AnnotationPresentation }
   | { readonly kind: 'present'; readonly materialId: string; readonly presentation: MaterialPresentation; readonly excerpt?: string }
   | { readonly kind: 'replaceMaterial'; readonly materialId: string; readonly receiptId: string }
   | { readonly kind: 'backupToWorkspace'; readonly materialId?: string }

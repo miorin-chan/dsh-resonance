@@ -54,6 +54,7 @@ const ERROR_KEY_BY_CODE: Readonly<Record<WorkbenchErrorCode, WorkbenchKey>> = {
   'pdf-page-out-of-range': 'errPdfPageOutOfRange',
   'rect-out-of-bounds': 'errRectOutOfBounds',
   'text-span-mismatch': 'errTextSpanMismatch',
+  'annotation-inline-unsupported': 'errAnnotationInlineUnsupported',
 }
 
 export function formatErrorCode(

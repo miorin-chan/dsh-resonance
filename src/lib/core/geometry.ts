@@ -583,14 +583,17 @@ export function buildReplyEdges(
   lineageEdges: ReadonlySet<string> | null,
   dimUnrelated = true,
   visibleWorld?: Box | null,
+  excludedNodeIds?: ReadonlySet<string>,
 ): readonly ReplyEdgeItem[] {
   const inactive: ReplyEdgeItem[] = []
   const active: ReplyEdgeItem[] = []
 
   for (const annotation of annotations) {
+    if (excludedNodeIds?.has(annotation.id)) continue
     const targetBox = annotationAnchorBoxes.get(annotation.id)
     if (!targetBox) continue
     for (const parentId of annotation.replyTo) {
+      if (excludedNodeIds?.has(parentId)) continue
       const parentBox = annotationAnchorBoxes.get(parentId)
       if (!parentBox || parentBox === targetBox) continue
       const geometry = cubicEdgeGeometry(parentBox, targetBox)
@@ -872,7 +875,7 @@ export function findPageSearchMatches(
   return matches
 }
 
-export type AnnotationFilter = 'all' | 'user' | 'model' | 'pending-deletion' | 'turn'
+export type AnnotationFilter = 'all' | 'user' | 'model' | 'pending-deletion' | 'turn' | 'inlined'
 
 export function filterAnnotations(
   annotations: readonly Annotation[],
@@ -880,6 +883,7 @@ export function filterAnnotations(
     readonly query?: string
     readonly filter?: AnnotationFilter
     readonly turnIds?: ReadonlySet<string>
+    readonly inlinedIds?: ReadonlySet<string>
     readonly materialsById?: ReadonlyMap<string, { readonly code: string; readonly name: string }>
   } = {},
 ): readonly Annotation[] {
@@ -890,6 +894,7 @@ export function filterAnnotations(
     if (filter === 'model' && item.author !== 'model') return false
     if (filter === 'pending-deletion' && !item.pendingDeletion) return false
     if (filter === 'turn' && !options.turnIds?.has(item.id)) return false
+    if (filter === 'inlined' && !options.inlinedIds?.has(item.id)) return false
     if (!needle) return true
 
     if (item.code.toLowerCase().includes(needle)) return true

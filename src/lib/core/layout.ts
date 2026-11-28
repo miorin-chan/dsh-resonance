@@ -1,12 +1,15 @@
 import {
   ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS, ANNOTATION_BODY_SOFT_MAX_HEIGHT, ANNOTATION_CARD_MIN_HEIGHT,
   ANNOTATION_CARD_WIDTH, ANNOTATION_CARD_WIDTH_READING, ANNOTATION_CARD_WIDTH_SNAP_TARGETS,
-  ANNOTATION_CARD_WIDTH_SNAP_THRESHOLD, ANNOTATION_CARD_WIDTH_WIDE, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
+  ANNOTATION_CARD_WIDTH_SNAP_THRESHOLD, ANNOTATION_CARD_WIDTH_WIDE,
+  ANNOTATION_INLINE_BODY_SOFT_FOLD_HYSTERESIS, ANNOTATION_INLINE_BODY_SOFT_MAX_HEIGHT,
+  ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
   hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation, READER_DEFAULT_SIZE,
   type Anchor, type Annotation, type AnnotationInput, type AnnotationLayout, type MaterialLayout,
   type MaterialSummary,
 } from './contract.js'
 import { anchorWorldRect, type MaterialAnchorGeometry } from './geometry.js'
+import { resolveInlinePresentation, type InlinePresentationState } from './inline.js'
 import type { WorkbenchRecord } from './schema.js'
 
 export interface Box {
@@ -93,6 +96,49 @@ export function snapAnnotationWidth(width: number, disableSnap = false): number 
   return clamped
 }
 
+function estimateInlineContextHeight(
+  ctx: Pick<Annotation, 'text' | 'anchor' | 'replyTo'>,
+  effectiveWidth: number,
+  excludedReplyIds?: ReadonlySet<string>,
+): number {
+  const innerW = Math.max(160, effectiveWidth - 46)
+  let height = 34
+
+  if (ctx.anchor?.kind === 'text' || ctx.anchor?.kind === 'pdf-text') {
+    const quoteUnitsPerLine = Math.max(12, Math.floor((innerW - 14) / 6.8))
+    const quoteUnits = visualCharUnits(ctx.anchor.quote.trim())
+    const quoteLines = Math.min(2, Math.max(1, Math.ceil(quoteUnits / quoteUnitsPerLine)))
+    height += 5 + quoteLines * 17
+  }
+
+  const trimmed = ctx.text.trim()
+  if (trimmed) {
+    const unitsPerLine = Math.max(14, Math.floor(innerW / 7.2))
+    let lines = 0
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      if (rawLine.trim().length === 0) lines += 0.6
+      else lines += Math.max(1, Math.ceil(visualCharUnits(rawLine) / unitsPerLine))
+    }
+    const rawBodyHeight = Math.ceil(lines * 19)
+    if (rawBodyHeight > ANNOTATION_INLINE_BODY_SOFT_MAX_HEIGHT + ANNOTATION_INLINE_BODY_SOFT_FOLD_HYSTERESIS) {
+      height += 5 + ANNOTATION_INLINE_BODY_SOFT_MAX_HEIGHT + 24
+    } else {
+      height += 5 + rawBodyHeight
+    }
+  }
+
+  const visibleReplies = excludedReplyIds
+    ? ctx.replyTo.filter((pid) => !excludedReplyIds.has(pid))
+    : ctx.replyTo
+  if (visibleReplies.length > 0) {
+    const chipsPerRow = Math.max(2, Math.floor(innerW / 62))
+    const rows = Math.ceil(visibleReplies.length / chipsPerRow)
+    height += 5 + rows * 20 + (rows - 1) * 4
+  }
+
+  return height
+}
+
 export function estimateAnnotationHeight(
   input: {
     readonly text: string
@@ -103,6 +149,8 @@ export function estimateAnnotationHeight(
     readonly isMaterialProxy?: boolean
     readonly width?: number
     readonly uncapped?: boolean
+    readonly inlinedContexts?: readonly Pick<Annotation, 'text' | 'anchor' | 'replyTo'>[]
+    readonly excludedReplyIds?: ReadonlySet<string>
   },
 ): number {
   const isMaterialProxy = options?.isMaterialProxy ?? true
@@ -115,6 +163,15 @@ export function estimateAnnotationHeight(
     const quoteUnits = visualCharUnits(input.anchor.quote.trim())
     const quoteLines = Math.min(3, Math.max(1, Math.ceil(quoteUnits / quoteUnitsPerLine)))
     height += 8 + quoteLines * 18
+  }
+
+  const inlinedContexts = options?.inlinedContexts
+  if (inlinedContexts && inlinedContexts.length > 0) {
+    height += 8
+    for (let i = 0; i < inlinedContexts.length; i++) {
+      height += estimateInlineContextHeight(inlinedContexts[i]!, effectiveWidth, options?.excludedReplyIds)
+      if (i > 0) height += 6
+    }
   }
 
   const trimmed = input.text.trim()
@@ -133,9 +190,12 @@ export function estimateAnnotationHeight(
     }
   }
 
-  if (input.replyTo.length > 0) {
+  const visibleReplyCount = options?.excludedReplyIds
+    ? input.replyTo.filter((pid) => !options.excludedReplyIds!.has(pid)).length
+    : input.replyTo.length
+  if (visibleReplyCount > 0) {
     const chipsPerRow = Math.max(2, Math.floor((effectiveWidth - 24) / 62))
-    const rows = Math.ceil(input.replyTo.length / chipsPerRow)
+    const rows = Math.ceil(visibleReplyCount / chipsPerRow)
     height += 8 + rows * 22 + (rows - 1) * 5
   }
 
@@ -164,6 +224,7 @@ export function occupiedBoxes(
   options?: { readonly materialHeights?: ReadonlyMap<string, number> },
 ): Box[] {
   const hiddenArticles = hiddenExpandedArticleAnnotationIds(record.materials)
+  const inlineState = resolveInlinePresentation(record.materials, record.annotations)
   const collapsedArticleIds = new Set(
     record.materials
       .filter((m) => m.presentation !== 'expanded' && m.articleAnnotationId !== null)
@@ -180,14 +241,25 @@ export function occupiedBoxes(
     })
   }
   for (const annotation of record.annotations) {
-    if (annotation.id === exclude?.annotationId || isInPlaceAnchorAnnotation(annotation) || hiddenArticles.has(annotation.id)) continue
+    if (
+      annotation.id === exclude?.annotationId
+      || isInPlaceAnchorAnnotation(annotation)
+      || hiddenArticles.has(annotation.id)
+      || inlineState.effectivelyInlinedIds.has(annotation.id)
+    ) continue
     const isMaterialProxy = collapsedArticleIds.has(annotation.id)
     const width = annotationWidthOf(annotation, { isMaterialProxy })
+    const inlinedContexts = inlineState.inlinedEntriesByHostId.get(annotation.id)?.map((entry) => entry.annotation)
     boxes.push({
       x: annotation.layout.x,
       y: annotation.layout.y,
       width,
-      height: annotation.layout.height ?? estimateAnnotationHeight(annotation, { isMaterialProxy, width }),
+      height: annotation.layout.height ?? estimateAnnotationHeight(annotation, {
+        isMaterialProxy,
+        width,
+        inlinedContexts,
+        excludedReplyIds: inlineState.effectivelyInlinedIds,
+      }),
     })
   }
   return boxes
@@ -254,11 +326,34 @@ export function placeNewAnnotation(
   preferred?: { readonly x: number; readonly y: number },
   sizeOverride?: { readonly width?: number; readonly height?: number },
 ): AnnotationLayout {
+  const inlineState = resolveInlinePresentation(record.materials, record.annotations)
+  const annById = new Map(record.annotations.map((item) => [item.id, item]))
+  const inlinedContexts: Annotation[] = []
+  if (input.replyTo.length > 0) {
+    const collected = new Set<string>()
+    const queue = input.replyTo.filter((id) => inlineState.effectivelyInlinedIds.has(id))
+    while (queue.length > 0) {
+      const pid = queue.shift()!
+      if (collected.has(pid)) continue
+      collected.add(pid)
+      const parent = annById.get(pid)
+      if (!parent) continue
+      inlinedContexts.push(parent)
+      for (const gp of parent.replyTo) {
+        if (inlineState.effectivelyInlinedIds.has(gp) && !collected.has(gp)) queue.push(gp)
+      }
+    }
+  }
   const defaultW = defaultAnnotationWidth(input, { isMaterialProxy: false })
   const width = sizeOverride?.width ?? defaultW
   const size = {
     width,
-    height: sizeOverride?.height ?? estimateAnnotationHeight(input, { isMaterialProxy: false, width }),
+    height: sizeOverride?.height ?? estimateAnnotationHeight(input, {
+      isMaterialProxy: false,
+      width,
+      inlinedContexts: inlinedContexts.length > 0 ? inlinedContexts : undefined,
+      excludedReplyIds: inlineState.effectivelyInlinedIds,
+    }),
   }
   const occupied = occupiedBoxes(record)
 
@@ -272,10 +367,12 @@ export function placeNewAnnotation(
         .map((m) => m.articleAnnotationId!),
     )
     const parents = input.replyTo
-      .map((targetId) => record.annotations.find((item) => item.id === targetId))
+      .map((targetId) => annById.get(targetId))
       .filter((item): item is WorkbenchRecord['annotations'][number] => item !== undefined)
     if (parents.length > 0) {
-      const parentEdges = parents.map((parent) => {
+      const nonInlinedParents = parents.filter((parent) => !inlineState.effectivelyInlinedIds.has(parent.id))
+      const anchorParents = nonInlinedParents.length > 0 ? nonInlinedParents : parents
+      const parentEdges = anchorParents.map((parent) => {
         if ((hiddenArticles.has(parent.id) || isInPlaceAnchorAnnotation(parent)) && parent.anchor) {
           const material = record.materials.find((item) => item.id === parent.anchor?.materialId)
           if (material?.presentation === 'expanded') {
@@ -434,6 +531,7 @@ interface EffectiveGraph {
   readonly expandedAnchorsById: ReadonlyMap<string, readonly ExpandedAnchorRef[]>
   readonly directCollapsedById: ReadonlyMap<string, ReadonlySet<string>>
   readonly collapsedArticleAnnByMat: ReadonlyMap<string, string>
+  readonly inlineState: InlinePresentationState
 }
 
 function resolveEffectiveGraph(
@@ -443,6 +541,7 @@ function resolveEffectiveGraph(
   const matById = new Map(materials.map((m) => [m.id, m]))
   const annById = new Map(annotations.map((a) => [a.id, a]))
   const hiddenArticles = hiddenExpandedArticleAnnotationIds(materials)
+  const inlineState = resolveInlinePresentation(materials, annotations)
 
   const hiddenArticleMatById = new Map<string, string>()
   const collapsedArticleMatById = new Map<string, string>()
@@ -462,7 +561,9 @@ function resolveEffectiveGraph(
     if (isInPlaceAnchorAnnotation(ann)) inPlaceIds.add(ann.id)
   }
 
-  const visibleAnns = annotations.filter((ann) => !hiddenArticles.has(ann.id) && !inPlaceIds.has(ann.id))
+  const visibleAnns = annotations.filter(
+    (ann) => !hiddenArticles.has(ann.id) && !inPlaceIds.has(ann.id) && !inlineState.effectivelyInlinedIds.has(ann.id),
+  )
   const visibleSet = new Set(visibleAnns.map((ann) => ann.id))
 
   const rawParentsById = new Map<string, string[]>()
@@ -493,6 +594,7 @@ function resolveEffectiveGraph(
       const pid = queue.shift()!
       if (visited.has(pid)) continue
       visited.add(pid)
+      if (inlineState.effectivelyInlinedIds.has(pid)) continue
       const target = annById.get(pid)
       if (!target) continue
 
@@ -577,6 +679,7 @@ function resolveEffectiveGraph(
     expandedAnchorsById,
     directCollapsedById,
     collapsedArticleAnnByMat,
+    inlineState,
   }
 }
 
@@ -1211,10 +1314,16 @@ export function computeTidyLayout(
   for (const ann of graph.visibleAnns) {
     const isMaterialProxy = collapsedArticleIds.has(ann.id)
     const width = annotationWidthOf(ann, { isMaterialProxy })
+    const inlinedContexts = graph.inlineState.inlinedEntriesByHostId.get(ann.id)?.map((entry) => entry.annotation)
     widthsById.set(ann.id, width)
     heightsById.set(
       ann.id,
-      measuredHeights?.get(ann.id) ?? ann.layout.height ?? estimateAnnotationHeight(ann, { isMaterialProxy, width }),
+      measuredHeights?.get(ann.id) ?? ann.layout.height ?? estimateAnnotationHeight(ann, {
+        isMaterialProxy,
+        width,
+        inlinedContexts,
+        excludedReplyIds: graph.inlineState.effectivelyInlinedIds,
+      }),
     )
   }
 

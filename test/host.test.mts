@@ -2139,3 +2139,79 @@ test('host bundle patch stays single-row and registers resonance preset via ctx.
     console.warn = origWarn
   }
 })
+
+test('presentAnnotation persists inline state without altering revision, preserves it across model edits, and rejects invalid targets', async () => {
+  const fixture = workbench()
+  await fixture.created('new')
+  const m = native(textPart('Hub note'), { type: 'file', attachment: fixture.file })
+  await fixture.preStep([m], () => ({ kind: 'enter', messages: [m] }))
+
+  const initial = await fixture.readRecord()
+  const mat = initial.materials[0]!
+  const hub = initial.annotations[0]!
+  assert.equal(hub.presentation, undefined)
+
+  // Add a citing card and an in-place highlight via host mutate
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'add',
+    annotation: { text: 'Citing card', replyTo: [hub.id], anchor: null },
+  }, signal)
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'add',
+    annotation: { text: '', replyTo: [], anchor: { kind: 'text', materialId: mat.id, start: 2, end: 7, quote: 'Hello' } },
+  }, signal)
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'present',
+    materialId: mat.id,
+    presentation: 'collapsed',
+    excerpt: 'Collapsed paper',
+  }, signal)
+
+  const populated = await fixture.readRecord()
+  const inPlace = populated.annotations.find((a) => a.anchor?.kind === 'text')!
+  const proxy = resolveAnnotation(populated, populated.materials[0]!.articleAnnotationId!)
+
+  // Toggle hub inline
+  await fixture.host.mutate(fixture.agent.id, { kind: 'presentAnnotation', id: hub.id, presentation: 'inline' }, signal)
+  const inlinedRecord = await fixture.readRecord()
+  const inlinedHub = resolveAnnotation(inlinedRecord, hub.id)
+  assert.equal(inlinedHub.presentation, 'inline')
+  assert.equal(inlinedHub.revision, hub.revision)
+  assert.deepEqual(inlinedHub.layout, hub.layout)
+
+  // Model edit_annotation preserves presentation: 'inline'
+  await fixture.host.summon(fixture.agent.id, [hub.id], signal)
+  const [summon] = fixture.agent.inbox.nextTurn.splice(0, 1)
+  await fixture.preStep([summon], () => ({ kind: 'enter', messages: [summon] }))
+  await fixture.tools.get('edit_annotation')!.execute({
+    id: hub.code,
+    revision: inlinedHub.revision,
+    annotation: { text: 'Hub note updated by model', replyTo: [], anchor: null },
+  }, fixture.exec('c-edit-inline'))
+  fixture.turnEnd({ kind: 'completed' })
+
+  const afterModelEdit = await fixture.readRecord()
+  const editedHub = resolveAnnotation(afterModelEdit, hub.id)
+  assert.equal(editedHub.text, 'Hub note updated by model')
+  assert.equal(editedHub.revision, inlinedHub.revision + 1)
+  assert.equal(editedHub.presentation, 'inline')
+
+  // Reject unsupported targets
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, { kind: 'presentAnnotation', id: inPlace.id, presentation: 'inline' }, signal),
+    { code: 'annotation-inline-unsupported' },
+  )
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, { kind: 'presentAnnotation', id: proxy.id, presentation: 'inline' }, signal),
+    { code: 'annotation-inline-unsupported' },
+  )
+
+  // Pop back out to standalone card removes optional presentation property
+  await fixture.host.mutate(fixture.agent.id, { kind: 'presentAnnotation', id: hub.id, presentation: 'card' }, signal)
+  const poppedRecord = await fixture.readRecord()
+  const poppedHub = resolveAnnotation(poppedRecord, hub.id)
+  assert.equal(poppedHub.presentation, undefined)
+  assert.equal('presentation' in poppedHub, false)
+
+  await fixture.close()
+})

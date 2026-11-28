@@ -29,6 +29,7 @@ export const WORKBENCH_ERROR_CODES = [
   'pdf-page-out-of-range',
   'rect-out-of-bounds',
   'text-span-mismatch',
+  'annotation-inline-unsupported',
 ] as const
 
 export type WorkbenchErrorCode = (typeof WORKBENCH_ERROR_CODES)[number]
@@ -82,6 +83,7 @@ const EXACT_MESSAGE_MAP: Readonly<Record<string, WorkbenchErrorCode>> = {
   'The model returned no tool calls. Use annotation tools and finish_response.': 'no-tool-calls',
   'The rectangle must be inside the page.': 'rect-out-of-bounds',
   'The text span must match the quote length.': 'text-span-mismatch',
+  'This annotation cannot be inlined.': 'annotation-inline-unsupported',
 }
 
 const SUBSTRING_MESSAGE_MAP: readonly (readonly [string, WorkbenchErrorCode])[] = [

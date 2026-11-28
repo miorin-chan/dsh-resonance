@@ -9,6 +9,7 @@ export interface EdgesLayerProps {
   readonly annotations: readonly Annotation[]
   readonly annotationAnchorBoxes: ReadonlyMap<string, Box>
   readonly lineageEdges: ReadonlySet<string> | null
+  readonly excludedNodeIds?: ReadonlySet<string>
   readonly dimUnrelated?: boolean
   readonly viewportWidth: number
   readonly viewportHeight: number
@@ -27,17 +28,17 @@ const DEFAULT_EDGE_COLORS: ThemeEdgeColors = {
 }
 
 export const EdgesLayer = memo(function EdgesLayer({
-  annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated = true,
+  annotations, annotationAnchorBoxes, lineageEdges, excludedNodeIds, dimUnrelated = true,
   viewportWidth, viewportHeight, cameraRef, drawRef,
 }: EdgesLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const colorsRef = useRef<ThemeEdgeColors>(DEFAULT_EDGE_COLORS)
   const baseEdges = useMemo(
-    () => buildReplyEdges(annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, null),
-    [annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated],
+    () => buildReplyEdges(annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, null, excludedNodeIds),
+    [annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, excludedNodeIds],
   )
-  const latestRef = useRef({ annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, baseEdges, viewportWidth, viewportHeight })
-  latestRef.current = { annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, baseEdges, viewportWidth, viewportHeight }
+  const latestRef = useRef({ annotations, annotationAnchorBoxes, lineageEdges, excludedNodeIds, dimUnrelated, baseEdges, viewportWidth, viewportHeight })
+  latestRef.current = { annotations, annotationAnchorBoxes, lineageEdges, excludedNodeIds, dimUnrelated, baseEdges, viewportWidth, viewportHeight }
 
   const refreshColors = useCallback(() => {
     const canvas = canvasRef.current
@@ -56,6 +57,7 @@ export const EdgesLayer = memo(function EdgesLayer({
       annotations: anns,
       annotationAnchorBoxes: anchorBoxes,
       lineageEdges: linEdges,
+      excludedNodeIds: exclIds,
       dimUnrelated: dim,
       baseEdges: cachedEdges,
       viewportWidth: vw,
@@ -87,6 +89,7 @@ export const EdgesLayer = memo(function EdgesLayer({
           linEdges,
           dim,
           visibleWorld,
+          exclIds,
         )
       : cachedEdges.filter((edge) => boxIntersectsRect(edge.geometry.bounds, visibleWorld))
     if (edges.length === 0) return
@@ -175,7 +178,7 @@ export const EdgesLayer = memo(function EdgesLayer({
 
   useLayoutEffect(() => {
     draw()
-  }, [annotations, annotationAnchorBoxes, lineageEdges, dimUnrelated, viewportWidth, viewportHeight, draw])
+  }, [annotations, annotationAnchorBoxes, lineageEdges, excludedNodeIds, dimUnrelated, viewportWidth, viewportHeight, draw])
 
   return <canvas ref={canvasRef} className="rc-edges-layer" aria-hidden="true" />
 })

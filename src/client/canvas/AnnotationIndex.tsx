@@ -10,12 +10,29 @@ export interface AnnotationIndexProps {
   readonly selectedIds: ReadonlySet<string>
   readonly focusedId: string | null
   readonly turnIds: ReadonlySet<string>
+  readonly inlinedIds?: ReadonlySet<string>
+  readonly inlinedHostCounts?: ReadonlyMap<string, number>
   onToggleSelect(id: string): void
   onSelectMany(ids: readonly string[]): void
   onDeselectMany(ids: readonly string[]): void
   onJump(id: string): void
+  onPopOutInline?(id: string): void
   onClose(): void
   t: Translate
+}
+
+function PopOutIndexIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6.75 3.5H4A1.5 1.5 0 0 0 2.5 5V12A1.5 1.5 0 0 0 4 13.5H11A1.5 1.5 0 0 0 12.5 12V9.25M9 2.5H13.5V7M13.25 2.75L7.75 8.25"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
 }
 
 function previewText(annotation: Annotation, materialsById: ReadonlyMap<string, MaterialSummary>, t: Translate): string {
@@ -27,16 +44,18 @@ function previewText(annotation: Annotation, materialsById: ReadonlyMap<string, 
 }
 
 export const AnnotationIndex = memo(function AnnotationIndex({
-  annotations, materialsById, selectedIds, focusedId, turnIds,
-  onToggleSelect, onSelectMany, onDeselectMany, onJump, onClose, t,
+  annotations, materialsById, selectedIds, focusedId, turnIds, inlinedIds, inlinedHostCounts,
+  onToggleSelect, onSelectMany, onDeselectMany, onJump, onPopOutInline, onClose, t,
 }: AnnotationIndexProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<AnnotationFilter>('all')
 
   const hasPendingDeletion = useMemo(() => annotations.some((item) => item.pendingDeletion), [annotations])
+  const hasInlined = Boolean(inlinedIds && inlinedIds.size > 0)
+  const effectiveFilter = filter === 'inlined' && !hasInlined ? 'all' : filter
   const filtered = useMemo(
-    () => filterAnnotations(annotations, { query, filter, turnIds, materialsById }),
-    [annotations, query, filter, turnIds, materialsById],
+    () => filterAnnotations(annotations, { query, filter: effectiveFilter, turnIds, inlinedIds, materialsById }),
+    [annotations, query, effectiveFilter, turnIds, inlinedIds, materialsById],
   )
   const filteredIds = useMemo(() => filtered.map((item) => item.id), [filtered])
   const allFilteredSelected = filteredIds.length > 0 && filteredIds.every((id) => selectedIds.has(id))
@@ -45,6 +64,7 @@ export const AnnotationIndex = memo(function AnnotationIndex({
     { kind: 'all', label: t('filterAll') },
     { kind: 'user', label: t('you') },
     { kind: 'model', label: t('model') },
+    ...(hasInlined ? [{ kind: 'inlined' as const, label: t('filterInlined') }] : []),
     ...(hasPendingDeletion ? [{ kind: 'pending-deletion' as const, label: t('filterPendingDeletion') }] : []),
     ...(turnIds.size > 0 ? [{ kind: 'turn' as const, label: t('filterCurrentTurn') }] : []),
   ]
@@ -86,7 +106,7 @@ export const AnnotationIndex = memo(function AnnotationIndex({
             key={chip.kind}
             type="button"
             className="rc-index-chip"
-            data-active={filter === chip.kind || undefined}
+            data-active={effectiveFilter === chip.kind || undefined}
             onClick={() => setFilter(chip.kind)}
           >
             {chip.label}
@@ -118,6 +138,8 @@ export const AnnotationIndex = memo(function AnnotationIndex({
               : t('insight')
             const preview = previewText(item, materialsById, t)
             const jumpTooltip = t('jumpTo', { target: preview ? `${item.code} · ${preview}` : `${item.code} · ${loc}` })
+            const isInlined = Boolean(inlinedIds?.has(item.id))
+            const inlinedCount = isInlined ? (inlinedHostCounts?.get(item.id) ?? 0) : 0
             return (
               <li
                 key={item.id}
@@ -136,10 +158,27 @@ export const AnnotationIndex = memo(function AnnotationIndex({
                     <span className="rc-code-pill">{item.code}</span>
                     <span className="rc-author-badge" data-author={item.author}>{t(item.author === 'user' ? 'you' : 'model')}</span>
                     <span className="rc-muted">{loc}</span>
+                    {isInlined && (
+                      <span className="rc-inline-badge">{t('inlinedCountBadge', { count: inlinedCount })}</span>
+                    )}
                     {item.pendingDeletion && <span className="rc-turn-badge">{t('filterPendingDeletion')}</span>}
                   </span>
                   <span className="rc-index-preview">{preview}</span>
                 </button>
+                {isInlined && onPopOutInline && (
+                  <button
+                    type="button"
+                    className="rc-icon-btn rc-index-popout-btn"
+                    title={t('popOutAnnotation')}
+                    aria-label={t('popOutAnnotation')}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onPopOutInline(item.id)
+                    }}
+                  >
+                    <PopOutIndexIcon />
+                  </button>
+                )}
               </li>
             )
           })}
