@@ -1719,7 +1719,7 @@ test('PdfWorkerClient reuses cached PDF document across pages and cleans up on i
         return pdfBytes
       },
     }, signal)
-    assert.deepEqual(oob, { ok: false, message: 'This PDF has 2 pages.' })
+    assert.deepEqual(oob, { ok: false, errorCode: 'pdf-page-out-of-range', pages: 2, message: 'This PDF has 2 pages.' })
     assert.equal(client.spawnCount, 1)
     assert.equal(client.hasWorker, true)
 
@@ -2407,6 +2407,13 @@ test('search_materials, PDF outline discovery, and filtered list_annotations han
 
   const byAuthorAndQuery = await fixture.tools.get('list_annotations')!.execute({ author: 'user', query: 'convergence' }, fixture.exec('c-la-q')) as any
   assert.deepEqual(byAuthorAndQuery.items.map((i: any) => i.code), ['A2'])
+  const laQueryStep = fixture.host.activity.snapshot(fixture.agent.id).steps.find((s) => s.callId === 'c-la-q')
+  assert.equal(laQueryStep?.status, 'done')
+  assert.deepEqual(laQueryStep?.annotationIds, [byAuthorAndQuery.items[0].id])
+
+  // Empty ids: [] falls through to filter/pagination instead of shadowing filters
+  const emptyIdsFiltered = await fixture.tools.get('list_annotations')!.execute({ ids: [], author: 'user', query: 'convergence' }, fixture.exec('c-la-empty-ids')) as any
+  assert.deepEqual(emptyIdsFiltered.items.map((i: any) => i.code), ['A2'])
 
   const byPending = await fixture.tools.get('list_annotations')!.execute({ pendingDeletion: true }, fixture.exec('c-la-pd')) as any
   assert.deepEqual(byPending.items.map((i: any) => i.code), [modelPdfNote.code])
@@ -2415,7 +2422,32 @@ test('search_materials, PDF outline discovery, and filtered list_annotations han
   assert.equal(paged.items.length, 1)
   assert.equal(paged.nextOffset, 1)
 
-  // Rejected list_annotations filters
+  // Rejected list_annotations and read_material calls record structured error steps
+  await assert.rejects(
+    fixture.tools.get('list_annotations')!.execute({ ids: ['A99'] }, fixture.exec('c-la-badid')),
+    { code: 'annotation-not-found' },
+  )
+  const badAnnStep = fixture.host.activity.snapshot(fixture.agent.id).steps.find((s) => s.callId === 'c-la-badid')
+  assert.equal(badAnnStep?.status, 'error')
+  assert.equal(badAnnStep?.errorCode, 'annotation-not-found')
+
+  await assert.rejects(
+    fixture.tools.get('read_material')!.execute({ materialId: 'M99' }, fixture.exec('c-rm-badmat')),
+    { code: 'material-not-found' },
+  )
+  const badReadStep = fixture.host.activity.snapshot(fixture.agent.id).steps.find((s) => s.callId === 'c-rm-badmat')
+  assert.equal(badReadStep?.status, 'error')
+  assert.equal(badReadStep?.errorCode, 'material-not-found')
+
+  await assert.rejects(
+    fixture.tools.get('read_material')!.execute({ materialId: 'M3', page: 9 }, fixture.exec('c-rm-oob')),
+    { code: 'pdf-page-out-of-range' },
+  )
+  const oobReadStep = fixture.host.activity.snapshot(fixture.agent.id).steps.find((s) => s.callId === 'c-rm-oob')
+  assert.equal(oobReadStep?.status, 'error')
+  assert.equal(oobReadStep?.errorCode, 'pdf-page-out-of-range')
+  assert.deepEqual(oobReadStep?.errorParams, { pages: 2 })
+
   await assert.rejects(
     fixture.tools.get('list_annotations')!.execute({ materialId: 'M99' }, fixture.exec('c-la-badmat')),
     { code: 'material-not-found' },
@@ -2423,6 +2455,120 @@ test('search_materials, PDF outline discovery, and filtered list_annotations han
   await assert.rejects(
     fixture.tools.get('list_annotations')!.execute({ query: '   ' }, fixture.exec('c-la-blankq')),
     /Query must not be blank/,
+  )
+
+  fixture.turnEnd({ kind: 'completed' })
+  await fixture.close()
+})
+
+function buildOutlineCleanupAndEarlyStopPdf(): { readonly outlinePdf: Uint8Array; readonly earlyStopPdf: Uint8Array } {
+  const buildPdf = (objects: readonly string[]): Uint8Array => {
+    let pdf = '%PDF-1.4\n'
+    const offsets = [0]
+    for (const obj of objects) {
+      offsets.push(Buffer.byteLength(pdf, 'latin1'))
+      pdf += obj
+    }
+    const xrefOffset = Buffer.byteLength(pdf, 'latin1')
+    pdf += `xref\n0 ${objects.length + 1}\n`
+    pdf += '0000000000 65535 f \n'
+    for (let i = 1; i < offsets.length; i++) {
+      pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+    }
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+    return Uint8Array.from(Buffer.from(pdf, 'latin1'))
+  }
+
+  const s1 = 'BT /F1 18 Tf 72 720 Td (Intro alpha one) Tj ET'
+  const s2 = 'BT /F1 18 Tf 72 720 Td (Appendix alpha two) Tj ET'
+  const outlinePdf = buildPdf([
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `6 0 obj\n<< /Length ${Buffer.byteLength(s1, 'latin1')} >>\nstream\n${s1}\nendstream\nendobj\n`,
+    `7 0 obj\n<< /Length ${Buffer.byteLength(s2, 'latin1')} >>\nstream\n${s2}\nendstream\nendobj\n`,
+    '8 0 obj\n<< /Type /Outlines /First 9 0 R /Last 10 0 R /Count 2 >>\nendobj\n',
+    '9 0 obj\n<< /Title (1. Intro\\r\\n  Details) /Parent 8 0 R /Next 10 0 R /Dest [3 0 R /XYZ 0 792 null] >>\nendobj\n',
+    '10 0 obj\n<< /Title () /Parent 8 0 R /Prev 9 0 R /First 11 0 R /Last 11 0 R /Count 1 >>\nendobj\n',
+    '11 0 obj\n<< /Title (2. Appendix) /Parent 10 0 R /Dest [4 0 R /XYZ 0 792 null] >>\nendobj\n',
+  ])
+
+  // Page 1 has 2 hits of "target"; Page 2 references an unresolvable object so reading Page 2 fails.
+  const e1 = 'BT /F1 18 Tf 72 720 Td (First target and second target) Tj ET'
+  const earlyStopPdf = buildPdf([
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 99 0 R] /Count 2 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `5 0 obj\n<< /Length ${Buffer.byteLength(e1, 'latin1')} >>\nstream\n${e1}\nendstream\nendobj\n`,
+  ])
+
+  return { outlinePdf, earlyStopPdf }
+}
+
+test('PDF outline cleanup, stop-early worker search, and multi-material fault isolation on corrupt PDFs', async () => {
+  const { outlinePdf, earlyStopPdf } = buildOutlineCleanupAndEarlyStopPdf()
+
+  // Stop-early PDF search finds 2 hits on page 1 for limit=1 and stops before touching broken page 2
+  const workerClient = new PdfWorkerClient({ idleMs: 1000, timeoutMs: 10_000 })
+  try {
+    const early = await workerClient.search({
+      docKey: 'early-stop:1',
+      query: 'target',
+      limit: 1,
+      loadBytes: async () => earlyStopPdf,
+    }, signal)
+    assert.equal(early.ok, true)
+    if (early.ok) {
+      assert.equal(early.pages, 2)
+      assert.equal(early.matches.length, 1)
+      assert.equal(early.matches[0]!.page, 1)
+      assert.equal(early.truncated, true)
+    }
+  } finally {
+    await workerClient.close()
+  }
+
+  const fixture = workbench()
+  writeFileSync(join(fixture.cwd!, 'good.pdf'), outlinePdf)
+  writeFileSync(join(fixture.cwd!, 'corrupt.pdf'), new TextEncoder().encode('%PDF-1.4 broken binary garbage'))
+  await fixture.preStep([native(textPart('Check @good.pdf and @corrupt.pdf'))])
+
+  const initial = await fixture.readRecord()
+  const a1 = initial.annotations[0]!
+  const corruptMat = initial.materials.find((m) => m.name === 'corrupt.pdf')!
+  assert.ok(corruptMat)
+
+  await fixture.host.summon(fixture.agent.id, [a1.id], signal)
+  const [summon] = fixture.agent.inbox.nextTurn.splice(0, 1)
+  await fixture.preStep([summon], () => ({ kind: 'enter', messages: [summon] }))
+
+  // list_materials(outline=true) normalizes multiline titles + untitled wrapper depth and isolates corrupt PDF
+  const listed = await fixture.tools.get('list_materials')!.execute({ outline: true }, fixture.exec('c-list-corrupt')) as any
+  const goodItem = listed.items.find((i: any) => i.name === 'good.pdf')
+  const badItem = listed.items.find((i: any) => i.name === 'corrupt.pdf')
+  assert.deepEqual(goodItem.outline, [
+    { title: '1. Intro Details', depth: 0, page: 1 },
+    { title: '2. Appendix', depth: 0, page: 2 },
+  ])
+  assert.equal(typeof badItem.outlineUnavailable, 'string')
+  assert.ok(badItem.outlineUnavailable.length > 0)
+
+  // Unscoped search_materials returns matches from good.pdf and reports corrupt.pdf in skipped
+  const unscoped = await fixture.tools.get('search_materials')!.execute({ query: 'alpha' }, fixture.exec('c-search-corrupt-all')) as any
+  assert.equal(unscoped.matches.length, 2)
+  assert.equal(unscoped.truncated, false)
+  assert.equal(unscoped.skipped.length, 1)
+  assert.equal(unscoped.skipped[0].materialId, corruptMat.id)
+  assert.equal(unscoped.skipped[0].code, corruptMat.code)
+  assert.equal(unscoped.skipped[0].reason, 'unreadable-source')
+  assert.equal(typeof unscoped.skipped[0].message, 'string')
+
+  // Scoped search_materials on corrupt.pdf rejects explicitly
+  await assert.rejects(
+    fixture.tools.get('search_materials')!.execute({ query: 'alpha', materialId: corruptMat.code }, fixture.exec('c-search-corrupt-one')),
   )
 
   fixture.turnEnd({ kind: 'completed' })

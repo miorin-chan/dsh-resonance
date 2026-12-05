@@ -25,7 +25,7 @@ const nonBlankQuery = z.string().min(1).max(200)
 const readInput = z.strictObject({
   materialId: refId,
   page: z.number().int().positive().default(1),
-  offset,
+  offset: offset.describe('UTF-16 character offset for text/Markdown chunks (or long PDF page text), matching offsets from search_materials.'),
   visual: z.boolean().default(false),
   outline: z.boolean().default(false)
     .describe('Set true on a PDF to include its table-of-contents outline with 1-based page numbers.'),
@@ -326,6 +326,10 @@ function stepError(error: unknown) {
   }
 }
 
+function isAborted(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || (error instanceof Error && error.name === 'AbortError')
+}
+
 export function modelTools(host: WorkbenchHost): ToolDefinition[] {
   function tool<S extends z.ZodType>(
     name: string,
@@ -367,11 +371,18 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
         const record = await host.store.read(cwd, exec.signal)
-        const resolved = ids?.map((ref) => resolveAnnotation(record, ref))
-        const targetIds = resolved?.map((item) => item.id) ?? []
-        const codes = resolved?.length ? resolved.map((item) => item.code) : undefined
-        const trimmedQuery = !resolved && query !== undefined ? query.trim() : undefined
-        const preMaterial = !resolved && materialId !== undefined
+        const exactRefs = ids && ids.length > 0 ? ids : undefined
+        const preResolved = exactRefs
+          ? exactRefs.flatMap((ref) => {
+              const norm = ref.trim().toUpperCase()
+              const found = record.annotations.find((item) => item.id === ref || item.code === norm)
+              return found ? [found] : []
+            })
+          : undefined
+        const preIds = preResolved?.map((item) => item.id) ?? []
+        const preCodes = preResolved?.length ? preResolved.map((item) => item.code) : undefined
+        const trimmedQuery = !exactRefs && query !== undefined ? query.trim() : undefined
+        const preMaterial = !exactRefs && materialId !== undefined
           ? record.materials.find((item) => item.id === materialId || item.code === materialId.trim().toUpperCase())
           : undefined
         host.activity.toolStart(
@@ -379,17 +390,20 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           {
             callId: exec.callId,
             tool: 'list_annotations',
-            detail: { kind: 'list-annotations', ...(codes ? { codes } : {}), ...(trimmedQuery ? { query: trimmedQuery } : {}) },
+            detail: { kind: 'list-annotations', ...(preCodes ? { codes: preCodes } : {}), ...(trimmedQuery ? { query: trimmedQuery } : {}) },
             ...(preMaterial ? { materialId: preMaterial.id } : {}),
-            annotationIds: targetIds,
+            annotationIds: preIds,
           },
-          codes
-            ? { kind: 'reading-annotations', codes, annotationIds: targetIds }
+          preCodes
+            ? { kind: 'reading-annotations', codes: preCodes, annotationIds: preIds }
             : { kind: 'listing-annotations', ...(trimmedQuery ? { query: trimmedQuery } : {}), annotationIds: [] },
         )
         try {
           let result: { readonly items: readonly Annotation[]; readonly nextOffset: number | null }
-          if (resolved) {
+          let resolvedCodes = preCodes
+          if (exactRefs) {
+            const resolved = exactRefs.map((ref) => resolveAnnotation(record, ref))
+            resolvedCodes = resolved.map((item) => item.code)
             result = { items: resolved, nextOffset: null }
           } else {
             const targetMaterial = materialId !== undefined ? resolveMaterial(record, materialId) : undefined
@@ -404,7 +418,8 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
             result = paginate(filtered, offset, limit)
           }
           host.activity.toolEnd(sessionId, exec.callId, 'done', {
-            detail: { kind: 'list-annotations', ...(codes ? { codes } : {}), ...(trimmedQuery ? { query: trimmedQuery } : {}), count: result.items.length },
+            detail: { kind: 'list-annotations', ...(resolvedCodes ? { codes: resolvedCodes } : {}), ...(trimmedQuery ? { query: trimmedQuery } : {}), count: result.items.length },
+            annotationIds: result.items.map((item) => item.id),
           })
           return result
         } catch (error) {
@@ -415,7 +430,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
     ),
     tool(
       'list_materials',
-      'List the codes (M1, ...), names, formats, and IDs of originals in this workbench. Use search_materials or read_material to inspect them.',
+      'List the codes (M1, ...), names, formats, and IDs of originals in this workbench. Set outline=true to include PDF page counts and table-of-contents outlines, or use search_materials / read_material to inspect content.',
       z.strictObject({
         ...pagination,
         outline: z.boolean().default(false)
@@ -442,7 +457,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
                 outline: true,
                 loadBytes: () => readOriginal(host.ctx.attachments, raw, exec.signal, cwd),
               }, exec.signal)
-              if (!info.ok) throw new Error(info.message)
+              if (!info.ok) return { ...item, outlineUnavailable: info.message }
               return {
                 ...item,
                 pages: info.pages,
@@ -450,10 +465,11 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
                 ...(info.outlineTruncated ? { outlineTruncated: true } : {}),
               }
             } catch (error) {
+              if (isAborted(error, exec.signal)) throw error
               if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
                 return { ...item, missing: true }
               }
-              throw error
+              return { ...item, outlineUnavailable: error instanceof Error ? error.message : String(error) }
             }
           }))
           host.activity.toolEnd(sessionId, exec.callId, 'done', { detail: { kind: 'list-materials', count: items.length } })
@@ -472,17 +488,38 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
-        const material = resolveMaterial(await host.store.read(cwd, exec.signal), args.materialId)
-        const pageNum = material.format === 'pdf' ? args.page : undefined
-        const detail = { kind: 'read-material' as const, materialCode: material.code, ...(pageNum !== undefined ? { page: pageNum } : {}) }
+        const record = await host.store.read(cwd, exec.signal)
+        const preMaterial = record.materials.find(
+          (item) => item.id === args.materialId || item.code === args.materialId.trim().toUpperCase(),
+        )
+        const materialCode = preMaterial?.code ?? (args.materialId.trim() || args.materialId)
+        const pageNum = preMaterial?.format === 'pdf' ? args.page : undefined
+        const startDetail = { kind: 'read-material' as const, materialCode, ...(pageNum !== undefined ? { page: pageNum } : {}) }
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'read_material', detail, materialId: material.id, page: pageNum },
-          { kind: 'reading-material', materialId: material.id, materialCode: material.code, ...(pageNum !== undefined ? { page: pageNum } : {}), annotationIds: [] },
+          {
+            callId: exec.callId,
+            tool: 'read_material',
+            detail: startDetail,
+            ...(preMaterial ? { materialId: preMaterial.id, page: pageNum } : {}),
+          },
+          {
+            kind: 'reading-material',
+            ...(preMaterial ? { materialId: preMaterial.id } : {}),
+            materialCode,
+            ...(pageNum !== undefined ? { page: pageNum } : {}),
+            annotationIds: [],
+          },
         )
         try {
+          const material = resolveMaterial(record, args.materialId)
+          const donePage = material.format === 'pdf' ? args.page : undefined
           const result = await readForModel(host, material, args, exec, cwd)
-          host.activity.toolEnd(sessionId, exec.callId, 'done', { detail })
+          host.activity.toolEnd(sessionId, exec.callId, 'done', {
+            detail: { kind: 'read-material', materialCode: material.code, ...(donePage !== undefined ? { page: donePage } : {}) },
+            materialId: material.id,
+            ...(donePage !== undefined ? { page: donePage } : {}),
+          })
           return result
         } catch (error) {
           host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
@@ -523,7 +560,8 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           const skipped: {
             readonly materialId: string
             readonly code: MaterialCode
-            readonly reason: 'missing-source' | 'unsearchable-format'
+            readonly reason: 'missing-source' | 'unsearchable-format' | 'unreadable-source'
+            readonly message?: string
           }[] = []
           const matches: (
             | { readonly materialId: string; readonly code: MaterialCode; readonly name: string; readonly format: 'pdf'; readonly page: number; readonly snippet: string }
@@ -558,13 +596,34 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
                   loadBytes: () => readOriginal(host.ctx.attachments, material, exec.signal, cwd),
                 }, exec.signal)
               } catch (error) {
+                if (isAborted(error, exec.signal)) throw error
                 if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
                   skipped.push({ materialId: material.id, code: material.code, reason: 'missing-source' })
                   continue
                 }
+                if (!target) {
+                  skipped.push({
+                    materialId: material.id,
+                    code: material.code,
+                    reason: 'unreadable-source',
+                    message: error instanceof Error ? error.message : String(error),
+                  })
+                  continue
+                }
                 throw error
               }
-              if (!res.ok) throw new Error(res.message)
+              if (!res.ok) {
+                if (!target) {
+                  skipped.push({
+                    materialId: material.id,
+                    code: material.code,
+                    reason: 'unreadable-source',
+                    message: res.message,
+                  })
+                  continue
+                }
+                throw new Error(res.message)
+              }
               if (needProbeOnly) {
                 if (res.matches.length > 0) truncated = true
               } else {
@@ -585,8 +644,18 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
               try {
                 bytes = await readOriginal(host.ctx.attachments, material, exec.signal, cwd)
               } catch (error) {
+                if (isAborted(error, exec.signal)) throw error
                 if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
                   skipped.push({ materialId: material.id, code: material.code, reason: 'missing-source' })
+                  continue
+                }
+                if (!target) {
+                  skipped.push({
+                    materialId: material.id,
+                    code: material.code,
+                    reason: 'unreadable-source',
+                    message: error instanceof Error ? error.message : String(error),
+                  })
                   continue
                 }
                 throw error
@@ -830,7 +899,12 @@ async function readForModel(
       }
       throw error
     }
-    if (!page.ok) throw new Error(page.message)
+    if (!page.ok) {
+      if (page.errorCode === 'pdf-page-out-of-range' && page.pages !== undefined) {
+        throw new WorkbenchError('pdf-page-out-of-range', page.message, { pages: page.pages })
+      }
+      throw new Error(page.message)
+    }
     if (page.image) await attachImage(host, material, page.image, 'image/png', exec, args.page)
     return {
       ...head,

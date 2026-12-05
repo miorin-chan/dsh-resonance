@@ -339,7 +339,14 @@ export class PdfWorkerClient {
 }
 
 function toPageResult(reply: Exclude<PdfWorkerReply, { cacheMiss: true }>): PdfPageResult {
-  if (!reply.ok) return { ok: false, message: reply.message }
+  if (!reply.ok) {
+    return {
+      ok: false,
+      ...(reply.errorCode === 'pdf-page-out-of-range' ? { errorCode: reply.errorCode } : {}),
+      ...(reply.pages !== undefined ? { pages: reply.pages } : {}),
+      message: reply.message,
+    }
+  }
   return {
     ok: true,
     pages: reply.pages,

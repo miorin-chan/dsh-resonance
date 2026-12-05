@@ -844,7 +844,17 @@ test('client formatters localize every activity state, run failure, and domain e
     formatMod.formatFocus({ kind: 'searching-materials', query: '0123456789012345678901234567890123456789', annotationIds: [] }, en),
     'Searching materials for “012345678901234567890123456…”',
   )
+  // Surrogate pair straddling clipQuery's 27-code-unit cut point stays well-formed
+  const surrogateQuery = `${'a'.repeat(26)}𝔼xyz`
+  const clippedSurrogateFocus = formatMod.formatFocus({ kind: 'searching-materials', query: surrogateQuery, annotationIds: [] }, en)
+  assert.equal(clippedSurrogateFocus.isWellFormed(), true)
+  assert.equal(clippedSurrogateFocus, `Searching materials for “${'a'.repeat(26)}…”`)
+
   assert.equal(formatMod.formatStep({ callId: 's0', tool: 'list_annotations', status: 'running', detail: { kind: 'list-annotations', query: 'ablation' } }, en), 'Searching annotations for “ablation”')
+  assert.equal(formatMod.formatStep({ callId: 's0d', tool: 'list_annotations', status: 'done', detail: { kind: 'list-annotations', query: 'ablation', count: 2 } }, en), '2 annotation(s) for “ablation”')
+  assert.equal(formatMod.formatStep({ callId: 's0dz', tool: 'list_annotations', status: 'done', detail: { kind: 'list-annotations', query: 'ablation', count: 2 } }, zh), '搜索批注「ablation」命中 2 条')
+  assert.equal(formatMod.formatStep({ callId: 's0c', tool: 'list_annotations', status: 'done', detail: { kind: 'list-annotations', codes: ['A1', 'A2'], count: 2 } }, en), 'Read A1, A2')
+  assert.equal(formatMod.formatStep({ callId: 's0cz', tool: 'list_annotations', status: 'done', detail: { kind: 'list-annotations', codes: ['A1', 'A2'], count: 2 } }, zh), '已查看 A1, A2')
   assert.equal(formatMod.formatStep({ callId: 's1', tool: 'search_materials', status: 'running', detail: { kind: 'search-materials', query: 'Lemma 4' } }, zh), '正在搜索材料「Lemma 4」')
   assert.equal(formatMod.formatStep({ callId: 's2', tool: 'search_materials', status: 'done', detail: { kind: 'search-materials', query: 'Lemma 4', matchCount: 3 } }, zh), '搜索「Lemma 4」命中 3 处')
   assert.equal(formatMod.formatStep({ callId: 's3', tool: 'search_materials', status: 'done', detail: { kind: 'search-materials', query: 'Lemma 4', materialCode: 'M1', matchCount: 2 } }, zh), 'M1 搜索「Lemma 4」命中 2 处')

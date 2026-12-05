@@ -83,7 +83,14 @@ export function formatInputError(error: InputFailure, t: Translate): string {
 
 function clipQuery(query: string, max = 28): string {
   const normalized = query.replace(/\s+/g, ' ').trim()
-  return normalized.length <= max ? normalized : `${normalized.slice(0, max - 1)}…`
+  if (normalized.length <= max) return normalized
+  let cut = max - 1
+  if (cut > 0) {
+    const prev = normalized.charCodeAt(cut - 1)
+    const next = normalized.charCodeAt(cut)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) cut--
+  }
+  return `${normalized.slice(0, cut)}…`
 }
 
 export function formatFocus(focus: ActivityFocus, t: Translate): string {
@@ -125,14 +132,18 @@ export function formatStep(step: ActivityStep, t: Translate): string {
   const { detail } = step
   switch (detail.kind) {
     case 'list-annotations':
-      if (step.status === 'done' && detail.count !== undefined) {
-        return t('stepListedAnnotations', { count: detail.count })
-      }
       if (detail.codes?.length) {
-        return t('stepReadingAnnotations', { codes: detail.codes.slice(0, 4).join(', ') })
+        const codes = detail.codes.slice(0, 4).join(', ')
+        return t(step.status === 'done' ? 'stepReadAnnotations' : 'stepReadingAnnotations', { codes })
       }
-      return detail.query
-        ? t('stepSearchingAnnotations', { query: clipQuery(detail.query) })
+      if (detail.query) {
+        const q = clipQuery(detail.query)
+        return step.status === 'done' && detail.count !== undefined
+          ? t('stepSearchedAnnotations', { count: detail.count, query: q })
+          : t('stepSearchingAnnotations', { query: q })
+      }
+      return step.status === 'done' && detail.count !== undefined
+        ? t('stepListedAnnotations', { count: detail.count })
         : t('stepListingAnnotations')
     case 'list-materials':
       return step.status === 'done' && detail.count !== undefined

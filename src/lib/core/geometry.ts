@@ -854,28 +854,125 @@ export interface TextSearchMatch {
   readonly snippet: string
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff
+}
+
+function snapSliceStart(text: string, index: number): number {
+  const i = Math.max(0, Math.min(text.length, index))
+  if (i > 0 && i < text.length && isLowSurrogate(text.charCodeAt(i)) && isHighSurrogate(text.charCodeAt(i - 1))) {
+    return i - 1
+  }
+  return i
+}
+
+function snapSliceEnd(text: string, minEnd: number, index: number): number {
+  const i = Math.max(minEnd, Math.min(text.length, index))
+  if (i > minEnd && i < text.length && isLowSurrogate(text.charCodeAt(i)) && isHighSurrogate(text.charCodeAt(i - 1))) {
+    return i - 1
+  }
+  return i
+}
+
+interface NormalizedSearchHaystack {
+  readonly norm: string
+  readonly starts: readonly number[]
+  readonly ends: readonly number[]
+}
+
+function buildNormalizedHaystack(
+  text: string,
+  options?: { readonly pdfLineBreaks?: boolean; readonly keepHyphenOnWrap?: boolean },
+): NormalizedSearchHaystack {
+  let norm = ''
+  const starts: number[] = []
+  const ends: number[] = []
+  const pdfLineBreaks = options?.pdfLineBreaks === true
+  const keepHyphenOnWrap = options?.keepHyphenOnWrap === true
+  let i = 0
+
+  while (i < text.length) {
+    if (pdfLineBreaks && text[i] === '-' && i > 0 && !/\s/.test(text[i - 1]!)) {
+      const next = text[i + 1]
+      const next2 = text[i + 2]
+      let afterNl = -1
+      if (next === '\n') afterNl = i + 2
+      else if (next === '\r' && next2 === '\n') afterNl = i + 3
+      if (afterNl >= 0) {
+        while (afterNl < text.length && (text[afterNl] === ' ' || text[afterNl] === '\t')) afterNl++
+        if (afterNl < text.length && !/\s/.test(text[afterNl]!)) {
+          if (keepHyphenOnWrap) {
+            norm += '-'
+            starts.push(i)
+            ends.push(i + 1)
+          }
+          i = afterNl
+          continue
+        }
+      }
+    }
+
+    if (/\s/.test(text[i]!)) {
+      let runEnd = i + 1
+      while (runEnd < text.length && /\s/.test(text[runEnd]!)) runEnd++
+      if (norm.length > 0 && runEnd < text.length) {
+        norm += ' '
+        starts.push(i)
+        ends.push(runEnd)
+      }
+      i = runEnd
+      continue
+    }
+
+    const cp = text.codePointAt(i)!
+    const charLen = cp > 0xffff ? 2 : 1
+    const lowered = text.slice(i, i + charLen).toLowerCase()
+    for (let k = 0; k < lowered.length; k++) {
+      norm += lowered[k]!
+      starts.push(i)
+      ends.push(i + charLen)
+    }
+    i += charLen
+  }
+
+  return { norm, starts, ends }
+}
+
+function formatSearchSnippet(text: string, matchStart: number, matchEnd: number, pad: number): string {
+  const start = snapSliceStart(text, Math.max(0, matchStart - pad))
+  const end = snapSliceEnd(text, matchEnd, Math.min(text.length, matchEnd + pad))
+  const rawSnippet = text.slice(start, end).replace(/\s+/g, ' ').trim()
+  return `${start > 0 ? '…' : ''}${rawSnippet}${end < text.length ? '…' : ''}`
+}
+
 export function findPageSearchMatches(
   pages: readonly { readonly page: number; readonly text: string }[],
   query: string,
   limit = 200,
   contextChars = 24,
 ): readonly PdfSearchMatch[] {
-  const trimmed = query.trim()
-  if (!trimmed || limit <= 0) return []
-  const needle = trimmed.toLowerCase()
+  const needle = query.replace(/\s+/g, ' ').trim().toLowerCase()
+  if (!needle || limit <= 0) return []
   const pad = Math.max(0, contextChars)
+  const keepHyphenOnWrap = needle.includes('-')
   const matches: PdfSearchMatch[] = []
   for (const entry of pages) {
-    const lower = entry.text.toLowerCase()
+    const { norm, starts, ends } = buildNormalizedHaystack(entry.text, {
+      pdfLineBreaks: true,
+      keepHyphenOnWrap,
+    })
     let pos = 0
-    while (pos <= lower.length - needle.length) {
-      const idx = lower.indexOf(needle, pos)
+    while (pos <= norm.length - needle.length) {
+      const idx = norm.indexOf(needle, pos)
       if (idx < 0) break
-      const start = Math.max(0, idx - pad)
-      const end = Math.min(entry.text.length, idx + trimmed.length + pad)
-      const rawSnippet = entry.text.slice(start, end).replace(/\s+/g, ' ').trim()
-      const snippet = `${start > 0 ? '…' : ''}${rawSnippet}${end < entry.text.length ? '…' : ''}`
-      matches.push({ page: entry.page, index: idx, snippet })
+      const matchStart = starts[idx]!
+      const matchEnd = ends[idx + needle.length - 1]!
+      const snippet = formatSearchSnippet(entry.text, matchStart, matchEnd, pad)
+      matches.push({ page: entry.page, index: matchStart, snippet })
       if (matches.length >= limit) return matches
       pos = idx + Math.max(1, needle.length)
     }
@@ -889,30 +986,28 @@ export function findTextSearchMatches(
   limit = 50,
   contextChars = 60,
 ): readonly TextSearchMatch[] {
-  const trimmed = query.trim()
-  if (!trimmed || limit <= 0) return []
-  const needle = trimmed.toLowerCase()
-  const lower = source.toLowerCase()
+  const needle = query.replace(/\s+/g, ' ').trim().toLowerCase()
+  if (!needle || limit <= 0) return []
+  const { norm, starts, ends } = buildNormalizedHaystack(source)
   const pad = Math.max(0, contextChars)
   const matches: TextSearchMatch[] = []
   let pos = 0
   let linePos = 0
   let currentLine = 1
-  while (pos <= lower.length - needle.length) {
-    const idx = lower.indexOf(needle, pos)
+  while (pos <= norm.length - needle.length) {
+    const idx = norm.indexOf(needle, pos)
     if (idx < 0) break
-    while (linePos < idx) {
+    const matchStart = starts[idx]!
+    const matchEnd = ends[idx + needle.length - 1]!
+    while (linePos < matchStart) {
       const nl = source.indexOf('\n', linePos)
-      if (nl < 0 || nl >= idx) break
+      if (nl < 0 || nl >= matchStart) break
       currentLine++
       linePos = nl + 1
     }
-    linePos = idx
-    const start = Math.max(0, idx - pad)
-    const end = Math.min(source.length, idx + trimmed.length + pad)
-    const rawSnippet = source.slice(start, end).replace(/\s+/g, ' ').trim()
-    const snippet = `${start > 0 ? '…' : ''}${rawSnippet}${end < source.length ? '…' : ''}`
-    matches.push({ offset: idx, line: currentLine, snippet })
+    linePos = matchStart
+    const snippet = formatSearchSnippet(source, matchStart, matchEnd, pad)
+    matches.push({ offset: matchStart, line: currentLine, snippet })
     if (matches.length >= limit) return matches
     pos = idx + Math.max(1, needle.length)
   }

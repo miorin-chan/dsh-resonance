@@ -23,7 +23,7 @@ export type PdfPageResult =
       readonly outline?: readonly PdfOutlineEntry[]
       readonly outlineTruncated?: boolean
     }
-  | { readonly ok: false; readonly message: string }
+  | { readonly ok: false; readonly errorCode?: 'pdf-page-out-of-range'; readonly pages?: number; readonly message: string }
 
 export type PdfPageCountResult =
   | {
@@ -176,12 +176,23 @@ async function ensureEntry(
   return { entry }
 }
 
-async function getPageTextData(entry: CachedPdfDocument, pageNumber: number): Promise<CachedPageText> {
+async function getPageTextData(
+  entry: CachedPdfDocument,
+  pageNumber: number,
+  cleanupProxy = true,
+): Promise<CachedPageText> {
   let cached = entry.pageTexts.get(pageNumber)
   if (cached !== undefined) return cached
   const proxy = await entry.doc.getPage(pageNumber)
   const viewport = proxy.getViewport({ scale: 1 })
   const content = await proxy.getTextContent()
+  if (cleanupProxy) {
+    try {
+      proxy.cleanup()
+    } catch {
+      // Ignore optional proxy cleanup errors
+    }
+  }
   const items: PdfRawTextItem[] = []
   for (const item of content.items) {
     if (!('str' in item)) continue
@@ -246,7 +257,9 @@ async function getOutlineData(entry: CachedPdfDocument): Promise<CachedOutline> 
     if (!Array.isArray(nodes) || truncated) return
     for (const node of nodes) {
       if (truncated) return
-      const title = typeof node?.title === 'string' ? node.title.trim() : ''
+      const title = typeof node?.title === 'string'
+        ? node.title.replace(/[\u0000-\u001f\s]+/g, ' ').trim()
+        : ''
       if (title) {
         if (items.length >= MAX_OUTLINE_ITEMS) {
           truncated = true
@@ -256,7 +269,7 @@ async function getOutlineData(entry: CachedPdfDocument): Promise<CachedOutline> 
         items.push({ title, depth: Math.min(depth, 4), page })
       }
       if (Array.isArray(node?.items) && node.items.length > 0) {
-        await walk(node.items as readonly RawOutlineNode[], depth + 1)
+        await walk(node.items as readonly RawOutlineNode[], title ? depth + 1 : depth)
       }
     }
   }
@@ -288,7 +301,7 @@ async function handleRead(cmd: Extract<PdfWorkerCommand, { kind: 'read' }>): Pro
     }
   }
 
-  const { text, viewport } = await getPageTextData(entry, cmd.page)
+  const { text, viewport } = await getPageTextData(entry, cmd.page, !cmd.visual)
   const outlineData = cmd.outline ? await getOutlineData(entry) : undefined
   const outlineExtra = outlineData
     ? { outline: outlineData.items, ...(outlineData.truncated ? { outlineTruncated: true } : {}) }
@@ -361,19 +374,23 @@ async function handleSearch(cmd: Extract<PdfWorkerCommand, { kind: 'search' }>):
   const resolved = await ensureEntry(cmd.docKey, cmd.bytes)
   if ('cacheMiss' in resolved) return { id: cmd.id, ok: false, cacheMiss: true }
   const { entry } = resolved
-  const pages: { readonly page: number; readonly text: string }[] = []
-  for (let pageNumber = 1; pageNumber <= entry.doc.numPages; pageNumber++) {
-    const data = await getPageTextData(entry, pageNumber)
-    pages.push({ page: pageNumber, text: data.text })
-  }
   const safeLimit = Math.max(1, cmd.limit)
-  const rawMatches = findPageSearchMatches(pages, cmd.query, safeLimit + 1, 60)
-  const truncated = rawMatches.length > safeLimit
+  const targetCount = safeLimit + 1
+  const collected: PdfSearchMatch[] = []
+  for (let pageNumber = 1; pageNumber <= entry.doc.numPages; pageNumber++) {
+    const remaining = targetCount - collected.length
+    if (remaining <= 0) break
+    const data = await getPageTextData(entry, pageNumber)
+    const pageHits = findPageSearchMatches([{ page: pageNumber, text: data.text }], cmd.query, remaining, 60)
+    for (const hit of pageHits) collected.push(hit)
+    if (collected.length >= targetCount) break
+  }
+  const truncated = collected.length > safeLimit
   return {
     id: cmd.id,
     ok: true,
     pages: entry.doc.numPages,
-    matches: truncated ? rawMatches.slice(0, safeLimit) : rawMatches,
+    matches: truncated ? collected.slice(0, safeLimit) : collected,
     truncated,
   }
 }

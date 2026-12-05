@@ -169,6 +169,7 @@ export class ActivityTracker {
       readonly detail?: ActivityStepDetail
       readonly materialId?: string
       readonly page?: number
+      readonly annotationIds?: readonly string[]
       readonly error?: { readonly code?: WorkbenchErrorCode; readonly params?: WorkbenchErrorParams; readonly message?: string }
     },
     mutated?: { readonly createdId?: string; readonly updatedId?: string },
@@ -188,7 +189,11 @@ export class ActivityTracker {
             ...(update?.error?.code !== undefined ? { errorCode: update.error.code } : {}),
             ...(update?.error?.params !== undefined ? { errorParams: update.error.params } : {}),
             ...(update?.error?.message !== undefined ? { errorMessage: update.error.message } : {}),
-            ...(linkedId && !step.annotationIds?.length ? { annotationIds: [linkedId] } : {}),
+            ...(update?.annotationIds !== undefined
+              ? { annotationIds: [...update.annotationIds] }
+              : linkedId && !step.annotationIds?.length
+                ? { annotationIds: [linkedId] }
+                : {}),
           }
         : step
     ))

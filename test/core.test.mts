@@ -1705,6 +1705,39 @@ test('findTextSearchMatches, filterAnnotations extensions, and search activity s
   assert.equal(pageMatches.length, 1)
   assert.match(pageMatches[0]!.snippet, /^…789 Lemma 4 tai…$/)
 
+  // Whitespace-normalized, line-wrap, PDF soft-hyphen, compound-hyphen, and UTF-16 surrogate-safe snippets
+  const wrappedDoc = 'Intro line\nWe prove convergence\n  rate under Lemma  4 and 𝔼[X].\nTail.'
+  const wrappedHits = findTextSearchMatches(wrappedDoc, 'convergence rate', 5, 10)
+  assert.equal(wrappedHits.length, 1)
+  assert.equal(wrappedHits[0]!.line, 2)
+  assert.equal(wrappedHits[0]!.offset, wrappedDoc.indexOf('convergence'))
+
+  const surrogatePrefix = '12345𝔼abcd Lemma 4 efgh𝕏67890'
+  const surrogateHits = findTextSearchMatches(surrogatePrefix, 'lemma 4', 5, 6)
+  assert.equal(surrogateHits.length, 1)
+  assert.equal(surrogateHits[0]!.snippet.isWellFormed(), true)
+  assert.match(surrogateHits[0]!.snippet, /𝔼abcd Lemma 4/)
+
+  const pdfWrapPages = [
+    { page: 1, text: 'We propose algo-\nrithm X and multi-\nhead attention under Lemma  4.\nProve convergence\nbound with 𝔼[X].' },
+  ]
+  const softHyphenHits = findPageSearchMatches(pdfWrapPages, 'propose algorithm X', 5, 12)
+  assert.equal(softHyphenHits.length, 1)
+  assert.equal(softHyphenHits[0]!.page, 1)
+  assert.equal(softHyphenHits[0]!.index, 3)
+
+  const compoundHyphenHits = findPageSearchMatches(pdfWrapPages, 'multi-head attention', 5, 12)
+  assert.equal(compoundHyphenHits.length, 1)
+  assert.equal(compoundHyphenHits[0]!.page, 1)
+
+  const doubleSpacePdfHits = findPageSearchMatches(pdfWrapPages, 'lemma 4', 5, 12)
+  assert.equal(doubleSpacePdfHits.length, 1)
+  assert.equal(doubleSpacePdfHits[0]!.page, 1)
+
+  const wrappedPdfHits = findPageSearchMatches(pdfWrapPages, 'convergence bound', 5, 8)
+  assert.equal(wrappedPdfHits.length, 1)
+  assert.equal(wrappedPdfHits[0]!.snippet.isWellFormed(), true)
+
   const record = emptyRecord()
   const m1 = addMaterial(record, describeFile({ name: 'alpha.pdf', bytes: 100, attachmentId: 'att-a' }))
   const m2 = addMaterial(record, describeFile({ name: 'beta.md', bytes: 80, attachmentId: 'att-b' }))

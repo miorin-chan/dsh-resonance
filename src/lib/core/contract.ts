@@ -200,7 +200,7 @@ export type RunState =
 export type ActivityStepDetail =
   | { readonly kind: 'list-annotations'; readonly codes?: readonly AnnotationCode[]; readonly query?: string; readonly count?: number }
   | { readonly kind: 'list-materials'; readonly count?: number }
-  | { readonly kind: 'read-material'; readonly materialCode: MaterialCode; readonly page?: number }
+  | { readonly kind: 'read-material'; readonly materialCode: string; readonly page?: number }
   | { readonly kind: 'search-materials'; readonly query: string; readonly materialCode?: MaterialCode; readonly matchCount?: number }
   | { readonly kind: 'add-annotation'; readonly createdCode?: AnnotationCode }
   | { readonly kind: 'edit-annotation'; readonly targetCode: string }
@@ -225,7 +225,7 @@ export type ActivityFocus =
   | { readonly kind: 'listing-annotations'; readonly query?: string; readonly annotationIds: readonly string[] }
   | { readonly kind: 'reading-annotations'; readonly codes: readonly AnnotationCode[]; readonly annotationIds: readonly string[] }
   | { readonly kind: 'listing-materials'; readonly annotationIds: readonly string[] }
-  | { readonly kind: 'reading-material'; readonly materialId: string; readonly materialCode: MaterialCode; readonly page?: number; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'reading-material'; readonly materialId?: string; readonly materialCode: string; readonly page?: number; readonly annotationIds: readonly string[] }
   | { readonly kind: 'searching-materials'; readonly query: string; readonly materialId?: string; readonly materialCode?: MaterialCode; readonly annotationIds: readonly string[] }
   | { readonly kind: 'writing-annotation'; readonly annotationIds: readonly string[] }
   | { readonly kind: 'editing-annotation'; readonly targetCode: string; readonly annotationIds: readonly string[] }
