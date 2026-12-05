@@ -1713,3 +1713,127 @@ test('AnnotationNode, EdgesLayer, and AnnotationIndex render and control inline 
   indexPopBtn.props.onClick({ stopPropagation() {} })
   assert.deepEqual(indexPopped, ['a1'])
 })
+
+test('canvas stylesheet refreshes stale content in place and removes on plugin teardown', async () => {
+  const styleBundle = buildSync({
+    entryPoints: [resolve(import.meta.dirname, '../src/client/canvas/canvas-style.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+  })
+  const { STYLE_ATTR, canvasStyles, ensureCanvasStyles, removeCanvasStyles } = await import(
+    `data:text/javascript;base64,${Buffer.from(styleBundle.outputFiles[0].text).toString('base64')}`,
+  )
+
+  assert.equal(STYLE_ATTR, 'data-dsh-resonance-styles')
+
+  const createFakeDoc = () => {
+    const elements: Array<{
+      tagName: string
+      attrs: Map<string, string>
+      textContent: string | null
+      textWrites: number
+      setAttribute(name: string, value: string): void
+      remove(): void
+    }> = []
+    return {
+      elements,
+      head: {
+        appendChild(el: (typeof elements)[number]) {
+          elements.push(el)
+          return el
+        },
+      },
+      createElement(tagName: string) {
+        let text: string | null = ''
+        const el = {
+          tagName,
+          attrs: new Map<string, string>(),
+          textWrites: 0,
+          get textContent() { return text },
+          set textContent(value: string | null) {
+            text = value
+            el.textWrites++
+          },
+          setAttribute(name: string, value: string) {
+            el.attrs.set(name, value)
+          },
+          remove() {
+            const idx = elements.indexOf(el)
+            if (idx >= 0) elements.splice(idx, 1)
+          },
+        }
+        return el
+      },
+      querySelector(selector: string) {
+        if (selector === `style[${STYLE_ATTR}]`) {
+          return elements.find((el) => el.tagName === 'style' && el.attrs.has(STYLE_ATTR)) ?? null
+        }
+        return null
+      },
+    }
+  }
+
+  // (a) ensureCanvasStyles injects once and refreshes stale CSS in place without duplicates
+  const doc = createFakeDoc()
+  ensureCanvasStyles(doc as unknown as Document)
+  assert.equal(doc.elements.length, 1)
+  const injected = doc.elements[0]
+  assert.equal(injected.attrs.get(STYLE_ATTR), '1')
+  assert.equal(injected.textContent, canvasStyles)
+  assert.equal(injected.textWrites, 1)
+
+  // Calling again when content already matches avoids unnecessary rewrite and duplicates
+  ensureCanvasStyles(doc as unknown as Document)
+  assert.equal(doc.elements.length, 1)
+  assert.equal(injected.textWrites, 1)
+
+  // Stale stylesheet content is updated in place without appending a second <style>
+  injected.textContent = '/* stale resonance styles */'
+  assert.equal(injected.textWrites, 2)
+  ensureCanvasStyles(doc as unknown as Document)
+  assert.equal(doc.elements.length, 1)
+  assert.equal(doc.elements[0], injected)
+  assert.equal(injected.textContent, canvasStyles)
+  assert.equal(injected.textWrites, 3)
+
+  // (b) removeCanvasStyles removes the injected element and is safe when absent or null
+  removeCanvasStyles(doc as unknown as Document)
+  assert.equal(doc.elements.length, 0)
+  removeCanvasStyles(doc as unknown as Document)
+  assert.equal(doc.elements.length, 0)
+  removeCanvasStyles(null)
+
+  // Plugin ctx.effect teardown removes the injected stylesheet from document.head
+  const pluginDoc = createFakeDoc()
+  const prevDocument = (globalThis as { document?: unknown }).document
+  ;(globalThis as { document?: unknown }).document = pluginDoc
+  try {
+    ensureCanvasStyles()
+    assert.equal(pluginDoc.elements.length, 1)
+
+    const effects: Array<Promise<unknown> | unknown> = []
+    const teardownCtx = {
+      effect(fn: () => unknown) {
+        effects.push(fn())
+      },
+      locale: {
+        register() { return () => {} },
+        bind() { return (key: string) => key },
+      },
+      remote: { $mount() { return async () => {} } },
+      slots: { inject() { return () => {} }, register() { return () => {} } },
+    }
+    plugin.apply(teardownCtx)
+    const disposers = await Promise.all(effects)
+    assert.equal(pluginDoc.elements.length, 1)
+    for (const dispose of disposers.reverse()) {
+      if (typeof dispose === 'function') await dispose()
+    }
+    assert.equal(pluginDoc.elements.length, 0)
+  } finally {
+    if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document
+    else (globalThis as { document?: unknown }).document = prevDocument
+  }
+})

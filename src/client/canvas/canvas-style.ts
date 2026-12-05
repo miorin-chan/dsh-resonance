@@ -2663,15 +2663,25 @@ body[data-ds-dark-theme] .dsh-resonance-canvas {
 }
 `
 
-const STYLE_ATTR = 'data-dsh-resonance-styles'
+export const STYLE_ATTR = 'data-dsh-resonance-styles'
 
 /** Inject resonance canvas styles once per document head instead of remounting a large inline <style>. */
 export function ensureCanvasStyles(doc?: Document | null): void {
   const targetDoc = doc ?? (typeof document !== 'undefined' ? document : null)
   if (!targetDoc?.head) return
-  if (targetDoc.querySelector(`style[${STYLE_ATTR}]`)) return
+  const existing = targetDoc.querySelector(`style[${STYLE_ATTR}]`)
+  if (existing) {
+    if (existing.textContent !== canvasStyles) existing.textContent = canvasStyles
+    return
+  }
   const el = targetDoc.createElement('style')
   el.setAttribute(STYLE_ATTR, '1')
   el.textContent = canvasStyles
   targetDoc.head.appendChild(el)
+}
+
+/** Remove the injected resonance canvas stylesheet from the document if present. */
+export function removeCanvasStyles(doc?: Document | null): void {
+  const targetDoc = doc ?? (typeof document !== 'undefined' ? document : null)
+  targetDoc?.querySelector(`style[${STYLE_ATTR}]`)?.remove()
 }

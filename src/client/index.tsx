@@ -16,6 +16,7 @@ import { BYTE_LIMIT, PACKAGE, PRESET, type WorkbenchApi } from '../lib/core/cont
 import { WorkbenchError } from '../lib/core/errors.js'
 import { descriptors, NAMESPACE, type WorkbenchRemote } from '../lib/rpc.js'
 import { ResonanceCanvas } from './canvas/ResonanceCanvas.js'
+import { removeCanvasStyles } from './canvas/canvas-style.js'
 import { LABELS, NS, type WorkbenchKey } from './labels.js'
 
 export const inject = ['locale', 'slots', 'remote', 'fileUpload']
@@ -81,6 +82,7 @@ export function apply(ctx: Context): void {
   const translate = ctx.locale.bind(NS)
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort(), 'resonance: client lifetime')
+  ctx.effect(() => () => removeCanvasStyles(typeof document !== 'undefined' ? document : null), 'resonance: canvas styles')
   ctx.effect(() => ctx.locale.register(NS, LABELS), 'resonance: dictionaries')
   ctx.effect(async () => await ctx.remote.$mount({ package: PACKAGE, descriptors }), 'resonance: client remote')
 
