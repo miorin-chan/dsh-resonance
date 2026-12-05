@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads'
 import type {
-  PdfLocateQuoteResult, PdfPageCountResult, PdfPageResult, PdfWorkerCommand, PdfWorkerReply,
+  PdfLocateQuoteResult, PdfPageCountResult, PdfPageResult, PdfSearchResult, PdfWorkerCommand, PdfWorkerReply,
 } from './pdf-worker.js'
 
 export interface PdfWorkerClientOptions {
@@ -14,11 +14,20 @@ export interface PdfWorkerReadOptions {
   readonly docKey: string
   readonly page: number
   readonly visual: boolean
+  readonly outline?: boolean
   readonly loadBytes: () => Promise<Uint8Array>
 }
 
 export interface PdfWorkerPageCountOptions {
   readonly docKey: string
+  readonly outline?: boolean
+  readonly loadBytes: () => Promise<Uint8Array>
+}
+
+export interface PdfWorkerSearchOptions {
+  readonly docKey: string
+  readonly query: string
+  readonly limit: number
   readonly loadBytes: () => Promise<Uint8Array>
 }
 
@@ -35,6 +44,7 @@ export interface PdfWorkerLocateQuoteOptions {
 type WorkerPayload =
   | Omit<Extract<PdfWorkerCommand, { kind: 'read' }>, 'id'>
   | Omit<Extract<PdfWorkerCommand, { kind: 'page-count' }>, 'id'>
+  | Omit<Extract<PdfWorkerCommand, { kind: 'search' }>, 'id'>
   | Omit<Extract<PdfWorkerCommand, { kind: 'locate-quote' }>, 'id'>
 
 const DEFAULT_IDLE_MS = 30_000
@@ -75,7 +85,14 @@ export class PdfWorkerClient {
     return this.enqueue(
       options.docKey,
       options.loadBytes,
-      (bytes) => ({ kind: 'read', docKey: options.docKey, page: options.page, visual: options.visual, ...(bytes ? { bytes } : {}) }),
+      (bytes) => ({
+        kind: 'read',
+        docKey: options.docKey,
+        page: options.page,
+        visual: options.visual,
+        ...(options.outline ? { outline: true } : {}),
+        ...(bytes ? { bytes } : {}),
+      }),
       toPageResult,
       signal,
     )
@@ -85,8 +102,29 @@ export class PdfWorkerClient {
     return this.enqueue(
       options.docKey,
       options.loadBytes,
-      (bytes) => ({ kind: 'page-count', docKey: options.docKey, ...(bytes ? { bytes } : {}) }),
+      (bytes) => ({
+        kind: 'page-count',
+        docKey: options.docKey,
+        ...(options.outline ? { outline: true } : {}),
+        ...(bytes ? { bytes } : {}),
+      }),
       toPageCountResult,
+      signal,
+    )
+  }
+
+  search(options: PdfWorkerSearchOptions, signal: AbortSignal): Promise<PdfSearchResult> {
+    return this.enqueue(
+      options.docKey,
+      options.loadBytes,
+      (bytes) => ({
+        kind: 'search',
+        docKey: options.docKey,
+        query: options.query,
+        limit: options.limit,
+        ...(bytes ? { bytes } : {}),
+      }),
+      toSearchResult,
       signal,
     )
   }
@@ -310,12 +348,29 @@ function toPageResult(reply: Exclude<PdfWorkerReply, { cacheMiss: true }>): PdfP
     ...(reply.imageWidth !== undefined ? { imageWidth: reply.imageWidth } : {}),
     ...(reply.imageHeight !== undefined ? { imageHeight: reply.imageHeight } : {}),
     ...(reply.visualError !== undefined ? { visualError: reply.visualError } : {}),
+    ...(reply.outline !== undefined ? { outline: reply.outline } : {}),
+    ...(reply.outlineTruncated !== undefined ? { outlineTruncated: reply.outlineTruncated } : {}),
   }
 }
 
 function toPageCountResult(reply: Exclude<PdfWorkerReply, { cacheMiss: true }>): PdfPageCountResult {
   if (!reply.ok) return { ok: false, message: reply.message }
-  return { ok: true, pages: reply.pages }
+  return {
+    ok: true,
+    pages: reply.pages,
+    ...(reply.outline !== undefined ? { outline: reply.outline } : {}),
+    ...(reply.outlineTruncated !== undefined ? { outlineTruncated: reply.outlineTruncated } : {}),
+  }
+}
+
+function toSearchResult(reply: Exclude<PdfWorkerReply, { cacheMiss: true }>): PdfSearchResult {
+  if (!reply.ok) return { ok: false, message: reply.message }
+  return {
+    ok: true,
+    pages: reply.pages,
+    matches: reply.matches ?? [],
+    truncated: reply.truncated === true,
+  }
 }
 
 function toLocateQuoteResult(reply: Exclude<PdfWorkerReply, { cacheMiss: true }>): PdfLocateQuoteResult {

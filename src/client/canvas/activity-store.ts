@@ -80,7 +80,7 @@ function sameStepDetail(a: ActivityStepDetail, b: ActivityStepDetail): boolean {
   switch (a.kind) {
     case 'list-annotations': {
       const other = b as Extract<ActivityStepDetail, { kind: 'list-annotations' }>
-      return a.count === other.count && (
+      return a.count === other.count && a.query === other.query && (
         a.codes === other.codes || (Boolean(a.codes && other.codes && sameStringList(a.codes, other.codes)))
       )
     }
@@ -89,6 +89,10 @@ function sameStepDetail(a: ActivityStepDetail, b: ActivityStepDetail): boolean {
     case 'read-material': {
       const other = b as Extract<ActivityStepDetail, { kind: 'read-material' }>
       return a.materialCode === other.materialCode && a.page === other.page
+    }
+    case 'search-materials': {
+      const other = b as Extract<ActivityStepDetail, { kind: 'search-materials' }>
+      return a.query === other.query && a.materialCode === other.materialCode && a.matchCount === other.matchCount
     }
     case 'add-annotation':
       return a.createdCode === (b as Extract<ActivityStepDetail, { kind: 'add-annotation' }>).createdCode

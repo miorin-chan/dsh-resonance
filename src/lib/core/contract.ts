@@ -184,6 +184,12 @@ export interface MaterialSummary {
   readonly backupState?: MaterialBackupState
 }
 
+export interface PdfOutlineEntry {
+  readonly title: string
+  readonly depth: number
+  readonly page: number | null
+}
+
 export type RunFailureCode = 'max-tokens' | 'unfinished' | 'no-tool-calls' | 'session-closed' | 'error'
 
 export type RunState =
@@ -192,9 +198,10 @@ export type RunState =
   | { readonly kind: 'failed'; readonly id: string; readonly code: RunFailureCode; readonly message?: string }
 
 export type ActivityStepDetail =
-  | { readonly kind: 'list-annotations'; readonly codes?: readonly AnnotationCode[]; readonly count?: number }
+  | { readonly kind: 'list-annotations'; readonly codes?: readonly AnnotationCode[]; readonly query?: string; readonly count?: number }
   | { readonly kind: 'list-materials'; readonly count?: number }
   | { readonly kind: 'read-material'; readonly materialCode: MaterialCode; readonly page?: number }
+  | { readonly kind: 'search-materials'; readonly query: string; readonly materialCode?: MaterialCode; readonly matchCount?: number }
   | { readonly kind: 'add-annotation'; readonly createdCode?: AnnotationCode }
   | { readonly kind: 'edit-annotation'; readonly targetCode: string }
   | { readonly kind: 'mark-deletion'; readonly targetCode: string; readonly pending: boolean }
@@ -215,10 +222,11 @@ export interface ActivityStep {
 
 export type ActivityFocus =
   | { readonly kind: 'thinking'; readonly annotationIds: readonly string[] }
-  | { readonly kind: 'listing-annotations'; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'listing-annotations'; readonly query?: string; readonly annotationIds: readonly string[] }
   | { readonly kind: 'reading-annotations'; readonly codes: readonly AnnotationCode[]; readonly annotationIds: readonly string[] }
   | { readonly kind: 'listing-materials'; readonly annotationIds: readonly string[] }
   | { readonly kind: 'reading-material'; readonly materialId: string; readonly materialCode: MaterialCode; readonly page?: number; readonly annotationIds: readonly string[] }
+  | { readonly kind: 'searching-materials'; readonly query: string; readonly materialId?: string; readonly materialCode?: MaterialCode; readonly annotationIds: readonly string[] }
   | { readonly kind: 'writing-annotation'; readonly annotationIds: readonly string[] }
   | { readonly kind: 'editing-annotation'; readonly targetCode: string; readonly annotationIds: readonly string[] }
   | { readonly kind: 'flagging-deletion'; readonly targetCode: string; readonly pending: boolean; readonly annotationIds: readonly string[] }
@@ -279,16 +287,21 @@ export function sameActivityFocus(a: ActivityFocus | null, b: ActivityFocus | nu
   if (!sameIds(a.annotationIds, b.annotationIds)) return false
   switch (a.kind) {
     case 'thinking':
-    case 'listing-annotations':
     case 'listing-materials':
     case 'writing-annotation':
     case 'finishing':
       return true
+    case 'listing-annotations':
+      return a.query === (b as Extract<ActivityFocus, { kind: 'listing-annotations' }>).query
     case 'reading-annotations':
       return sameIds(a.codes, (b as Extract<ActivityFocus, { kind: 'reading-annotations' }>).codes)
     case 'reading-material': {
       const other = b as Extract<ActivityFocus, { kind: 'reading-material' }>
       return a.materialId === other.materialId && a.materialCode === other.materialCode && a.page === other.page
+    }
+    case 'searching-materials': {
+      const other = b as Extract<ActivityFocus, { kind: 'searching-materials' }>
+      return a.query === other.query && a.materialId === other.materialId && a.materialCode === other.materialCode
     }
     case 'editing-annotation':
       return a.targetCode === (b as Extract<ActivityFocus, { kind: 'editing-annotation' }>).targetCode

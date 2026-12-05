@@ -167,6 +167,8 @@ export class ActivityTracker {
     status: 'done' | 'error',
     update?: {
       readonly detail?: ActivityStepDetail
+      readonly materialId?: string
+      readonly page?: number
       readonly error?: { readonly code?: WorkbenchErrorCode; readonly params?: WorkbenchErrorParams; readonly message?: string }
     },
     mutated?: { readonly createdId?: string; readonly updatedId?: string },
@@ -181,6 +183,8 @@ export class ActivityTracker {
             ...step,
             status,
             ...(update?.detail !== undefined ? { detail: update.detail } : {}),
+            ...(update?.materialId !== undefined ? { materialId: update.materialId } : {}),
+            ...(update?.page !== undefined ? { page: update.page } : {}),
             ...(update?.error?.code !== undefined ? { errorCode: update.error.code } : {}),
             ...(update?.error?.params !== undefined ? { errorParams: update.error.params } : {}),
             ...(update?.error?.message !== undefined ? { errorMessage: update.error.message } : {}),

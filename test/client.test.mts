@@ -831,10 +831,24 @@ test('client formatters localize every activity state, run failure, and domain e
   }
   plugin.apply(captureCtx)
   const zh = makeTranslator(labels['dsh-resonance'].zh)
+  const en = makeTranslator(labels['dsh-resonance'].en)
 
   assert.equal(formatMod.formatFocus({ kind: 'thinking', annotationIds: [] }, zh), '思考中…')
   assert.equal(formatMod.formatFocus({ kind: 'reading-material', materialId: 'm1', materialCode: 'M1', page: 3, annotationIds: [] }, zh), '正在阅读 M1 第 3 页')
   assert.equal(formatMod.formatFocus({ kind: 'reading-annotations', codes: ['A1', 'A2'], annotationIds: ['1', '2'] }, zh), '正在查看 A1, A2')
+  assert.equal(formatMod.formatFocus({ kind: 'listing-annotations', query: 'Lemma 4', annotationIds: [] }, zh), '正在搜索批注「Lemma 4」')
+  assert.equal(formatMod.formatFocus({ kind: 'searching-materials', query: 'Lemma 4', annotationIds: [] }, zh), '正在搜索材料「Lemma 4」')
+  assert.equal(formatMod.formatFocus({ kind: 'searching-materials', query: 'Lemma 4', materialId: 'm1', materialCode: 'M1', annotationIds: [] }, zh), '正在 M1 中搜索「Lemma 4」')
+  assert.equal(formatMod.formatFocus({ kind: 'searching-materials', query: 'Lemma 4', materialId: 'm1', materialCode: 'M1', annotationIds: [] }, en), 'Searching M1 for “Lemma 4”')
+  assert.equal(
+    formatMod.formatFocus({ kind: 'searching-materials', query: '0123456789012345678901234567890123456789', annotationIds: [] }, en),
+    'Searching materials for “012345678901234567890123456…”',
+  )
+  assert.equal(formatMod.formatStep({ callId: 's0', tool: 'list_annotations', status: 'running', detail: { kind: 'list-annotations', query: 'ablation' } }, en), 'Searching annotations for “ablation”')
+  assert.equal(formatMod.formatStep({ callId: 's1', tool: 'search_materials', status: 'running', detail: { kind: 'search-materials', query: 'Lemma 4' } }, zh), '正在搜索材料「Lemma 4」')
+  assert.equal(formatMod.formatStep({ callId: 's2', tool: 'search_materials', status: 'done', detail: { kind: 'search-materials', query: 'Lemma 4', matchCount: 3 } }, zh), '搜索「Lemma 4」命中 3 处')
+  assert.equal(formatMod.formatStep({ callId: 's3', tool: 'search_materials', status: 'done', detail: { kind: 'search-materials', query: 'Lemma 4', materialCode: 'M1', matchCount: 2 } }, zh), 'M1 搜索「Lemma 4」命中 2 处')
+  assert.equal(formatMod.formatStep({ callId: 's4', tool: 'search_materials', status: 'done', detail: { kind: 'search-materials', query: 'Lemma 4', materialCode: 'M1', matchCount: 2 } }, en), 'M1: 2 match(es) for “Lemma 4”')
   assert.equal(formatMod.formatStep({ callId: '1', tool: 'add_annotation', status: 'done', detail: { kind: 'add-annotation', createdCode: 'A5' } }, zh), '已新增 A5')
   assert.equal(formatMod.formatStep({ callId: '2', tool: 'finish_response', status: 'done', detail: { kind: 'finish-response' } }, zh), '回应已完成')
   assert.equal(formatMod.formatRunFailure({ kind: 'failed', id: 'r1', code: 'no-tool-calls' }, zh), '模型未调用任何批注工具。')

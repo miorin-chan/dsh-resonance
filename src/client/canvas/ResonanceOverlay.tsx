@@ -29,7 +29,7 @@ export const ModelFocusNode = memo(function ModelFocusNode({
   if (run.kind !== 'running' || !focus) return null
 
   const targets: Box[] = []
-  if ('materialId' in focus) {
+  if ('materialId' in focus && focus.materialId !== undefined) {
     const material = materialsById.get(focus.materialId)
     let box = material?.presentation === 'expanded'
       ? materialBoxes.get(focus.materialId)

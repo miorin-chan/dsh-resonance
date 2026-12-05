@@ -1,7 +1,8 @@
 /** PDF processing runs off the Host event loop in a persistent worker caching parsed documents. */
 import { parentPort } from 'node:worker_threads'
 import { getDocumentProxy, renderPageAsImage } from 'unpdf'
-import type { Rect } from '../core/contract.js'
+import type { PdfOutlineEntry, Rect } from '../core/contract.js'
+import { findPageSearchMatches, type PdfSearchMatch } from '../core/geometry.js'
 import { locatePdfTextItems, type PdfRawTextItem, type PdfViewportInfo } from './anchor-resolve.js'
 
 export interface PdfPageRequest {
@@ -19,11 +20,27 @@ export type PdfPageResult =
       readonly imageWidth?: number
       readonly imageHeight?: number
       readonly visualError?: string
+      readonly outline?: readonly PdfOutlineEntry[]
+      readonly outlineTruncated?: boolean
     }
   | { readonly ok: false; readonly message: string }
 
 export type PdfPageCountResult =
-  | { readonly ok: true; readonly pages: number }
+  | {
+      readonly ok: true
+      readonly pages: number
+      readonly outline?: readonly PdfOutlineEntry[]
+      readonly outlineTruncated?: boolean
+    }
+  | { readonly ok: false; readonly message: string }
+
+export type PdfSearchResult =
+  | {
+      readonly ok: true
+      readonly pages: number
+      readonly matches: readonly PdfSearchMatch[]
+      readonly truncated: boolean
+    }
   | { readonly ok: false; readonly message: string }
 
 export type PdfLocateQuoteResult =
@@ -43,12 +60,22 @@ export type PdfWorkerCommand =
       readonly bytes?: Uint8Array
       readonly page: number
       readonly visual: boolean
+      readonly outline?: boolean
     }
   | {
       readonly kind: 'page-count'
       readonly id: number
       readonly docKey: string
       readonly bytes?: Uint8Array
+      readonly outline?: boolean
+    }
+  | {
+      readonly kind: 'search'
+      readonly id: number
+      readonly docKey: string
+      readonly bytes?: Uint8Array
+      readonly query: string
+      readonly limit: number
     }
   | {
       readonly kind: 'locate-quote'
@@ -75,6 +102,10 @@ export type PdfWorkerReply =
       readonly visualError?: string
       readonly quote?: string
       readonly rects?: readonly Rect[]
+      readonly outline?: readonly PdfOutlineEntry[]
+      readonly outlineTruncated?: boolean
+      readonly matches?: readonly PdfSearchMatch[]
+      readonly truncated?: boolean
     }
   | { readonly id: number; readonly ok: false; readonly cacheMiss: true }
   | {
@@ -86,6 +117,7 @@ export type PdfWorkerReply =
     }
 
 const MAX_WORKER_DOCS = 4
+const MAX_OUTLINE_ITEMS = 200
 
 type DocumentProxy = Awaited<ReturnType<typeof getDocumentProxy>>
 
@@ -95,9 +127,21 @@ interface CachedPageText {
   readonly viewport: PdfViewportInfo
 }
 
+interface CachedOutline {
+  readonly items: readonly PdfOutlineEntry[]
+  readonly truncated: boolean
+}
+
 interface CachedPdfDocument {
   readonly doc: DocumentProxy
   readonly pageTexts: Map<number, CachedPageText>
+  outline?: CachedOutline
+}
+
+interface RawOutlineNode {
+  readonly title?: unknown
+  readonly dest?: unknown
+  readonly items?: unknown
 }
 
 const docs = new Map<string, CachedPdfDocument>()
@@ -168,6 +212,60 @@ function pngDimensions(bytes: Uint8Array): { readonly width: number; readonly he
   return width > 0 && height > 0 ? { width, height } : null
 }
 
+async function resolveOutlinePage(doc: DocumentProxy, dest: unknown): Promise<number | null> {
+  if (!dest) return null
+  try {
+    const resolved = typeof dest === 'string'
+      ? await doc.getDestination(dest)
+      : dest
+    const ref = Array.isArray(resolved) ? resolved[0] : null
+    let cand: number | null = null
+    if (typeof ref === 'number') {
+      cand = ref + 1
+    } else if (ref && typeof ref === 'object') {
+      cand = (await doc.getPageIndex(ref as never)) + 1
+    }
+    return cand !== null && Number.isInteger(cand) && cand >= 1 && cand <= doc.numPages ? cand : null
+  } catch {
+    return null
+  }
+}
+
+async function getOutlineData(entry: CachedPdfDocument): Promise<CachedOutline> {
+  if (entry.outline !== undefined) return entry.outline
+  let raw: unknown
+  try {
+    raw = await entry.doc.getOutline()
+  } catch {
+    raw = null
+  }
+  const items: PdfOutlineEntry[] = []
+  let truncated = false
+
+  async function walk(nodes: readonly RawOutlineNode[] | null | undefined, depth: number): Promise<void> {
+    if (!Array.isArray(nodes) || truncated) return
+    for (const node of nodes) {
+      if (truncated) return
+      const title = typeof node?.title === 'string' ? node.title.trim() : ''
+      if (title) {
+        if (items.length >= MAX_OUTLINE_ITEMS) {
+          truncated = true
+          return
+        }
+        const page = await resolveOutlinePage(entry.doc, node.dest)
+        items.push({ title, depth: Math.min(depth, 4), page })
+      }
+      if (Array.isArray(node?.items) && node.items.length > 0) {
+        await walk(node.items as readonly RawOutlineNode[], depth + 1)
+      }
+    }
+  }
+
+  await walk(raw as readonly RawOutlineNode[] | null | undefined, 0)
+  entry.outline = { items, truncated }
+  return entry.outline
+}
+
 async function handleRead(cmd: Extract<PdfWorkerCommand, { kind: 'read' }>): Promise<{
   readonly reply: PdfWorkerReply
   readonly transfer?: ArrayBuffer[]
@@ -191,9 +289,13 @@ async function handleRead(cmd: Extract<PdfWorkerCommand, { kind: 'read' }>): Pro
   }
 
   const { text, viewport } = await getPageTextData(entry, cmd.page)
+  const outlineData = cmd.outline ? await getOutlineData(entry) : undefined
+  const outlineExtra = outlineData
+    ? { outline: outlineData.items, ...(outlineData.truncated ? { outlineTruncated: true } : {}) }
+    : undefined
 
   if (!cmd.visual) {
-    return { reply: { id: cmd.id, ok: true, pages: entry.doc.numPages, text } }
+    return { reply: { id: cmd.id, ok: true, pages: entry.doc.numPages, text, ...outlineExtra } }
   }
 
   try {
@@ -222,6 +324,7 @@ async function handleRead(cmd: Extract<PdfWorkerCommand, { kind: 'read' }>): Pro
         image,
         imageWidth: dims.width,
         imageHeight: dims.height,
+        ...outlineExtra,
       },
       transfer,
     }
@@ -233,6 +336,7 @@ async function handleRead(cmd: Extract<PdfWorkerCommand, { kind: 'read' }>): Pro
         pages: entry.doc.numPages,
         text,
         visualError: error instanceof Error ? error.message : String(error),
+        ...outlineExtra,
       },
     }
   }
@@ -241,7 +345,37 @@ async function handleRead(cmd: Extract<PdfWorkerCommand, { kind: 'read' }>): Pro
 async function handlePageCount(cmd: Extract<PdfWorkerCommand, { kind: 'page-count' }>): Promise<PdfWorkerReply> {
   const resolved = await ensureEntry(cmd.docKey, cmd.bytes)
   if ('cacheMiss' in resolved) return { id: cmd.id, ok: false, cacheMiss: true }
-  return { id: cmd.id, ok: true, pages: resolved.entry.doc.numPages }
+  const { entry } = resolved
+  if (!cmd.outline) return { id: cmd.id, ok: true, pages: entry.doc.numPages }
+  const outlineData = await getOutlineData(entry)
+  return {
+    id: cmd.id,
+    ok: true,
+    pages: entry.doc.numPages,
+    outline: outlineData.items,
+    ...(outlineData.truncated ? { outlineTruncated: true } : {}),
+  }
+}
+
+async function handleSearch(cmd: Extract<PdfWorkerCommand, { kind: 'search' }>): Promise<PdfWorkerReply> {
+  const resolved = await ensureEntry(cmd.docKey, cmd.bytes)
+  if ('cacheMiss' in resolved) return { id: cmd.id, ok: false, cacheMiss: true }
+  const { entry } = resolved
+  const pages: { readonly page: number; readonly text: string }[] = []
+  for (let pageNumber = 1; pageNumber <= entry.doc.numPages; pageNumber++) {
+    const data = await getPageTextData(entry, pageNumber)
+    pages.push({ page: pageNumber, text: data.text })
+  }
+  const safeLimit = Math.max(1, cmd.limit)
+  const rawMatches = findPageSearchMatches(pages, cmd.query, safeLimit + 1, 60)
+  const truncated = rawMatches.length > safeLimit
+  return {
+    id: cmd.id,
+    ok: true,
+    pages: entry.doc.numPages,
+    matches: truncated ? rawMatches.slice(0, safeLimit) : rawMatches,
+    truncated,
+  }
 }
 
 async function handleLocateQuote(cmd: Extract<PdfWorkerCommand, { kind: 'locate-quote' }>): Promise<PdfWorkerReply> {
@@ -308,6 +442,10 @@ if (parentPort !== null) {
         }
         if (cmd.kind === 'page-count') {
           port.postMessage(await handlePageCount(cmd))
+          return
+        }
+        if (cmd.kind === 'search') {
+          port.postMessage(await handleSearch(cmd))
           return
         }
         port.postMessage(await handleLocateQuote(cmd))

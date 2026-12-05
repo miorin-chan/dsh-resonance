@@ -113,9 +113,10 @@ export const runState = z.discriminatedUnion('kind', [
 ])
 
 export const activityStepDetail = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('list-annotations'), codes: z.array(annotationCode).optional(), count: z.number().int().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal('list-annotations'), codes: z.array(annotationCode).optional(), query: z.string().optional(), count: z.number().int().nonnegative().optional() }),
   z.strictObject({ kind: z.literal('list-materials'), count: z.number().int().nonnegative().optional() }),
   z.strictObject({ kind: z.literal('read-material'), materialCode, page: page.optional() }),
+  z.strictObject({ kind: z.literal('search-materials'), query: z.string(), materialCode: materialCode.optional(), matchCount: z.number().int().nonnegative().optional() }),
   z.strictObject({ kind: z.literal('add-annotation'), createdCode: annotationCode.optional() }),
   z.strictObject({ kind: z.literal('edit-annotation'), targetCode: z.string() }),
   z.strictObject({ kind: z.literal('mark-deletion'), targetCode: z.string(), pending: z.boolean() }),
@@ -137,10 +138,11 @@ export const activityStep = z.strictObject({
 
 export const activityFocus = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('thinking'), annotationIds: z.array(id) }),
-  z.strictObject({ kind: z.literal('listing-annotations'), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('listing-annotations'), query: z.string().optional(), annotationIds: z.array(id) }),
   z.strictObject({ kind: z.literal('reading-annotations'), codes: z.array(annotationCode), annotationIds: z.array(id) }),
   z.strictObject({ kind: z.literal('listing-materials'), annotationIds: z.array(id) }),
   z.strictObject({ kind: z.literal('reading-material'), materialId: id, materialCode, page: page.optional(), annotationIds: z.array(id) }),
+  z.strictObject({ kind: z.literal('searching-materials'), query: z.string(), materialId: id.optional(), materialCode: materialCode.optional(), annotationIds: z.array(id) }),
   z.strictObject({ kind: z.literal('writing-annotation'), annotationIds: z.array(id) }),
   z.strictObject({ kind: z.literal('editing-annotation'), targetCode: z.string(), annotationIds: z.array(id) }),
   z.strictObject({ kind: z.literal('flagging-deletion'), targetCode: z.string(), pending: z.boolean(), annotationIds: z.array(id) }),

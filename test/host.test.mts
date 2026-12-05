@@ -341,7 +341,7 @@ test('idle drains claimed and queued native input and fork ignores inherited inp
   await fixture.close()
 })
 
-test('summon loads rich context, runs all 7 tools with short codes, streams LiveActivity, and settles', async () => {
+test('summon loads rich context, runs all 8 tools with short codes, streams LiveActivity, and settles', async () => {
   const fixture = workbench()
   await fixture.preStep([native({ type: 'file', attachment: fixture.file }, { type: 'image', attachment: fixture.image }, textPart('Check heading'))])
   const a1 = (await fixture.readRecord()).annotations[0]
@@ -361,13 +361,18 @@ test('summon loads rich context, runs all 7 tools with short codes, streams Live
   fixture.streamFrame({ type: 'chunk', attemptId: 'att', revision: 1, index: 0, time: 1, chunk: { type: 'reasoning-delta', index: 0, text: 'Examining A1 and M1.' } })
   assert.equal(fixture.host.activity.snapshot(fixture.agent.id).reasoning, 'Examining A1 and M1.')
 
-  // All 7 tools have valid JSON schemas and accept short codes
-  assert.equal(fixture.tools.size, 7)
+  // All 8 tools have valid JSON schemas and accept short codes
+  assert.equal(fixture.tools.size, 8)
   const listMat = await fixture.tools.get('list_materials')!.execute({}, fixture.exec('c1')) as any
   assert.equal(listMat.items[0].code, 'M1')
 
   const readMd = await fixture.tools.get('read_material')!.execute({ materialId: 'M1' }, fixture.exec('c2')) as any
   assert.equal(readMd.text, '# Hello World!')
+
+  const searchMd = await fixture.tools.get('search_materials')!.execute({ query: 'hello', materialId: 'M1' }, fixture.exec('c2s')) as any
+  assert.equal(searchMd.matches.length, 1)
+  assert.equal(searchMd.matches[0].code, 'M1')
+  assert.equal(searchMd.matches[0].offset, 2)
 
   const readImg = await fixture.tools.get('read_material')!.execute({ materialId: 'M2' }, fixture.exec('c3')) as any
   assert.equal(readImg.imageAttached, true)
@@ -404,8 +409,9 @@ test('summon loads rich context, runs all 7 tools with short codes, streams Live
   const live = fixture.host.activity.snapshot(fixture.agent.id)
   assert.deepEqual(live.turnCreatedIds, [added.id])
   assert.deepEqual(live.turnUpdatedIds, [added.id])
-  assert.equal(live.steps.length, 8)
-  assert.deepEqual(live.steps[4]?.detail, { kind: 'add-annotation', createdCode: 'A2' })
+  assert.equal(live.steps.length, 9)
+  assert.deepEqual(live.steps[2]?.detail, { kind: 'search-materials', query: 'hello', materialCode: 'M1', matchCount: 1 })
+  assert.deepEqual(live.steps[5]?.detail, { kind: 'add-annotation', createdCode: 'A2' })
   assert.deepEqual(live.steps.at(-1)?.detail, { kind: 'finish-response' })
 
   fixture.turnEnd({ kind: 'completed' })
@@ -2213,5 +2219,212 @@ test('presentAnnotation persists inline state without altering revision, preserv
   assert.equal(poppedHub.presentation, undefined)
   assert.equal('presentation' in poppedHub, false)
 
+  await fixture.close()
+})
+
+function buildTwoPagePdfWithOutline(page1Text: string, page2Text: string): Uint8Array {
+  const escapePdfText = (s: string) => s.replace(/([()\\])/g, '\\$1')
+  const stream1 = `BT /F1 18 Tf 72 720 Td (${escapePdfText(page1Text)}) Tj ET`
+  const stream2 = `BT /F1 18 Tf 72 720 Td (${escapePdfText(page2Text)}) Tj ET`
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `6 0 obj\n<< /Length ${Buffer.byteLength(stream1, 'latin1')} >>\nstream\n${stream1}\nendstream\nendobj\n`,
+    `7 0 obj\n<< /Length ${Buffer.byteLength(stream2, 'latin1')} >>\nstream\n${stream2}\nendstream\nendobj\n`,
+    '8 0 obj\n<< /Type /Outlines /First 9 0 R /Last 10 0 R /Count 2 >>\nendobj\n',
+    '9 0 obj\n<< /Title (1. Introduction) /Parent 8 0 R /Next 10 0 R /Dest [3 0 R /XYZ 0 792 null] >>\nendobj\n',
+    '10 0 obj\n<< /Title (2. Appendix Proof) /Parent 8 0 R /Prev 9 0 R /Dest [4 0 R /XYZ 0 792 null] >>\nendobj\n',
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = [0]
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'latin1'))
+    pdf += obj
+  }
+  const xrefOffset = Buffer.byteLength(pdf, 'latin1')
+  pdf += `xref\n0 ${objects.length + 1}\n`
+  pdf += '0000000000 65535 f \n'
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+  return Uint8Array.from(Buffer.from(pdf, 'latin1'))
+}
+
+test('search_materials, PDF outline discovery, and filtered list_annotations handle valid, cached, degraded, and rejected calls', async () => {
+  const fixture = workbench()
+  const mdPath = join(fixture.cwd!, 'summary.md')
+  writeFileSync(mdPath, '# Overview\nSee Lemma 4 for the convergence bound.\nSecond Lemma 4 reference.\n')
+  const pdfPath = join(fixture.cwd!, 'paper.pdf')
+  writeFileSync(pdfPath, buildTwoPagePdfWithOutline('Introduction mentions Lemma 4 briefly', 'Appendix Proof of Lemma 4 completed'))
+  const missingPdfPath = join(fixture.cwd!, 'missing.pdf')
+  writeFileSync(missingPdfPath, buildTwoPagePdf('Gone page one', 'Gone page two'))
+
+  await fixture.preStep([native(
+    textPart('Check @summary.md and @paper.pdf and @missing.pdf'),
+    { type: 'image', attachment: fixture.image },
+  )])
+
+  const initial = await fixture.readRecord()
+  // explicitPart (image) is M1, then @summary.md = M2, @paper.pdf = M3, @missing.pdf = M4
+  assert.deepEqual(initial.materials.map((m) => [m.code, m.name]), [
+    ['M1', 'figure.png'],
+    ['M2', 'summary.md'],
+    ['M3', 'paper.pdf'],
+    ['M4', 'missing.pdf'],
+  ])
+  const m1Img = initial.materials[0]!
+  const m2Md = initial.materials[1]!
+  const m3Pdf = initial.materials[2]!
+  const m4Missing = initial.materials[3]!
+  fixture.markMissing(m4Missing.attachmentId)
+
+  // Add anchored and model annotations to exercise list_annotations filtering
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'add',
+    annotation: {
+      text: 'User note on convergence bound',
+      replyTo: [],
+      anchor: { kind: 'text', materialId: m2Md.id, start: 15, end: 22, quote: 'Lemma 4' },
+    },
+  }, signal)
+
+  const beforeSummon = await fixture.readRecord()
+  const a1 = beforeSummon.annotations[0]!
+
+  // Calling search_materials outside an active summon rejects with no-active-response
+  await assert.rejects(
+    fixture.tools.get('search_materials')!.execute({ query: 'Lemma 4' }, fixture.exec('c-idle')),
+    { code: 'no-active-response' },
+  )
+
+  await fixture.host.summon(fixture.agent.id, [a1.id], signal)
+  const [summon] = fixture.agent.inbox.nextTurn.splice(0, 1)
+  await fixture.preStep([summon], () => ({ kind: 'enter', messages: [summon] }))
+
+  // 1. list_materials with default outline=false does zero attachment reads
+  fixture.rejectGlobalReads(true)
+  const fastList = await fixture.tools.get('list_materials')!.execute({}, fixture.exec('c-list-fast')) as any
+  assert.equal(fastList.items.length, 4)
+  assert.equal('outline' in fastList.items[2], false)
+  assert.equal('pages' in fastList.items[2], false)
+  fixture.rejectGlobalReads(false)
+
+  // 2. list_materials with outline=true resolves PDF pages + outline and degrades missing PDF gracefully
+  const outlinedList = await fixture.tools.get('list_materials')!.execute({ outline: true }, fixture.exec('c-list-outline')) as any
+  assert.equal(outlinedList.items[2].pages, 2)
+  assert.deepEqual(outlinedList.items[2].outline, [
+    { title: '1. Introduction', depth: 0, page: 1 },
+    { title: '2. Appendix Proof', depth: 0, page: 2 },
+  ])
+  assert.equal(outlinedList.items[3].missing, true)
+
+  // 3. read_material respects outline flag (false omits, true returns cached outline)
+  const readNoOutline = await fixture.tools.get('read_material')!.execute({ materialId: 'M3', page: 1 }, fixture.exec('c-read-plain')) as any
+  assert.equal('outline' in readNoOutline, false)
+  const readWithOutline = await fixture.tools.get('read_material')!.execute({ materialId: 'M3', page: 2, outline: true }, fixture.exec('c-read-outline')) as any
+  assert.deepEqual(readWithOutline.outline, [
+    { title: '1. Introduction', depth: 0, page: 1 },
+    { title: '2. Appendix Proof', depth: 0, page: 2 },
+  ])
+
+  // 4. search_materials across all materials finds Markdown + PDF matches, skips image, reports missing M4
+  const searchAll = await fixture.tools.get('search_materials')!.execute({ query: 'lemma 4' }, fixture.exec('c-search-all')) as any
+  assert.equal(searchAll.truncated, false)
+  assert.equal(searchAll.matches.length, 4)
+  assert.equal(searchAll.matches[0].code, 'M2')
+  assert.equal(searchAll.matches[0].line, 2)
+  assert.equal(searchAll.matches[0].offset, 15)
+  assert.equal(searchAll.matches[1].code, 'M2')
+  assert.equal(searchAll.matches[1].line, 3)
+  assert.equal(searchAll.matches[2].code, 'M3')
+  assert.equal(searchAll.matches[2].page, 1)
+  assert.equal(searchAll.matches[3].code, 'M3')
+  assert.equal(searchAll.matches[3].page, 2)
+  assert.deepEqual(searchAll.skipped, [{ materialId: m4Missing.id, code: 'M4', reason: 'missing-source' }])
+
+  // Limit truncation across materials
+  const searchLimited = await fixture.tools.get('search_materials')!.execute({ query: 'lemma 4', limit: 2 }, fixture.exec('c-search-limit')) as any
+  assert.equal(searchLimited.matches.length, 2)
+  assert.equal(searchLimited.truncated, true)
+
+  // Scoped PDF search reuses cached worker document without extra global reads and records focus + jump page
+  fixture.rejectGlobalReads(true)
+  const searchPdfCached = await fixture.tools.get('search_materials')!.execute({ query: 'appendix proof', materialId: 'M3' }, fixture.exec('c-search-pdf')) as any
+  fixture.rejectGlobalReads(false)
+  assert.equal(searchPdfCached.matches.length, 1)
+  assert.equal(searchPdfCached.matches[0].page, 2)
+  assert.equal(searchPdfCached.truncated, false)
+
+  const searchStep = fixture.host.activity.snapshot(fixture.agent.id).steps.find((s) => s.callId === 'c-search-pdf')
+  assert.equal(searchStep?.status, 'done')
+  assert.equal(searchStep?.materialId, m3Pdf.id)
+  assert.equal(searchStep?.page, 2)
+  assert.deepEqual(searchStep?.detail, { kind: 'search-materials', query: 'appendix proof', materialCode: 'M3', matchCount: 1 })
+
+  // Scoped image search reports unsearchable-format without failing
+  const searchImg = await fixture.tools.get('search_materials')!.execute({ query: 'anything', materialId: 'M1' }, fixture.exec('c-search-img')) as any
+  assert.deepEqual(searchImg.matches, [])
+  assert.equal(searchImg.truncated, false)
+  assert.deepEqual(searchImg.skipped, [{ materialId: m1Img.id, code: 'M1', reason: 'unsearchable-format' }])
+
+  // Rejected search_materials inputs
+  await assert.rejects(
+    fixture.tools.get('search_materials')!.execute({ query: '   ' }, fixture.exec('c-search-blank')),
+    /Query must not be blank/,
+  )
+  await assert.rejects(
+    fixture.tools.get('search_materials')!.execute({ query: 'lemma', limit: 0 }, fixture.exec('c-search-lim0')),
+  )
+  await assert.rejects(
+    fixture.tools.get('search_materials')!.execute({ query: 'lemma', limit: 51 }, fixture.exec('c-search-lim51')),
+  )
+  await assert.rejects(
+    fixture.tools.get('search_materials')!.execute({ query: 'lemma', materialId: 'M99' }, fixture.exec('c-search-m99')),
+    { code: 'material-not-found' },
+  )
+  const badSearchStep = fixture.host.activity.snapshot(fixture.agent.id).steps.find((s) => s.callId === 'c-search-m99')
+  assert.equal(badSearchStep?.status, 'error')
+  assert.equal(badSearchStep?.errorCode, 'material-not-found')
+
+  // 5. Model adds a PDF annotation and marks one pending deletion, then filters list_annotations
+  const modelPdfNote = await fixture.tools.get('add_annotation')!.execute({
+    text: 'Proof verified in appendix',
+    replyTo: ['A1'],
+    anchor: { kind: 'pdf-text', materialId: 'M3', page: 2, quote: 'Appendix Proof of Lemma 4' },
+  }, fixture.exec('c-add-m3')) as any
+  await fixture.tools.get('mark_annotation_for_deletion')!.execute({
+    id: modelPdfNote.code,
+    revision: 1,
+    pending: true,
+  }, fixture.exec('c-flag-m3'))
+
+  const byMaterial = await fixture.tools.get('list_annotations')!.execute({ materialId: 'M3' }, fixture.exec('c-la-m3')) as any
+  assert.deepEqual(byMaterial.items.map((i: any) => i.code), [modelPdfNote.code])
+
+  const byAuthorAndQuery = await fixture.tools.get('list_annotations')!.execute({ author: 'user', query: 'convergence' }, fixture.exec('c-la-q')) as any
+  assert.deepEqual(byAuthorAndQuery.items.map((i: any) => i.code), ['A2'])
+
+  const byPending = await fixture.tools.get('list_annotations')!.execute({ pendingDeletion: true }, fixture.exec('c-la-pd')) as any
+  assert.deepEqual(byPending.items.map((i: any) => i.code), [modelPdfNote.code])
+
+  const paged = await fixture.tools.get('list_annotations')!.execute({ pendingDeletion: false, offset: 0, limit: 1 }, fixture.exec('c-la-page')) as any
+  assert.equal(paged.items.length, 1)
+  assert.equal(paged.nextOffset, 1)
+
+  // Rejected list_annotations filters
+  await assert.rejects(
+    fixture.tools.get('list_annotations')!.execute({ materialId: 'M99' }, fixture.exec('c-la-badmat')),
+    { code: 'material-not-found' },
+  )
+  await assert.rejects(
+    fixture.tools.get('list_annotations')!.execute({ query: '   ' }, fixture.exec('c-la-blankq')),
+    /Query must not be blank/,
+  )
+
+  fixture.turnEnd({ kind: 'completed' })
   await fixture.close()
 })

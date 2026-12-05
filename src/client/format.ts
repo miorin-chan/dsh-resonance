@@ -81,12 +81,19 @@ export function formatInputError(error: InputFailure, t: Translate): string {
   return parts.join(' ')
 }
 
+function clipQuery(query: string, max = 28): string {
+  const normalized = query.replace(/\s+/g, ' ').trim()
+  return normalized.length <= max ? normalized : `${normalized.slice(0, max - 1)}…`
+}
+
 export function formatFocus(focus: ActivityFocus, t: Translate): string {
   switch (focus.kind) {
     case 'thinking':
       return t('thinking')
     case 'listing-annotations':
-      return t('stepListingAnnotations')
+      return focus.query
+        ? t('stepSearchingAnnotations', { query: clipQuery(focus.query) })
+        : t('stepListingAnnotations')
     case 'reading-annotations':
       return t('stepReadingAnnotations', { codes: focus.codes.slice(0, 4).join(', ') })
     case 'listing-materials':
@@ -95,6 +102,10 @@ export function formatFocus(focus: ActivityFocus, t: Translate): string {
       return focus.page !== undefined
         ? t('stepReadingMaterialPage', { code: focus.materialCode, page: focus.page })
         : t('stepReadingMaterial', { code: focus.materialCode })
+    case 'searching-materials':
+      return focus.materialCode
+        ? t('stepSearchingMaterial', { code: focus.materialCode, query: clipQuery(focus.query) })
+        : t('stepSearchingMaterials', { query: clipQuery(focus.query) })
     case 'writing-annotation':
       return t('stepWritingAnnotation')
     case 'editing-annotation':
@@ -117,8 +128,11 @@ export function formatStep(step: ActivityStep, t: Translate): string {
       if (step.status === 'done' && detail.count !== undefined) {
         return t('stepListedAnnotations', { count: detail.count })
       }
-      return detail.codes?.length
-        ? t('stepReadingAnnotations', { codes: detail.codes.slice(0, 4).join(', ') })
+      if (detail.codes?.length) {
+        return t('stepReadingAnnotations', { codes: detail.codes.slice(0, 4).join(', ') })
+      }
+      return detail.query
+        ? t('stepSearchingAnnotations', { query: clipQuery(detail.query) })
         : t('stepListingAnnotations')
     case 'list-materials':
       return step.status === 'done' && detail.count !== undefined
@@ -133,6 +147,17 @@ export function formatStep(step: ActivityStep, t: Translate): string {
       return detail.page !== undefined
         ? t('stepReadingMaterialPage', { code: detail.materialCode, page: detail.page })
         : t('stepReadingMaterial', { code: detail.materialCode })
+    case 'search-materials': {
+      const q = clipQuery(detail.query)
+      if (step.status === 'done' && detail.matchCount !== undefined) {
+        return detail.materialCode
+          ? t('stepSearchedMaterial', { code: detail.materialCode, count: detail.matchCount, query: q })
+          : t('stepSearchedMaterials', { count: detail.matchCount, query: q })
+      }
+      return detail.materialCode
+        ? t('stepSearchingMaterial', { code: detail.materialCode, query: q })
+        : t('stepSearchingMaterials', { query: q })
+    }
     case 'add-annotation':
       return detail.createdCode
         ? t('stepAddedAnnotation', { code: detail.createdCode })

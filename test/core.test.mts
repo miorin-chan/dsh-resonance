@@ -21,7 +21,7 @@ import {
   clampZoom, computePdfCanvasDimensions, computePdfPageLayout, computePdfPageVisibility,
   computePdfProgressivePreviewDimensions, cubicEdgeGeometry,
   cubicEdgePath, descendantIdsOf, effectivePdfRenderZoom, filterAnnotations, findPageSearchMatches,
-  findTextAnchorMatch, findUpstreamMaterialAnchorAnnotation, fitBoundsCamera, focusNearestMaterialCamera,
+  findTextAnchorMatch, findTextSearchMatches, findUpstreamMaterialAnchorAnnotation, fitBoundsCamera, focusNearestMaterialCamera,
   focusTopReadableCamera, focusWorldPoint, gridStepForZoom, lineageOf,
   PDF_MAX_CANVAS_AXIS, PDF_MAX_CANVAS_PIXELS, PDF_PROGRESSIVE_PASS_MIN_PIXELS, screenToWorld, shouldMountPdfTextLayer,
   shouldRenderAnnotationBody, shouldRenderPdfBitmap, shouldRenderPdfTextLayer, snapToDevicePixel, zoomAtPoint,
@@ -1683,4 +1683,151 @@ test('inline annotation presentation resolves fan-out, chains, diamonds, fallbac
   assert.equal(resolveInlinePresentation(record.materials, record.annotations).effectivelyInlinedIds.has(soleProxyNote.id), false)
   presentMaterial(record, m2.id, 'collapsed')
   assert.equal(resolveInlinePresentation(record.materials, record.annotations).effectivelyInlinedIds.has(soleProxyNote.id), true)
+})
+
+test('findTextSearchMatches, filterAnnotations extensions, and search activity schema validate valid and rejected inputs', () => {
+  const doc = '# Intro\nFirst Lemma 4 statement here.\n\nSecond line with lemma 4 proof details.\nThird LEMMA 4 mention.'
+  const matches = findTextSearchMatches(doc, 'lemma 4', 10, 12)
+  assert.equal(matches.length, 3)
+  assert.equal(matches[0]!.line, 2)
+  assert.equal(doc.slice(matches[0]!.offset, matches[0]!.offset + 7), 'Lemma 4')
+  assert.match(matches[0]!.snippet, /^….*Lemma 4.*…$/)
+  assert.equal(matches[1]!.line, 4)
+  assert.equal(doc.slice(matches[1]!.offset, matches[1]!.offset + 7), 'lemma 4')
+  assert.equal(matches[2]!.line, 5)
+  assert.equal(doc.slice(matches[2]!.offset, matches[2]!.offset + 7), 'LEMMA 4')
+
+  assert.equal(findTextSearchMatches(doc, 'lemma 4', 2, 12).length, 2)
+  assert.deepEqual(findTextSearchMatches(doc, '   ', 10), [])
+  assert.deepEqual(findTextSearchMatches(doc, 'lemma 4', 0), [])
+
+  const pageMatches = findPageSearchMatches([{ page: 1, text: '0123456789012345678901234567890123456789 Lemma 4 tail' }], 'lemma 4', 5, 4)
+  assert.equal(pageMatches.length, 1)
+  assert.match(pageMatches[0]!.snippet, /^…789 Lemma 4 tai…$/)
+
+  const record = emptyRecord()
+  const m1 = addMaterial(record, describeFile({ name: 'alpha.pdf', bytes: 100, attachmentId: 'att-a' }))
+  const m2 = addMaterial(record, describeFile({ name: 'beta.md', bytes: 80, attachmentId: 'att-b' }))
+  const a1 = addAnnotation(record, { text: 'Alpha claim', replyTo: [], anchor: { kind: 'article', materialId: m1.id } }, 'user', { now: 1 })
+  const a2 = addAnnotation(record, { text: 'Alpha rebuttal', replyTo: [a1.id], anchor: { kind: 'article', materialId: m1.id } }, 'model', { now: 2 })
+  a2.pendingDeletion = true
+  const a3 = addAnnotation(record, { text: 'Beta claim', replyTo: [], anchor: { kind: 'article', materialId: m2.id } }, 'model', { now: 3 })
+  const a4 = addAnnotation(record, insight('Standalone alpha note'), 'user', { now: 4 })
+  const matsById = new Map(record.materials.map((m) => [m.id, m]))
+
+  assert.deepEqual(
+    filterAnnotations(record.annotations, { materialId: m1.id, materialsById: matsById }).map((a) => a.id),
+    [a1.id, a2.id],
+  )
+  assert.deepEqual(
+    filterAnnotations(record.annotations, { materialId: m1.id, pendingDeletion: true, materialsById: matsById }).map((a) => a.id),
+    [a2.id],
+  )
+  assert.deepEqual(
+    filterAnnotations(record.annotations, { materialId: m1.id, pendingDeletion: false, query: 'alpha', materialsById: matsById }).map((a) => a.id),
+    [a1.id],
+  )
+  assert.deepEqual(
+    filterAnnotations(record.annotations, { filter: 'model', pendingDeletion: false, materialsById: matsById }).map((a) => a.id),
+    [a3.id],
+  )
+  assert.equal(a4.anchor, null)
+
+  // sameActivityFocus compares query and optional material fields
+  assert.equal(
+    sameActivityFocus(
+      { kind: 'listing-annotations', query: 'alpha', annotationIds: [] },
+      { kind: 'listing-annotations', query: 'alpha', annotationIds: [] },
+    ),
+    true,
+  )
+  assert.equal(
+    sameActivityFocus(
+      { kind: 'listing-annotations', query: 'alpha', annotationIds: [] },
+      { kind: 'listing-annotations', query: 'beta', annotationIds: [] },
+    ),
+    false,
+  )
+  const matUuid = randomUUID()
+  assert.equal(
+    sameActivityFocus(
+      { kind: 'searching-materials', query: 'lemma', materialId: matUuid, materialCode: 'M1', annotationIds: [] },
+      { kind: 'searching-materials', query: 'lemma', materialId: matUuid, materialCode: 'M1', annotationIds: [] },
+    ),
+    true,
+  )
+  assert.equal(
+    sameActivityFocus(
+      { kind: 'searching-materials', query: 'lemma', materialId: matUuid, materialCode: 'M1', annotationIds: [] },
+      { kind: 'searching-materials', query: 'lemma', annotationIds: [] },
+    ),
+    false,
+  )
+
+  // watchEvent schema accepts valid search activity and rejects malformed fields
+  const runId = randomUUID()
+  assert.equal(
+    watchEvent.safeParse({
+      kind: 'session',
+      activity: {
+        run: { kind: 'running', id: runId },
+        reasoning: '',
+        focus: { kind: 'searching-materials', query: 'lemma', materialId: matUuid, materialCode: 'M1', annotationIds: [] },
+        steps: [
+          {
+            callId: 'c1',
+            tool: 'search_materials',
+            status: 'done',
+            detail: { kind: 'search-materials', query: 'lemma', materialCode: 'M1', matchCount: 3 },
+            materialId: matUuid,
+            page: 2,
+          },
+          {
+            callId: 'c2',
+            tool: 'list_annotations',
+            status: 'running',
+            detail: { kind: 'list-annotations', query: 'proof' },
+          },
+        ],
+        turnCreatedIds: [],
+        turnUpdatedIds: [],
+      },
+    }).success,
+    true,
+  )
+  assert.equal(
+    watchEvent.safeParse({
+      kind: 'session',
+      activity: {
+        run: { kind: 'running', id: runId },
+        reasoning: '',
+        focus: { kind: 'searching-materials', query: 'lemma', materialCode: 'BAD', annotationIds: [] },
+        steps: [],
+        turnCreatedIds: [],
+        turnUpdatedIds: [],
+      },
+    }).success,
+    false,
+  )
+  assert.equal(
+    watchEvent.safeParse({
+      kind: 'session',
+      activity: {
+        run: { kind: 'running', id: runId },
+        reasoning: '',
+        focus: null,
+        steps: [
+          {
+            callId: 'c1',
+            tool: 'search_materials',
+            status: 'done',
+            detail: { kind: 'search-materials', query: 'lemma', matchCount: -1 },
+          },
+        ],
+        turnCreatedIds: [],
+        turnUpdatedIds: [],
+      },
+    }).success,
+    false,
+  )
 })

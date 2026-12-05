@@ -848,14 +848,22 @@ export interface PdfSearchMatch {
   readonly snippet: string
 }
 
+export interface TextSearchMatch {
+  readonly offset: number
+  readonly line: number
+  readonly snippet: string
+}
+
 export function findPageSearchMatches(
   pages: readonly { readonly page: number; readonly text: string }[],
   query: string,
   limit = 200,
+  contextChars = 24,
 ): readonly PdfSearchMatch[] {
   const trimmed = query.trim()
   if (!trimmed || limit <= 0) return []
   const needle = trimmed.toLowerCase()
+  const pad = Math.max(0, contextChars)
   const matches: PdfSearchMatch[] = []
   for (const entry of pages) {
     const lower = entry.text.toLowerCase()
@@ -863,14 +871,50 @@ export function findPageSearchMatches(
     while (pos <= lower.length - needle.length) {
       const idx = lower.indexOf(needle, pos)
       if (idx < 0) break
-      const start = Math.max(0, idx - 24)
-      const end = Math.min(entry.text.length, idx + trimmed.length + 24)
+      const start = Math.max(0, idx - pad)
+      const end = Math.min(entry.text.length, idx + trimmed.length + pad)
       const rawSnippet = entry.text.slice(start, end).replace(/\s+/g, ' ').trim()
       const snippet = `${start > 0 ? '…' : ''}${rawSnippet}${end < entry.text.length ? '…' : ''}`
       matches.push({ page: entry.page, index: idx, snippet })
       if (matches.length >= limit) return matches
       pos = idx + Math.max(1, needle.length)
     }
+  }
+  return matches
+}
+
+export function findTextSearchMatches(
+  source: string,
+  query: string,
+  limit = 50,
+  contextChars = 60,
+): readonly TextSearchMatch[] {
+  const trimmed = query.trim()
+  if (!trimmed || limit <= 0) return []
+  const needle = trimmed.toLowerCase()
+  const lower = source.toLowerCase()
+  const pad = Math.max(0, contextChars)
+  const matches: TextSearchMatch[] = []
+  let pos = 0
+  let linePos = 0
+  let currentLine = 1
+  while (pos <= lower.length - needle.length) {
+    const idx = lower.indexOf(needle, pos)
+    if (idx < 0) break
+    while (linePos < idx) {
+      const nl = source.indexOf('\n', linePos)
+      if (nl < 0 || nl >= idx) break
+      currentLine++
+      linePos = nl + 1
+    }
+    linePos = idx
+    const start = Math.max(0, idx - pad)
+    const end = Math.min(source.length, idx + trimmed.length + pad)
+    const rawSnippet = source.slice(start, end).replace(/\s+/g, ' ').trim()
+    const snippet = `${start > 0 ? '…' : ''}${rawSnippet}${end < source.length ? '…' : ''}`
+    matches.push({ offset: idx, line: currentLine, snippet })
+    if (matches.length >= limit) return matches
+    pos = idx + Math.max(1, needle.length)
   }
   return matches
 }
@@ -882,6 +926,8 @@ export function filterAnnotations(
   options: {
     readonly query?: string
     readonly filter?: AnnotationFilter
+    readonly materialId?: string
+    readonly pendingDeletion?: boolean
     readonly turnIds?: ReadonlySet<string>
     readonly inlinedIds?: ReadonlySet<string>
     readonly materialsById?: ReadonlyMap<string, { readonly code: string; readonly name: string }>
@@ -895,6 +941,8 @@ export function filterAnnotations(
     if (filter === 'pending-deletion' && !item.pendingDeletion) return false
     if (filter === 'turn' && !options.turnIds?.has(item.id)) return false
     if (filter === 'inlined' && !options.inlinedIds?.has(item.id)) return false
+    if (options.materialId !== undefined && item.anchor?.materialId !== options.materialId) return false
+    if (options.pendingDeletion !== undefined && item.pendingDeletion !== options.pendingDeletion) return false
     if (!needle) return true
 
     if (item.code.toLowerCase().includes(needle)) return true

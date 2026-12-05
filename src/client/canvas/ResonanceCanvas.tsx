@@ -330,7 +330,7 @@ const FocusActiveButton = memo(function FocusActiveButton({
       if (b) return [b]
     }
     if (run.kind === 'running' && focus) {
-      if ('materialId' in focus) {
+      if ('materialId' in focus && focus.materialId !== undefined) {
         const mat = materialsById.get(focus.materialId)
         let b = mat?.presentation === 'expanded'
           ? materialBoxes.get(mat.id)

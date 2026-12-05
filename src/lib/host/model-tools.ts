@@ -4,8 +4,9 @@ import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
-import { MAX_QUOTE, MAX_TEXT, sameAnchor, type Anchor, type Annotation, type AnnotationInput } from '../core/contract.js'
+import { MAX_QUOTE, MAX_TEXT, sameAnchor, type Anchor, type Annotation, type AnnotationInput, type MaterialCode, type MaterialFormat } from '../core/contract.js'
 import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
+import { filterAnnotations, findTextSearchMatches } from '../core/geometry.js'
 import {
   addAnnotation, editAnnotation, markAnnotationDeletion, resolveAnnotation, resolveMaterial,
 } from '../core/graph.js'
@@ -13,17 +14,28 @@ import { refId, refIds, type StoredMaterial, type WorkbenchRecord } from '../cor
 import { MATERIAL_SOURCE } from '../core/turn.js'
 import { resolveTextQuoteSpan } from './anchor-resolve.js'
 import { readOriginal } from './materials.js'
-import type { PdfPageResult } from './pdf-worker.js'
+import type { PdfPageResult, PdfSearchResult } from './pdf-worker.js'
 import type { WorkbenchHost } from './workbench-host.js'
 
 const offset = z.number().int().min(0).default(0)
 const revision = z.number().int().positive()
 const pagination = { offset, limit: z.number().int().min(1).max(64).default(12) }
+const nonBlankQuery = z.string().min(1).max(200)
+  .refine((value) => value.trim().length > 0, 'Query must not be blank.')
 const readInput = z.strictObject({
   materialId: refId,
   page: z.number().int().positive().default(1),
   offset,
   visual: z.boolean().default(false),
+  outline: z.boolean().default(false)
+    .describe('Set true on a PDF to include its table-of-contents outline with 1-based page numbers.'),
+})
+const searchMaterialsInput = z.strictObject({
+  query: nonBlankQuery.describe('Case-insensitive substring or phrase to find.'),
+  materialId: refId.optional()
+    .describe('Optional material code (M1) or ID to restrict the search to one original.'),
+  limit: z.number().int().min(1).max(50).default(20)
+    .describe('Maximum number of matches to return.'),
 })
 const empty = z.strictObject({})
 
@@ -336,9 +348,21 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
   return [
     tool(
       'list_annotations',
-      'Read workbench annotations with their code (A1, ...), anchor, author, revision, and reply links. Supply short codes or IDs for an exact lookup, or page through all annotations.',
-      z.strictObject({ ids: refIds.optional(), ...pagination }),
-      async ({ ids, offset, limit }, exec) => {
+      'Read workbench annotations with their code (A1, ...), anchor, author, revision, and reply links. Supply short codes or IDs for exact lookup, or filter and page through annotations.',
+      z.strictObject({
+        ids: refIds.optional()
+          .describe('Exact annotation codes (A1) or IDs to read; overrides filters and pagination when set.'),
+        query: nonBlankQuery.optional()
+          .describe('Case-insensitive substring matching annotation text, quoted passages, codes, or material names.'),
+        author: z.enum(['user', 'model']).optional()
+          .describe('Filter by annotation author.'),
+        materialId: refId.optional()
+          .describe('Filter annotations anchored to a material code (M1) or ID.'),
+        pendingDeletion: z.boolean().optional()
+          .describe('Filter by pending-deletion flag.'),
+        ...pagination,
+      }),
+      async ({ ids, query, author, materialId, pendingDeletion, offset, limit }, exec) => {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
@@ -346,19 +370,41 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         const resolved = ids?.map((ref) => resolveAnnotation(record, ref))
         const targetIds = resolved?.map((item) => item.id) ?? []
         const codes = resolved?.length ? resolved.map((item) => item.code) : undefined
+        const trimmedQuery = !resolved && query !== undefined ? query.trim() : undefined
+        const preMaterial = !resolved && materialId !== undefined
+          ? record.materials.find((item) => item.id === materialId || item.code === materialId.trim().toUpperCase())
+          : undefined
         host.activity.toolStart(
           sessionId,
-          { callId: exec.callId, tool: 'list_annotations', detail: { kind: 'list-annotations', ...(codes ? { codes } : {}) }, annotationIds: targetIds },
+          {
+            callId: exec.callId,
+            tool: 'list_annotations',
+            detail: { kind: 'list-annotations', ...(codes ? { codes } : {}), ...(trimmedQuery ? { query: trimmedQuery } : {}) },
+            ...(preMaterial ? { materialId: preMaterial.id } : {}),
+            annotationIds: targetIds,
+          },
           codes
             ? { kind: 'reading-annotations', codes, annotationIds: targetIds }
-            : { kind: 'listing-annotations', annotationIds: [] },
+            : { kind: 'listing-annotations', ...(trimmedQuery ? { query: trimmedQuery } : {}), annotationIds: [] },
         )
         try {
-          const result = resolved
-            ? { items: resolved, nextOffset: null }
-            : paginate(record.annotations, offset, limit)
+          let result: { readonly items: readonly Annotation[]; readonly nextOffset: number | null }
+          if (resolved) {
+            result = { items: resolved, nextOffset: null }
+          } else {
+            const targetMaterial = materialId !== undefined ? resolveMaterial(record, materialId) : undefined
+            const materialsById = new Map(record.materials.map((item) => [item.id, item]))
+            const filtered = filterAnnotations(record.annotations, {
+              query: trimmedQuery,
+              filter: author ?? 'all',
+              materialId: targetMaterial?.id,
+              pendingDeletion,
+              materialsById,
+            })
+            result = paginate(filtered, offset, limit)
+          }
           host.activity.toolEnd(sessionId, exec.callId, 'done', {
-            detail: { kind: 'list-annotations', ...(codes ? { codes } : {}), count: result.items.length },
+            detail: { kind: 'list-annotations', ...(codes ? { codes } : {}), ...(trimmedQuery ? { query: trimmedQuery } : {}), count: result.items.length },
           })
           return result
         } catch (error) {
@@ -369,9 +415,13 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
     ),
     tool(
       'list_materials',
-      'List the codes (M1, ...), names, formats, and IDs of originals in this workbench. Use read_material to read one.',
-      z.strictObject(pagination),
-      async ({ offset, limit }, exec) => {
+      'List the codes (M1, ...), names, formats, and IDs of originals in this workbench. Use search_materials or read_material to inspect them.',
+      z.strictObject({
+        ...pagination,
+        outline: z.boolean().default(false)
+          .describe('Set true to include PDF page counts and table-of-contents outlines.'),
+      }),
+      async ({ offset, limit, outline }, exec) => {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
@@ -383,7 +433,29 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         try {
           const { materials } = await host.store.read(cwd, exec.signal)
           const page = paginate(materials, offset, limit)
-          const items = page.items.map(({ attachmentId, image, layout, ...item }) => item)
+          const items = await Promise.all(page.items.map(async (raw) => {
+            const { attachmentId, image, layout, ...item } = raw
+            if (!outline || raw.format !== 'pdf') return item
+            try {
+              const info = await host.pdfWorker.pageCount({
+                docKey: `${attachmentId}:${raw.bytes}`,
+                outline: true,
+                loadBytes: () => readOriginal(host.ctx.attachments, raw, exec.signal, cwd),
+              }, exec.signal)
+              if (!info.ok) throw new Error(info.message)
+              return {
+                ...item,
+                pages: info.pages,
+                outline: info.outline ?? [],
+                ...(info.outlineTruncated ? { outlineTruncated: true } : {}),
+              }
+            } catch (error) {
+              if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
+                return { ...item, missing: true }
+              }
+              throw error
+            }
+          }))
           host.activity.toolEnd(sessionId, exec.callId, 'done', { detail: { kind: 'list-materials', count: items.length } })
           return { ...page, items }
         } catch (error) {
@@ -412,6 +484,153 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           const result = await readForModel(host, material, args, exec, cwd)
           host.activity.toolEnd(sessionId, exec.callId, 'done', { detail })
           return result
+        } catch (error) {
+          host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
+          throw error
+        }
+      },
+    ),
+    tool(
+      'search_materials',
+      'Search text across saved originals (PDF, Markdown, or plain text) for a case-insensitive phrase. Omit materialId to search all searchable originals in the workbench. Returns matching snippets with PDF page numbers or text character offsets.',
+      searchMaterialsInput,
+      async (args, exec) => {
+        const run = host.active(exec)
+        const sessionId = run.agent.id
+        const cwd = host.workspaceOf(run.agent.session)
+        const record = await host.store.read(cwd, exec.signal)
+        const q = args.query.trim()
+        const preMaterial = args.materialId !== undefined
+          ? record.materials.find((item) => item.id === args.materialId || item.code === args.materialId!.trim().toUpperCase())
+          : undefined
+        const baseDetail = {
+          kind: 'search-materials' as const,
+          query: q,
+          ...(preMaterial ? { materialCode: preMaterial.code } : {}),
+        }
+        host.activity.toolStart(
+          sessionId,
+          { callId: exec.callId, tool: 'search_materials', detail: baseDetail, ...(preMaterial ? { materialId: preMaterial.id } : {}) },
+          {
+            kind: 'searching-materials',
+            query: q,
+            ...(preMaterial ? { materialId: preMaterial.id, materialCode: preMaterial.code } : {}),
+            annotationIds: [],
+          },
+        )
+        try {
+          const target = args.materialId !== undefined ? resolveMaterial(record, args.materialId) : undefined
+          const skipped: {
+            readonly materialId: string
+            readonly code: MaterialCode
+            readonly reason: 'missing-source' | 'unsearchable-format'
+          }[] = []
+          const matches: (
+            | { readonly materialId: string; readonly code: MaterialCode; readonly name: string; readonly format: 'pdf'; readonly page: number; readonly snippet: string }
+            | { readonly materialId: string; readonly code: MaterialCode; readonly name: string; readonly format: Extract<MaterialFormat, 'text' | 'markdown'>; readonly offset: number; readonly line: number; readonly snippet: string }
+          )[] = []
+
+          if (target && target.format !== 'pdf' && target.format !== 'markdown' && target.format !== 'text') {
+            skipped.push({ materialId: target.id, code: target.code, reason: 'unsearchable-format' })
+            host.activity.toolEnd(sessionId, exec.callId, 'done', {
+              detail: { ...baseDetail, matchCount: 0 },
+              materialId: target.id,
+            })
+            return { query: q, matches, truncated: false, skipped }
+          }
+
+          const candidates = target
+            ? [target]
+            : record.materials.filter((item) => item.format === 'pdf' || item.format === 'markdown' || item.format === 'text')
+
+          let truncated = false
+          for (const material of candidates) {
+            if (truncated) break
+            const needProbeOnly = matches.length >= args.limit
+            const remaining = needProbeOnly ? 1 : args.limit - matches.length
+            if (material.format === 'pdf') {
+              let res: PdfSearchResult
+              try {
+                res = await host.pdfWorker.search({
+                  docKey: `${material.attachmentId}:${material.bytes}`,
+                  query: q,
+                  limit: remaining,
+                  loadBytes: () => readOriginal(host.ctx.attachments, material, exec.signal, cwd),
+                }, exec.signal)
+              } catch (error) {
+                if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
+                  skipped.push({ materialId: material.id, code: material.code, reason: 'missing-source' })
+                  continue
+                }
+                throw error
+              }
+              if (!res.ok) throw new Error(res.message)
+              if (needProbeOnly) {
+                if (res.matches.length > 0) truncated = true
+              } else {
+                for (const m of res.matches) {
+                  matches.push({
+                    materialId: material.id,
+                    code: material.code,
+                    name: material.name,
+                    format: 'pdf',
+                    page: m.page,
+                    snippet: m.snippet,
+                  })
+                }
+                if (res.truncated) truncated = true
+              }
+            } else if (material.format === 'text' || material.format === 'markdown') {
+              let bytes: Uint8Array<ArrayBuffer>
+              try {
+                bytes = await readOriginal(host.ctx.attachments, material, exec.signal, cwd)
+              } catch (error) {
+                if (classifyWorkbenchError(error)?.code === 'material-source-missing') {
+                  skipped.push({ materialId: material.id, code: material.code, reason: 'missing-source' })
+                  continue
+                }
+                throw error
+              }
+              const source = new TextDecoder().decode(bytes)
+              const found = findTextSearchMatches(source, q, needProbeOnly ? 1 : remaining + 1, 60)
+              if (needProbeOnly) {
+                if (found.length > 0) truncated = true
+              } else {
+                const hasMore = found.length > remaining
+                const slice = hasMore ? found.slice(0, remaining) : found
+                for (const m of slice) {
+                  matches.push({
+                    materialId: material.id,
+                    code: material.code,
+                    name: material.name,
+                    format: material.format,
+                    offset: m.offset,
+                    line: m.line,
+                    snippet: m.snippet,
+                  })
+                }
+                if (hasMore) truncated = true
+              }
+            }
+          }
+
+          const firstMatch = matches[0]
+          const jumpMaterialId = target?.id ?? firstMatch?.materialId
+          const jumpPage = target
+            ? matches.find((m) => 'page' in m)?.page
+            : (firstMatch && 'page' in firstMatch ? firstMatch.page : undefined)
+
+          host.activity.toolEnd(sessionId, exec.callId, 'done', {
+            detail: { ...baseDetail, matchCount: matches.length },
+            ...(jumpMaterialId ? { materialId: jumpMaterialId } : {}),
+            ...(jumpPage !== undefined ? { page: jumpPage } : {}),
+          })
+          return {
+            query: q,
+            matches,
+            truncated,
+            ...(skipped.length > 0 ? { skipped } : {}),
+          }
         } catch (error) {
           host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
@@ -598,6 +817,7 @@ async function readForModel(
         docKey: `${material.attachmentId}:${material.bytes}`,
         page: args.page,
         visual,
+        outline: args.outline,
         loadBytes: () => readOriginal(host.ctx.attachments, material, exec.signal, cwd),
       }, exec.signal)
     } catch (error) {
@@ -623,6 +843,8 @@ async function readForModel(
         : {}),
       ...(page.visualError ? { imageUnavailable: page.visualError } : {}),
       ...(args.visual && !visual ? { imageUnavailable: 'The active model does not advertise image input.' } : {}),
+      ...(page.outline !== undefined ? { outline: page.outline } : {}),
+      ...(page.outlineTruncated ? { outlineTruncated: true } : {}),
     }
   }
   let bytes: Uint8Array<ArrayBuffer>
