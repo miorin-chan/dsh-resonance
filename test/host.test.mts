@@ -2076,13 +2076,17 @@ test('host bundle patch stays single-row and registers resonance preset via ctx.
   assert.equal(RESONANCE_PRESET_DEFINITION.order, 15)
   assert.deepEqual(
     RESONANCE_PRESET_DEFINITION.plugins.map((entry) => entry.name),
-    ['@deepseek-ai/dsh-persona', '@deepseek-ai/dsh-tool-executor-native', '@miorin/dsh-resonance/preset'],
+    ['@deepseek-ai/dsh-persona', '@deepseek-ai/dsh-tool-registry-native', '@miorin/dsh-resonance/preset'],
   )
 
-  const makeMockCtx = (registerImpl: (def: unknown) => Promise<() => Promise<void>>) => {
+  const makeMockCtx = (
+    registerImpl: (def: unknown) => Promise<() => Promise<void>>,
+    presetForSession: (session: any) => string | null = () => null,
+  ) => {
     const cleanups: Array<() => unknown> = []
     const provided: string[] = []
     const events: string[] = []
+    const included: Array<{ get(name: string, scope?: unknown): any; getAll(scope?: unknown): readonly any[] }> = []
     const noop = () => {}
     const ctx: any = {
       effect(fn: () => (() => unknown) | void, _label?: string) {
@@ -2094,31 +2098,50 @@ test('host bundle patch stays single-row and registers resonance preset via ctx.
         provided.push(name)
         events.push(`provide:${name}`)
       },
-      tools: { register: () => noop },
+      tools: {
+        include(registry: { get(name: string, scope?: unknown): any; getAll(scope?: unknown): readonly any[] }) {
+          included.push(registry)
+          return noop
+        },
+      },
       typert: { register: () => noop },
       agents: { get: () => undefined },
       agentPresets: {
-        presetForSession: () => null,
+        presetForSession,
         register(def: unknown) {
           events.push('register-preset')
           return registerImpl(def)
         },
       },
     }
-    return { ctx, cleanups, provided, events }
+    return { ctx, cleanups, provided, events, included }
   }
 
   // 1. Normal registration & disposal unregisters the preset after Host services are provided
   let unregistered = 0
   let registeredDef: unknown
-  const normal = makeMockCtx(async (def) => {
-    registeredDef = def
-    return async () => { unregistered += 1 }
-  })
+  const resonanceSession = { id: 's-res' }
+  const ordinarySession = { id: 's-ord' }
+  const normal = makeMockCtx(
+    async (def) => {
+      registeredDef = def
+      return async () => { unregistered += 1 }
+    },
+    (session) => (session === resonanceSession ? 'resonance' : null),
+  )
   applyHost(normal.ctx)
   assert.deepEqual(normal.provided, ['resonanceWorkbench'])
   assert.ok(normal.events.indexOf('provide:resonanceWorkbench') < normal.events.indexOf('register-preset'))
   assert.equal(registeredDef, RESONANCE_PRESET_DEFINITION)
+  assert.equal(normal.included.length, 1)
+  const [toolRegistry] = normal.included
+  assert.equal(toolRegistry!.getAll().length, 8)
+  assert.equal(toolRegistry!.getAll({ session: resonanceSession }).length, 8)
+  assert.equal(toolRegistry!.get('finish_response', { session: resonanceSession })?.name, 'finish_response')
+  assert.deepEqual(toolRegistry!.getAll({ session: ordinarySession }), [])
+  assert.equal(toolRegistry!.get('finish_response', { session: ordinarySession }), undefined)
+  assert.deepEqual(toolRegistry!.getAll({ presetId: 'resonance' }), [])
+  assert.equal(toolRegistry!.get('finish_response', { presetId: 'resonance' }), undefined)
   for (const dispose of [...normal.cleanups].reverse()) await dispose()
   assert.equal(unregistered, 1)
 

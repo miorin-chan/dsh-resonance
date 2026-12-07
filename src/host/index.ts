@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { ToolRegistry } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { PRESET, type PdfAssetKind } from '../lib/core/contract.js'
@@ -44,7 +45,7 @@ export const RESONANCE_PRESET_DEFINITION: PresetDefinition = {
     },
     {
       id: 'native',
-      name: '@deepseek-ai/dsh-tool-executor-native',
+      name: '@deepseek-ai/dsh-tool-registry-native',
     },
     {
       id: 'resonance-tools',
@@ -111,9 +112,19 @@ export function apply(ctx: Context): void {
     const host = new WorkbenchHost(ctx, new WorkbenchStore())
     host.installGuards(ctx)
     const definitions = modelTools(host)
-    for (const definition of definitions) {
-      ctx.tools.register(definition, { when: ({ agent }) => ctx.agentPresets.presetForSession(agent.session) === PRESET })
+    const byName = new Map(definitions.map((tool) => [tool.name, tool]))
+    const isResonanceAgent = (scope: unknown): boolean =>
+      typeof scope === 'object'
+      && scope !== null
+      && 'session' in scope
+      && scope.session !== null
+      && typeof scope.session === 'object'
+      && ctx.agentPresets.presetForSession(scope.session as Parameters<typeof ctx.agentPresets.presetForSession>[0]) === PRESET
+    const registry: Pick<ToolRegistry, 'get' | 'getAll'> = {
+      get: (name, scope) => (scope === undefined || isResonanceAgent(scope) ? byName.get(name) : undefined),
+      getAll: (scope) => (scope === undefined || isResonanceAgent(scope) ? definitions : []),
     }
+    ctx.effect(() => ctx.tools.include(registry), 'resonance: model tools')
     ctx.provide(NAMESPACE, new OwnerRemote(ctx, definitions.map((tool) => tool.name), host))
     ctx.effect(() => ctx.typert.register(manifest), 'resonance: remote methods')
     ctx.effect(() => {
