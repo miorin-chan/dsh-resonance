@@ -1,7 +1,6 @@
 {
   "name": "@miorin/dsh-resonance",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.1.1",
   "license": "MIT",
   "description": "Read papers and ask the agent to respond with annotations.",
   "type": "module",
@@ -39,7 +38,7 @@
     "README.zh.md"
   ],
   "engines": {
-    "dsh": ">=0.2.3-alpha.4",
+    "dsh": ">=0.2.3-alpha.4 <0.2.4-0",
     "node": ">=24"
   },
   "dsh": {
@@ -99,5 +98,17 @@
   },
   "optionalDependencies": {
     "@napi-rs/canvas": "1.2.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miorin-chan/dsh-resonance.git"
+  },
+  "homepage": "https://github.com/miorin-chan/dsh-resonance#readme",
+  "bugs": {
+    "url": "https://github.com/miorin-chan/dsh-resonance/issues"
   }
 }
