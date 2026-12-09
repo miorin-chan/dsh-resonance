@@ -1,4 +1,4 @@
-import type { Annotation } from './contract.js'
+import { activeAnnotationVersionOf, annotationVersionsOf, type Annotation } from './contract.js'
 import { resolveAnnotation } from './graph.js'
 import type { StoredMaterial, WorkbenchRecord } from './schema.js'
 
@@ -52,9 +52,11 @@ function formatAnnotationBlock(
   fullText: boolean,
   relationPrefix?: string,
 ): string {
+  const versions = annotationVersionsOf(annotation)
   const flags = [
     annotation.author,
     anchorSummary(annotation, materialsById),
+    ...(versions.length > 1 ? [`v${activeAnnotationVersionOf(annotation)}/${versions.length}`] : []),
     ...(annotation.pendingDeletion ? ['pending deletion'] : []),
   ].join(', ')
   const heading = relationPrefix

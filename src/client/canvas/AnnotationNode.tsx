@@ -6,8 +6,9 @@ import {
   IconThinkOutlineRegular, IconTrashOutlineRegular, MarkdownText,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS, ANNOTATION_BODY_SOFT_MAX_HEIGHT, ANNOTATION_EDIT_MIN_WIDTH,
-  ANNOTATION_INLINE_BODY_SOFT_FOLD_HYSTERESIS, ANNOTATION_INLINE_BODY_SOFT_MAX_HEIGHT,
+  activeAnnotationVersionOf, ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS, ANNOTATION_BODY_SOFT_MAX_HEIGHT,
+  ANNOTATION_EDIT_MIN_WIDTH, ANNOTATION_INLINE_BODY_SOFT_FOLD_HYSTERESIS,
+  ANNOTATION_INLINE_BODY_SOFT_MAX_HEIGHT, annotationVersionsOf,
   type Anchor, type Annotation, type AnnotationCode, type AnnotationInput, type AnnotationPresentation,
   type MaterialSummary,
 } from '../../lib/core/contract.js'
@@ -115,6 +116,7 @@ export interface AnnotationNodeProps {
   onJumpToAnchor(annotation: Annotation): void
   onExpandMaterial(materialId: string): Promise<void>
   onEdit(id: string, revision: number, input: AnnotationInput): Promise<void>
+  onSelectVersion?(id: string, revision: number, version: number): Promise<void>
   onKeep(id: string, revision: number): Promise<void>
   onDelete(id: string, revision: number): Promise<void>
   onMeasureHeight(id: string, height: number): void
@@ -241,6 +243,70 @@ const AnnotationMarkdownBody = memo(function AnnotationMarkdownBody({
     />
   )
 })
+
+function renderVersionStepper({
+  annotation,
+  compact,
+  disabled,
+  onSelect,
+  t,
+}: {
+  readonly annotation: Annotation
+  readonly compact: boolean
+  readonly disabled: boolean
+  readonly onSelect?: (version: number) => Promise<void>
+  readonly t: Translate
+}) {
+  const versions = annotationVersionsOf(annotation)
+  if (versions.length <= 1) return null
+  const activeVersion = activeAnnotationVersionOf(annotation)
+  const foundIdx = versions.findIndex((entry) => entry.version === activeVersion)
+  const idx = foundIdx >= 0 ? foundIdx : versions.length - 1
+  const prevVersion = idx > 0 ? versions[idx - 1]!.version : null
+  const nextVersion = idx < versions.length - 1 ? versions[idx + 1]!.version : null
+  const label = `v${idx + 1}/${versions.length}`
+  const badgeTitle = t('versionBadgeTitle', { current: idx + 1, total: versions.length })
+  if (compact || !onSelect) {
+    return <span className="rc-version-pill" title={badgeTitle}>{label}</span>
+  }
+  return (
+    <span
+      className="rc-version-stepper"
+      role="group"
+      aria-label={badgeTitle}
+      title={badgeTitle}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        className="rc-version-step-btn"
+        title={t('prevVersion')}
+        aria-label={t('prevVersion')}
+        disabled={disabled || prevVersion === null}
+        onClick={(e) => {
+          e?.stopPropagation()
+          if (prevVersion !== null) void onSelect(prevVersion)
+        }}
+      >
+        ‹
+      </button>
+      <span className="rc-version-label">{label}</span>
+      <button
+        type="button"
+        className="rc-version-step-btn"
+        title={t('nextVersion')}
+        aria-label={t('nextVersion')}
+        disabled={disabled || nextVersion === null}
+        onClick={(e) => {
+          e?.stopPropagation()
+          if (nextVersion !== null) void onSelect(nextVersion)
+        }}
+      >
+        ›
+      </button>
+    </span>
+  )
+}
 
 function renderSourceJumpButton({
   annotation,
@@ -484,7 +550,7 @@ const InlineContextItem = memo(function InlineContextItem({
   hostId, hostWidth, view, selecting, busy, running, showMaterialCode, mdLabels,
   getReplyOptions, onSelectToggle, onFocus, onHover, onHoverSource,
   onJumpToAnnotation, onJumpToAnchor, onStartReply, onSummonOne, onPresentAnnotation,
-  onCycleInlineHost, onEdit, onKeep, onDelete, t,
+  onCycleInlineHost, onEdit, onSelectVersion, onKeep, onDelete, t,
 }: {
   readonly hostId: string
   readonly hostWidth: number
@@ -506,6 +572,7 @@ const InlineContextItem = memo(function InlineContextItem({
   onPresentAnnotation?(id: string, presentation: AnnotationPresentation): Promise<void>
   onCycleInlineHost?(inlinedId: string, currentHostId: string): void
   onEdit(id: string, revision: number, input: AnnotationInput): Promise<void>
+  onSelectVersion?(id: string, revision: number, version: number): Promise<void>
   onKeep(id: string, revision: number): Promise<void>
   onDelete(id: string, revision: number): Promise<void>
   t: Translate
@@ -630,6 +697,16 @@ const InlineContextItem = memo(function InlineContextItem({
     }
   }
 
+  async function handleSelectVersion(version: number) {
+    if (!onSelectVersion || actionBusy || busy || editing) return
+    setActionBusy(true)
+    try {
+      await onSelectVersion(id, revision, version)
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
   async function handleKeep() {
     if (actionBusy || busy) return
     setActionBusy(true)
@@ -710,6 +787,13 @@ const InlineContextItem = memo(function InlineContextItem({
           )}
           <span className="rc-code-pill rc-inline-code-pill">↩ {code}</span>
           <span className="rc-author-badge" data-author={author}>{t(author === 'user' ? 'you' : 'model')}</span>
+          {renderVersionStepper({
+            annotation,
+            compact: false,
+            disabled: actionBusy || busy || editing,
+            onSelect: onSelectVersion ? handleSelectVersion : undefined,
+            t,
+          })}
           {hasSourceAnchor && sourceTooltip && material && renderSourceJumpButton({
             annotation,
             material,
@@ -907,7 +991,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     getReplyOptions, onSelectToggle, onFocus, onJumpToAnnotation, onHover, onHoverSource,
     onStartMove, onStartResize, onResetSize, onStartReply, onSummonOne,
     onPresentAnnotation, onCycleInlineHost,
-    onJumpToAnchor, onExpandMaterial, onEdit, onKeep, onDelete, onMeasureHeight,
+    onJumpToAnchor, onExpandMaterial, onEdit, onSelectVersion, onKeep, onDelete, onMeasureHeight,
     registerMeasureElement, t,
   } = props
 
@@ -1051,6 +1135,16 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
     }
   }
 
+  async function handleSelectVersion(version: number) {
+    if (!onSelectVersion || actionBusy || busy || editing) return
+    setActionBusy(true)
+    try {
+      await onSelectVersion(id, revision, version)
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
   async function handleKeep() {
     if (actionBusy || busy) return
     setActionBusy(true)
@@ -1155,6 +1249,13 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
               })}
             </>
           )}
+          {renderVersionStepper({
+            annotation,
+            compact: compactView,
+            disabled: actionBusy || busy || editing,
+            onSelect: onSelectVersion ? handleSelectVersion : undefined,
+            t,
+          })}
           {turnBadge && (
             <span className="rc-turn-badge" data-kind={turnBadge}>
               {t(turnBadge === 'new' ? 'newInTurn' : 'updatedInTurn')}
@@ -1282,6 +1383,7 @@ export const AnnotationNode = memo(function AnnotationNode(props: AnnotationNode
                 onPresentAnnotation={onPresentAnnotation}
                 onCycleInlineHost={onCycleInlineHost}
                 onEdit={onEdit}
+                onSelectVersion={onSelectVersion}
                 onKeep={onKeep}
                 onDelete={onDelete}
                 t={t}

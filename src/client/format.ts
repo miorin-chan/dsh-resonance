@@ -32,6 +32,7 @@ const ERROR_KEY_BY_CODE: Readonly<Record<WorkbenchErrorCode, WorkbenchKey>> = {
   'material-source-missing': 'errMaterialSourceMissing',
   'staged-upload-missing': 'errStagedUploadMissing',
   'annotation-not-found': 'errAnnotationNotFound',
+  'annotation-version-not-found': 'errAnnotationVersionNotFound',
   'annotation-conflict': 'errAnnotationConflict',
   'insight-empty': 'errInsightEmpty',
   'self-reply': 'errSelfReply',

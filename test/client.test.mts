@@ -225,6 +225,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
                   'export const memo = (fn) => fn;',
                   'export const useCallback = (fn) => fn;',
                   'export const useEffect = () => {};',
+                  'export const useId = () => "id";',
                   'export const useLayoutEffect = () => {};',
                   'export const useMemo = (fn) => fn();',
                   'export const useRef = (init) => ({ current: init });',
@@ -319,6 +320,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
                   'export const useRef = (init) => ({ current: init });',
                   'export const useMemo = (fn) => fn();',
                   'export const useEffect = () => {};',
+                  'export const useId = () => "id";',
                   'export const useLayoutEffect = () => {};',
                 ].join('\n'),
                 loader: 'js',
@@ -1392,6 +1394,7 @@ test('unified author color system styles highlights, regions, badges, cards, rep
                   'export const useRef = (init) => ({ current: init });',
                   'export const useMemo = (fn) => fn();',
                   'export const useEffect = () => {};',
+                  'export const useId = () => "id";',
                   'export const useLayoutEffect = () => {};',
                 ].join('\n'),
                 loader: 'js',
@@ -1506,6 +1509,7 @@ test('AnnotationNode, EdgesLayer, and AnnotationIndex render and control inline 
                   'export const useMemo = (fn) => fn();',
                   'export const useCallback = (fn) => fn;',
                   'export const useEffect = () => {};',
+                  'export const useId = () => "id";',
                   'export const useLayoutEffect = () => {};',
                 ].join('\n'),
                 loader: 'js',
@@ -1836,4 +1840,234 @@ test('canvas stylesheet refreshes stale content in place and removes on plugin t
     if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document
     else (globalThis as { document?: unknown }).document = prevDocument
   }
+})
+
+test('AnnotationNode version stepper, error formatting, wheel KaTeX selectors, and ReaderFrame KaTeX serialization', async () => {
+  const bundle = await build({
+    entryPoints: [
+      resolve(import.meta.dirname, '../src/client/canvas/AnnotationNode.tsx'),
+      resolve(import.meta.dirname, '../src/client/canvas/ReaderFrame.tsx'),
+      resolve(import.meta.dirname, '../src/client/format.ts'),
+      resolve(import.meta.dirname, '../src/client/labels.ts'),
+    ],
+    outdir: 'out',
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+    plugins: [
+      {
+        name: 'stub-ui-version-katex',
+        setup(b) {
+          b.onResolve({ filter: /^(react(\/jsx-runtime)?|@deepseek-ai\/dsh-client-ui-primitives)$/ }, (args) => ({
+            path: args.path,
+            namespace: 'stub-ui-version-katex',
+          }))
+          b.onLoad({ filter: /.*/, namespace: 'stub-ui-version-katex' }, (args) => {
+            if (args.path === 'react') {
+              return {
+                contents: [
+                  'export const createContext = (v) => ({ Provider: "Provider", _currentValue: v });',
+                  'export const memo = (fn) => fn;',
+                  'export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];',
+                  'export const useRef = (init) => ({ current: init });',
+                  'export const useMemo = (fn) => fn();',
+                  'export const useCallback = (fn) => fn;',
+                  'export const useContext = (ctx) => ctx._currentValue;',
+                  'export const useEffect = () => {};',
+                  'export const useId = () => "id";',
+                  'export const useLayoutEffect = () => {};',
+                ].join('\n'),
+                loader: 'js',
+              }
+            }
+            if (args.path === 'react/jsx-runtime') {
+              return {
+                contents: 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
+                loader: 'js',
+              }
+            }
+            return {
+              contents: [
+                'const Comp = (name) => Object.assign((props) => ({ type: name, props }), { displayName: name });',
+                'export const Button = Comp("Button");',
+                'export const FileTypeIcon = Comp("FileTypeIcon");',
+                'export const fileSizeText = (b) => `${b} B`;',
+                'export const IconBranchOutlineRegular = Comp("IconBranchOutlineRegular");',
+                'export const IconCheckOutlineRegular = Comp("IconCheckOutlineRegular");',
+                'export const IconChevronDownOutlineRegular = Comp("IconChevronDownOutlineRegular");',
+                'export const IconChevronUpOutlineRegular = Comp("IconChevronUpOutlineRegular");',
+                'export const IconCloseOutlineRegular = Comp("IconCloseOutlineRegular");',
+                'export const IconDownloadOutlineRegular = Comp("IconDownloadOutlineRegular");',
+                'export const IconDragHandleOutlineRegular = Comp("IconDragHandleOutlineRegular");',
+                'export const IconEditOutlineRegular = Comp("IconEditOutlineRegular");',
+                'export const IconThinkOutlineRegular = Comp("IconThinkOutlineRegular");',
+                'export const IconTrashOutlineRegular = Comp("IconTrashOutlineRegular");',
+                'export const ImageLightbox = Comp("ImageLightbox");',
+                'export const MarkdownText = Comp("MarkdownText");',
+                'export const Tooltip = Comp("Tooltip");',
+              ].join('\n'),
+              loader: 'js',
+            }
+          })
+        },
+      },
+    ],
+  })
+  const nodeOut = bundle.outputFiles.find((f) => f.path.endsWith('AnnotationNode.js'))!
+  const readerOut = bundle.outputFiles.find((f) => f.path.endsWith('ReaderFrame.js'))!
+  const formatOut = bundle.outputFiles.find((f) => f.path.endsWith('format.js'))!
+  const labelsOut = bundle.outputFiles.find((f) => f.path.endsWith('labels.js'))!
+  const { AnnotationNode } = await import(`data:text/javascript;base64,${Buffer.from(nodeOut.text).toString('base64')}`)
+  const { collectRenderedMarkdownSegments } = await import(`data:text/javascript;base64,${Buffer.from(readerOut.text).toString('base64')}`)
+  const { formatErrorCode } = await import(`data:text/javascript;base64,${Buffer.from(formatOut.text).toString('base64')}`)
+  const { LABELS } = await import(`data:text/javascript;base64,${Buffer.from(labelsOut.text).toString('base64')}`)
+
+  const tEn = makeTranslator(LABELS.en)
+  const tZh = makeTranslator(LABELS.zh)
+  assert.equal(formatErrorCode('annotation-version-not-found', undefined, tEn), 'This annotation version does not exist.')
+  assert.equal(formatErrorCode('annotation-version-not-found', undefined, tZh), '该批注版本不存在。')
+
+  const selectedCalls: Array<[string, number, number]> = []
+  const baseProps = {
+    x: 0, y: 0, selected: false, focused: false, selecting: false, lineageState: 'normal', turnBadge: null, busy: false,
+    material: undefined, replyTargets: [],
+    getReplyOptions: () => [],
+    onSelectToggle: () => {},
+    onFocus: () => {},
+    onJumpToAnnotation: () => {},
+    onHover: () => {},
+    onStartMove: () => {},
+    onStartResize: () => {},
+    onResetSize: () => {},
+    onStartReply: () => {},
+    onJumpToAnchor: () => {},
+    onExpandMaterial: async () => {},
+    onEdit: async () => {},
+    onSelectVersion: async (id: string, revision: number, version: number) => { selectedCalls.push([id, revision, version]) },
+    onKeep: async () => {},
+    onDelete: async () => {},
+    onMeasureHeight: () => {},
+    t: tEn,
+  }
+
+  // Single-version annotation hides version stepper
+  const singleAnn = {
+    id: 'a1', code: 'A1', author: 'user', revision: 1, activeVersion: 1, pendingDeletion: false,
+    text: 'Only v1', replyTo: [], anchor: null, createdAt: 1, updatedAt: 1,
+    versions: [{ version: 1, author: 'user', text: 'Only v1', replyTo: [], anchor: null, createdAt: 1 }],
+    layout: { x: 0, y: 0, pinned: true },
+  }
+  const singleTree = AnnotationNode({ ...baseProps, annotation: singleAnn })
+  assert.equal(findElements(singleTree, hasClass('rc-version-stepper')).length, 0)
+
+  // Multi-version annotation renders stepper with boundary disable states and callback
+  const multiVersions = [
+    { version: 1, author: 'user', text: 'v1 note', replyTo: [], anchor: null, createdAt: 1 },
+    { version: 2, author: 'model', text: '$$E = mc^2$$', replyTo: [], anchor: null, createdAt: 2, turn: 1 },
+    { version: 3, author: 'model', text: '$$E^2 = p^2 c^2 + m^2 c^4$$', replyTo: [], anchor: null, createdAt: 3, turn: 2 },
+  ]
+  const v2Ann = {
+    ...singleAnn,
+    author: 'model', revision: 3, activeVersion: 2, text: multiVersions[1]!.text, versions: multiVersions,
+  }
+  const v2Tree = AnnotationNode({ ...baseProps, annotation: v2Ann })
+  assert.equal(findElements(v2Tree, hasClass('rc-version-stepper')).length, 1)
+  assert.equal(findElements(v2Tree, hasClass('rc-version-label'))[0].props.children, 'v2/3')
+  const v2Btns = findElements(v2Tree, hasClass('rc-version-step-btn'))
+  assert.equal(v2Btns.length, 2)
+  assert.equal(v2Btns[0].props.disabled, false)
+  assert.equal(v2Btns[1].props.disabled, false)
+  v2Btns[0].props.onClick({ stopPropagation() {} })
+  v2Btns[1].props.onClick({ stopPropagation() {} })
+  assert.deepEqual(selectedCalls, [['a1', 3, 1], ['a1', 3, 3]])
+
+  // At v1, previous is disabled; at v3, next is disabled
+  const v1Btns = findElements(
+    AnnotationNode({ ...baseProps, annotation: { ...v2Ann, activeVersion: 1, text: multiVersions[0]!.text } }),
+    hasClass('rc-version-step-btn'),
+  )
+  assert.equal(v1Btns[0].props.disabled, true)
+  assert.equal(v1Btns[1].props.disabled, false)
+  const v3Btns = findElements(
+    AnnotationNode({ ...baseProps, annotation: { ...v2Ann, activeVersion: 3, text: multiVersions[2]!.text } }),
+    hasClass('rc-version-step-btn'),
+  )
+  assert.equal(v3Btns[0].props.disabled, false)
+  assert.equal(v3Btns[1].props.disabled, true)
+
+  // InlineContextItem also renders version stepper when an inlined annotation has 2+ versions
+  const hostTree = AnnotationNode({
+    ...baseProps,
+    annotation: { ...singleAnn, id: 'a2', code: 'A2', replyTo: ['a1'] },
+    inlinedContexts: [{
+      annotation: v2Ann,
+      material: undefined,
+      replyTargets: [],
+      hostCount: 1,
+      direct: true,
+      selected: false,
+      focused: false,
+      lineageActive: false,
+      turnBadge: null,
+      pulsed: false,
+    }],
+  })
+  const inlineSections = findElements(hostTree, hasClass('rc-inline-contexts'))
+  assert.equal(inlineSections.length, 1)
+  const inlineItemEl = inlineSections[0].props.children[0]
+  const inlineTree = inlineItemEl.type(inlineItemEl.props)
+  assert.equal(findElements(inlineTree, hasClass('rc-version-stepper')).length, 1)
+  assert.equal(findElements(inlineTree, hasClass('rc-version-label'))[0].props.children, 'v2/3')
+
+  // Verify ResonanceCanvas wheel KaTeX pass-through and lossless selectVersion undo
+  const canvasSrc = readFileSync(resolve(import.meta.dirname, '../src/client/canvas/ResonanceCanvas.tsx'), 'utf8')
+  assert.ok(canvasSrc.includes('.katex-display'), 'Wheel handler must exempt .katex-display horizontal scrolling')
+  assert.ok(canvasSrc.includes(':has(.katex)'), 'Wheel handler must exempt wide inline KaTeX blocks')
+  assert.equal(canvasSrc.includes("kind: 'editAnnotation'"), false, 'Undo stack must use selectVersion instead of destructive edit')
+
+  // Verify ReaderFrame collectRenderedMarkdownSegments serializes KaTeX from TeX annotations and skips .katex-html
+  const textNode = (data: string) => ({ nodeType: 3, data })
+  const elemNode = (
+    nodeName: string,
+    classes: string[],
+    childNodes: any[],
+    attrs: Record<string, string> = {},
+    textContent?: string,
+  ) => ({
+    nodeType: 1,
+    nodeName,
+    textContent: textContent ?? null,
+    childNodes,
+    classList: { contains: (c: string) => classes.includes(c) },
+    getAttribute: (name: string) => attrs[name] ?? null,
+  })
+  const inlineKatex = elemNode('SPAN', ['katex'], [
+    elemNode('SPAN', ['katex-mathml'], [
+      elemNode('MATH', [], [
+        elemNode('MROW', [], [textNode('E=mc2')]),
+        elemNode('ANNOTATION', [], [], { encoding: 'application/x-tex' }, 'E = mc^2'),
+      ]),
+    ]),
+    elemNode('SPAN', ['katex-html'], [textNode('E=mc2')]),
+  ])
+  const displayKatex = elemNode('SPAN', ['katex-display'], [
+    elemNode('SPAN', ['katex'], [
+      elemNode('SPAN', ['katex-mathml'], [
+        elemNode('ANNOTATION', [], [], { encoding: 'application/x-tex' }, '\\int_0^1 x\\,dx'),
+      ]),
+      elemNode('SPAN', ['katex-html'], [textNode('∫01xdx')]),
+    ]),
+  ])
+  const mockRoot = elemNode('DIV', [], [
+    elemNode('P', [], [textNode('Since '), inlineKatex, textNode(' holds:')]),
+    displayKatex,
+  ])
+  const projected = collectRenderedMarkdownSegments(mockRoot)
+  assert.equal(projected.full, 'Since $E = mc^2$ holds:$$\\int_0^1 x\\,dx$$')
+  assert.equal(projected.segments.length, 4)
+  assert.equal(projected.segments[1].kind, 'element')
+  assert.equal(projected.segments[1].element, inlineKatex)
+  assert.equal(projected.segments[3].kind, 'element')
+  assert.equal(projected.segments[3].element, displayKatex)
 })

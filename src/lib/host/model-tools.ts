@@ -4,7 +4,10 @@ import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
-import { MAX_QUOTE, MAX_TEXT, sameAnchor, type Anchor, type Annotation, type AnnotationInput, type MaterialCode, type MaterialFormat } from '../core/contract.js'
+import {
+  activeAnnotationVersionOf, annotationVersionsOf, MAX_QUOTE, MAX_TEXT, sameAnchor,
+  type Anchor, type Annotation, type AnnotationInput, type MaterialCode, type MaterialFormat,
+} from '../core/contract.js'
 import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import { filterAnnotations, findTextSearchMatches } from '../core/geometry.js'
 import {
@@ -95,11 +98,20 @@ const toolAnchor = z.discriminatedUnion('kind', [
 
 const toolAnnotationInput = z.strictObject({
   text: z.string().max(MAX_TEXT)
-    .describe('Annotation text in Markdown. Use "" for a standalone in-place highlight/region evidence mark.'),
+    .describe('Annotation text in Markdown (supports LaTeX math: `$...$` inline, `$$...$$` display; escape literal currency as `\\$`). Use "" for a standalone in-place highlight/region evidence mark.'),
   replyTo: refIds
     .describe('Annotation codes (A1) or IDs this entry replies to or cites as evidence. Use [] for standalone marks or top-level notes.'),
   anchor: toolAnchor.nullable()
     .describe('Optional original position anchor (text, pdf-text, region, or article), or null for an unanchored card.'),
+})
+
+const toolAnnotationEditInput = z.strictObject({
+  text: z.string().max(MAX_TEXT)
+    .describe('Revised annotation text in Markdown (supports LaTeX math: `$...$` inline, `$$...$$` display; escape literal currency as `\\$`). Appends a new immutable version while preserving earlier versions.'),
+  replyTo: refIds.optional()
+    .describe('Updated reply target codes (A1) or IDs. Omit to keep the current replyTo links.'),
+  anchor: toolAnchor.nullable().optional()
+    .describe('Updated original position anchor, or null to detach an anchor. Omit to keep the current anchor.'),
 })
 
 const TOOL_OUTPUT: ToolDefinition['output'] = {
@@ -352,7 +364,7 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
   return [
     tool(
       'list_annotations',
-      'Read workbench annotations with their code (A1, ...), anchor, author, revision, and reply links. Supply short codes or IDs for exact lookup, or filter and page through annotations.',
+      'Read workbench annotations with their code (A1, ...), anchor, author, revision, version counts, and reply links. Supply short codes or IDs for exact lookup, or filter and page through annotations. Set includeHistory=true to inspect immutable prior versions.',
       z.strictObject({
         ids: refIds.optional()
           .describe('Exact annotation codes (A1) or IDs to read; overrides filters and pagination when set.'),
@@ -364,9 +376,11 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
           .describe('Filter annotations anchored to a material code (M1) or ID.'),
         pendingDeletion: z.boolean().optional()
           .describe('Filter by pending-deletion flag.'),
+        includeHistory: z.boolean().default(false)
+          .describe('Set true to include the full immutable version history (`versions`) of each returned annotation.'),
         ...pagination,
       }),
-      async ({ ids, query, author, materialId, pendingDeletion, offset, limit }, exec) => {
+      async ({ ids, query, author, materialId, pendingDeletion, includeHistory, offset, limit }, exec) => {
         const run = host.active(exec)
         const sessionId = run.agent.id
         const cwd = host.workspaceOf(run.agent.session)
@@ -417,11 +431,19 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
             })
             result = paginate(filtered, offset, limit)
           }
+          const items = result.items.map((item) => {
+            const versions = annotationVersionsOf(item)
+            const activeVersion = activeAnnotationVersionOf(item)
+            const { versions: _omitted, ...rest } = item
+            return includeHistory
+              ? { ...rest, activeVersion, totalVersions: versions.length, versions }
+              : { ...rest, activeVersion, totalVersions: versions.length }
+          })
           host.activity.toolEnd(sessionId, exec.callId, 'done', {
-            detail: { kind: 'list-annotations', ...(resolvedCodes ? { codes: resolvedCodes } : {}), ...(trimmedQuery ? { query: trimmedQuery } : {}), count: result.items.length },
+            detail: { kind: 'list-annotations', ...(resolvedCodes ? { codes: resolvedCodes } : {}), ...(trimmedQuery ? { query: trimmedQuery } : {}), count: items.length },
             annotationIds: result.items.map((item) => item.id),
           })
-          return result
+          return { items, nextOffset: result.nextOffset }
         } catch (error) {
           host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
@@ -731,7 +753,13 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
             { detail: { kind: 'add-annotation', createdCode: created.code } },
             { createdId: created.id },
           )
-          return { id: created.id, code: created.code, revision: created.revision }
+          return {
+            id: created.id,
+            code: created.code,
+            revision: created.revision,
+            version: activeAnnotationVersionOf(created),
+            totalVersions: annotationVersionsOf(created).length,
+          }
         } catch (error) {
           host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error
@@ -740,8 +768,8 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
     ),
     tool(
       'edit_annotation',
-      'Edit any annotation by code (A1) or ID using its current revision. Pass its full new text, replyTo, and anchor. Preserve the anchor unless deliberately moving or re-quoting the annotation.',
-      z.strictObject({ id: refId, revision, annotation: toolAnnotationInput }),
+      'Append a new immutable version to any annotation by code (A1) or ID using its current revision (earlier versions remain switchable on the card). Omit replyTo or anchor when unchanged; pass anchor: null only to detach an anchor.',
+      z.strictObject({ id: refId, revision, annotation: toolAnnotationEditInput }),
       async (args, exec) => {
         const run = host.active(exec)
         const sessionId = run.agent.id
@@ -758,8 +786,33 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
         try {
           const updated = await host.store.update(cwd, exec.signal, async (record) => {
             const target = resolveAnnotation(record, args.id, args.revision)
-            const canonical = await resolveToolAnchorInput(host, record, args.annotation, exec.signal, cwd, target)
-            return editAnnotation(record, target.id, args.revision, canonical)
+            let canonical: AnnotationInput
+            if (args.annotation.anchor === undefined) {
+              const replyTo = args.annotation.replyTo !== undefined
+                ? args.annotation.replyTo.map((ref) => resolveAnnotation(record, ref).id)
+                : [...target.replyTo]
+              if (new Set(replyTo).size !== replyTo.length) {
+                throw new WorkbenchError('duplicate-ids', 'replyTo targets must be distinct.')
+              }
+              if (target.anchor === null && !args.annotation.text.trim()) {
+                throw new WorkbenchError('insight-empty', 'An insight needs text or an original position.')
+              }
+              canonical = { text: args.annotation.text, replyTo, anchor: target.anchor }
+            } else {
+              canonical = await resolveToolAnchorInput(
+                host,
+                record,
+                {
+                  text: args.annotation.text,
+                  replyTo: args.annotation.replyTo ?? [...target.replyTo],
+                  anchor: args.annotation.anchor,
+                },
+                exec.signal,
+                cwd,
+                target,
+              )
+            }
+            return editAnnotation(record, target.id, args.revision, canonical, { author: 'model', turn: run.turn })
           })
           host.activity.toolEnd(
             sessionId,
@@ -768,7 +821,13 @@ export function modelTools(host: WorkbenchHost): ToolDefinition[] {
             { detail: { kind: 'edit-annotation', targetCode: updated.code } },
             { updatedId: updated.id },
           )
-          return { id: updated.id, code: updated.code, revision: updated.revision }
+          return {
+            id: updated.id,
+            code: updated.code,
+            revision: updated.revision,
+            version: activeAnnotationVersionOf(updated),
+            totalVersions: annotationVersionsOf(updated).length,
+          }
         } catch (error) {
           host.activity.toolEnd(sessionId, exec.callId, 'error', stepError(error))
           throw error

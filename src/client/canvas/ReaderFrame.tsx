@@ -853,6 +853,108 @@ interface RenderedMarkOverlay {
   readonly rects: readonly { readonly x: number; readonly y: number; readonly width: number; readonly height: number }[]
 }
 
+export interface RenderedMarkdownNodeLike {
+  readonly nodeType: number
+  readonly nodeName?: string
+  readonly data?: string
+  readonly textContent?: string | null
+  readonly childNodes?: ArrayLike<RenderedMarkdownNodeLike>
+  readonly classList?: { contains(token: string): boolean }
+  readonly getAttribute?: (name: string) => string | null
+  readonly querySelector?: (selector: string) => { readonly textContent?: string | null } | null
+  readonly getClientRects?: () => ArrayLike<{ readonly left: number; readonly top: number; readonly width: number; readonly height: number }>
+}
+
+export type RenderedMarkdownSegment =
+  | { readonly kind: 'text'; readonly node: RenderedMarkdownNodeLike; readonly start: number; readonly end: number }
+  | { readonly kind: 'element'; readonly element: RenderedMarkdownNodeLike; readonly start: number; readonly end: number }
+
+function findTexAnnotation(node: RenderedMarkdownNodeLike): string | null {
+  if (typeof node.querySelector === 'function') {
+    const found = node.querySelector('annotation[encoding="application/x-tex"]')
+    if (found && typeof found.textContent === 'string') return found.textContent
+  }
+  const children = node.childNodes
+  if (!children) return null
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]
+    if (!child || child.nodeType !== 1) continue
+    if (
+      child.nodeName?.toLowerCase() === 'annotation'
+      && child.getAttribute?.('encoding') === 'application/x-tex'
+    ) {
+      return child.textContent ?? ''
+    }
+    const nested = findTexAnnotation(child)
+    if (nested !== null) return nested
+  }
+  return null
+}
+
+/** Project rendered Markdown DOM (including KaTeX math) into TeX-delimited text and range-mappable segments. */
+export function collectRenderedMarkdownSegments(
+  root: RenderedMarkdownNodeLike,
+): { readonly full: string; readonly segments: readonly RenderedMarkdownSegment[] } {
+  const segments: RenderedMarkdownSegment[] = []
+  let full = ''
+
+  const visit = (node: RenderedMarkdownNodeLike) => {
+    if (node.nodeType === 3) {
+      const data = node.data ?? ''
+      if (!data) return
+      const start = full.length
+      full += data
+      segments.push({ kind: 'text', node, start, end: full.length })
+      return
+    }
+    if (node.nodeType === 1) {
+      if (node.nodeName?.toUpperCase() === 'BR') {
+        if (full && !/\s$/.test(full)) full += '\n'
+        return
+      }
+      const isDisplayKatex = node.classList?.contains('katex-display') === true
+      const isInlineKatex = !isDisplayKatex && node.classList?.contains('katex') === true
+      if (isDisplayKatex || isInlineKatex) {
+        const tex = findTexAnnotation(node)
+        if (tex !== null) {
+          const wrapped = isDisplayKatex ? `$$${tex}$$` : `$${tex}$`
+          const start = full.length
+          full += wrapped
+          segments.push({ kind: 'element', element: node, start, end: full.length })
+          return
+        }
+      }
+      if (node.classList?.contains('katex-html') === true) return
+    }
+    const children = node.childNodes
+    if (!children) return
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]
+      if (child) visit(child)
+    }
+  }
+
+  visit(root)
+  return { full, segments }
+}
+
+function normalizeMathDelimitersForSearch(quote: string): string | null {
+  const normalized = quote
+    .replace(/\\\[([\s\S]+?)\\\]/g, (_, body: string) => `$$${body}$$`)
+    .replace(/\\\(([\s\S]+?)\\\)/g, (_, body: string) => `$${body}$`)
+  return normalized !== quote ? normalized : null
+}
+
+function enclosingKatexRoot(node: Node, root: HTMLElement): HTMLElement | null {
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement
+  if (!el || !root.contains(el)) return null
+  const display = el.closest('.katex-display') as HTMLElement | null
+  if (display && root.contains(display)) return display
+  const inline = el.closest('.katex') as HTMLElement | null
+  if (inline && root.contains(inline)) return inline
+  return null
+}
+
 function findRenderedTextRects(
   root: HTMLElement,
   surface: HTMLElement,
@@ -871,34 +973,7 @@ function findRenderedTextRects(
   const scaleX = surfaceRect.width / Math.max(1, surface.offsetWidth)
   const scaleY = surfaceRect.height / Math.max(1, surface.offsetHeight)
 
-  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
-    acceptNode: (node) => (node.nodeType === Node.TEXT_NODE || node.nodeName === 'BR'
-      ? NodeFilter.FILTER_ACCEPT
-      : NodeFilter.FILTER_SKIP),
-  })
-  const segments: { readonly node: Text; readonly start: number; readonly end: number }[] = []
-  let full = ''
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.nodeName === 'BR') {
-      if (full && !/\s$/.test(full)) full += '\n'
-      continue
-    }
-    const textNode = node as Text
-    const data = textNode.data
-    if (!data) continue
-    const start = full.length
-    full += data
-    segments.push({ node: textNode, start, end: full.length })
-  }
-
-  const locate = (offset: number): { node: Text; offset: number } | null => {
-    for (const seg of segments) {
-      if (offset >= seg.start && offset <= seg.end) {
-        return { node: seg.node, offset: offset - seg.start }
-      }
-    }
-    return null
-  }
+  const { full, segments } = collectRenderedMarkdownSegments(root)
 
   const range = root.ownerDocument.createRange()
   const totalLen = Math.max(1, sourceText.length)
@@ -909,25 +984,63 @@ function findRenderedTextRects(
       unmatchedIds.add(annotation.id)
       continue
     }
-    const idx = findTextAnchorMatch(full, trimmed, {
+    const matchOptions = {
       approxRatio: start / totalLen,
       contextBefore: sourceText.slice(Math.max(0, start - 64), start),
       contextAfter: sourceText.slice(end, end + 64),
-    })
+    }
+    let needle = trimmed
+    let idx = findTextAnchorMatch(full, needle, matchOptions)
+    if (idx === null || idx < 0) {
+      const normalized = normalizeMathDelimitersForSearch(trimmed)
+      if (normalized) {
+        needle = normalized
+        idx = findTextAnchorMatch(full, needle, matchOptions)
+      }
+    }
     if (idx === null || idx < 0) {
       unmatchedIds.add(annotation.id)
       continue
     }
-    const startPos = locate(idx)
-    const endPos = locate(idx + trimmed.length)
-    if (!startPos || !endPos) {
-      unmatchedIds.add(annotation.id)
-      continue
+    const matchStart = idx
+    const matchEnd = idx + needle.length
+    const rawRects: { readonly left: number; readonly top: number; readonly width: number; readonly height: number }[] = []
+    let textRunStart: Extract<RenderedMarkdownSegment, { kind: 'text' }> | null = null
+    let textRunEnd: Extract<RenderedMarkdownSegment, { kind: 'text' }> | null = null
+
+    const flushTextRun = () => {
+      if (!textRunStart || !textRunEnd) return
+      const startOffset = Math.max(0, matchStart - textRunStart.start)
+      const endOffset = Math.min(textRunEnd.end - textRunEnd.start, matchEnd - textRunEnd.start)
+      if (endOffset > 0) {
+        range.setStart(textRunStart.node as unknown as Text, startOffset)
+        range.setEnd(textRunEnd.node as unknown as Text, endOffset)
+        for (const r of Array.from(range.getClientRects())) rawRects.push(r)
+      }
+      textRunStart = null
+      textRunEnd = null
     }
+
     try {
-      range.setStart(startPos.node, startPos.offset)
-      range.setEnd(endPos.node, endPos.offset)
-      const rects = Array.from(range.getClientRects(), (r) => ({
+      for (const seg of segments) {
+        if (seg.end <= matchStart) continue
+        if (seg.start >= matchEnd) break
+        if (seg.kind === 'text') {
+          if (!textRunStart) textRunStart = seg
+          textRunEnd = seg
+        } else {
+          flushTextRun()
+          const clientRects = seg.element.getClientRects?.()
+          if (clientRects) {
+            for (let i = 0; i < clientRects.length; i++) {
+              const r = clientRects[i]
+              if (r) rawRects.push(r)
+            }
+          }
+        }
+      }
+      flushTextRun()
+      const rects = rawRects.map((r) => ({
         x: (r.left - surfaceRect.left) / scaleX,
         y: (r.top - surfaceRect.top) / scaleY,
         width: r.width / scaleX,
@@ -1187,17 +1300,22 @@ const TextAndMarkdownViewer = memo(function TextAndMarkdownViewer({
     const root = renderedContentRef.current ?? containerRef.current
     const range = selectedRange(root)
     if (!root || !range) return
-    const raw = range.toString()
+    const snapped = range.cloneRange()
+    const startKatex = enclosingKatexRoot(snapped.startContainer, root)
+    if (startKatex) snapped.setStartBefore(startKatex)
+    const endKatex = enclosingKatexRoot(snapped.endContainer, root)
+    if (endKatex) snapped.setEndAfter(endKatex)
+    const raw = collectRenderedMarkdownSegments(snapped.cloneContents()).full
     const trimmed = raw.trim()
     if (!trimmed) return
     const prefix = root.ownerDocument.createRange()
     prefix.selectNodeContents(root)
-    prefix.setEnd(range.startContainer, range.startOffset)
-    const prefixText = prefix.toString()
+    prefix.setEnd(snapped.startContainer, snapped.startOffset)
+    const prefixText = collectRenderedMarkdownSegments(prefix.cloneContents()).full
     const suffix = root.ownerDocument.createRange()
     suffix.selectNodeContents(root)
-    suffix.setStart(range.endContainer, range.endOffset)
-    const suffixText = suffix.toString()
+    suffix.setStart(snapped.endContainer, snapped.endOffset)
+    const suffixText = collectRenderedMarkdownSegments(suffix.cloneContents()).full
     let occurrenceIndex = 0
     let searchFrom = 0
     while ((searchFrom = prefixText.indexOf(trimmed, searchFrom)) >= 0) {

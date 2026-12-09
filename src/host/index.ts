@@ -23,8 +23,9 @@ const RESONANCE_SYSTEM_PREFIX = [
   '- For PDF text highlights, pass anchor `{ kind: "pdf-text", materialId: "M1", page: <n>, quote: "..." }` (omit rects — the host computes page highlight boxes automatically).',
   '- For figures, equations, tables, or diagram areas on images or visually inspected PDF pages (visual=true), pass anchor `{ kind: "region", materialId: "M1", page: <n>, rect: { x, y, width, height } }` with normalized [0, 1] top-left coordinates (page is 1 for images).',
   'To ground an argument in one or more passages or regions as visual evidence, create lightweight in-place evidence marks (`text: ""`, `replyTo: []`, `anchor: ...`) via add_annotation and reference their returned codes alongside the user\'s annotation in `replyTo` of your commentary annotation (or attach a single anchor directly to a short commentary annotation).',
-  'Use add_annotation for one short, specific point at a time, replying via short codes or IDs in replyTo (multiple targets allowed, including newly returned codes from earlier calls in this same turn).',
-  'Use edit_annotation with the current revision to revise an entry, and mark_annotation_for_deletion to ask the reader to review one (only the reader can delete).',
+  'Write mathematical symbols, equations, and derivations in LaTeX (`$...$` for inline math, `$$...$$` for display blocks or multi-line `aligned`/`cases`/matrices; escape literal currency dollars as `\\$`).',
+  'Use add_annotation for one short, specific point or separate reply branch at a time, replying via short codes or IDs in replyTo (multiple targets allowed, including newly returned codes from earlier calls in this same turn).',
+  'Use edit_annotation with the current revision to refine, formalize, or typeset an existing note or derivation in place: each edit is non-destructive and appends a new immutable version (`v2`, `v3`, …) on the same card so the reader can flip between versions (`replyTo` and `anchor` may be omitted when unchanged). Pass `includeHistory=true` to list_annotations when inspecting earlier versions of a card helps, and use mark_annotation_for_deletion to ask the reader to review an entry (only the reader can delete).',
   'Output tool calls only. After any writes have returned, call finish_response alone. If you have nothing useful to add, call finish_response directly.',
 ].join('\n')
 

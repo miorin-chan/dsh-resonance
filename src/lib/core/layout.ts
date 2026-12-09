@@ -23,7 +23,22 @@ const DEFAULT_GAP = 28
 const CJK_OR_FULLWIDTH_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFFEF\u3000-\u303F]/
 const MARKDOWN_TABLE_RE = /\|.+\|\r?\n\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?/
 const DISPLAY_MATH_RE = /\$\$[\s\S]{36,}\$\$/
+const BRACKET_DISPLAY_MATH_RE = /\\\[[\s\S]{36,}?\\\]/
 const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})/
+const DISPLAY_MATH_BLOCK_RE = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|```(?:math|latex|katex)\b[\s\S]*?```/gi
+const TALL_MATH_OP_RE = /\\(?:frac|dfrac|tfrac|cfrac|sum|prod|int|iint|iiint|oint|lim|binom|sqrt|overset|underset)\b|\\begin\{(?:aligned|align\*?|cases|dcases|matrix|pmatrix|bmatrix|vmatrix|Bmatrix|Vmatrix|array|split|gather\*?)\}/g
+const MATH_FENCE_LANGS = new Set(['math', 'latex', 'katex'])
+
+/** Estimate extra vertical space needed by display math blocks beyond line wrapping. */
+function estimateDisplayMathExtraHeight(text: string, basePadding: number): number {
+  let extra = 0
+  for (const match of text.matchAll(DISPLAY_MATH_BLOCK_RE)) {
+    const block = match[0]
+    const tallOps = block.match(TALL_MATH_OP_RE)?.length ?? 0
+    extra += Math.min(140, basePadding + tallOps * 18)
+  }
+  return extra
+}
 
 /** Count visual column units where CJK and fullwidth glyphs occupy ~1.8× ASCII width. */
 export function visualCharUnits(text: string): number {
@@ -36,10 +51,11 @@ export function visualCharUnits(text: string): number {
 
 /** Detect wide Markdown structures (tables, substantial code blocks, long display math) that benefit from a 540px card. */
 export function hasWideMarkdownStructure(text: string): boolean {
-  if (MARKDOWN_TABLE_RE.test(text) || DISPLAY_MATH_RE.test(text)) return true
+  if (MARKDOWN_TABLE_RE.test(text) || DISPLAY_MATH_RE.test(text) || BRACKET_DISPLAY_MATH_RE.test(text)) return true
   const lines = text.split(/\r?\n/)
   let fenceChar: string | null = null
   let fenceLen = 0
+  let fenceIsMath = false
   let codeLines = 0
   let hasWideCodeLine = false
   for (const line of lines) {
@@ -48,6 +64,8 @@ export function hasWideMarkdownStructure(text: string): boolean {
       if (open) {
         fenceChar = open[1]![0]!
         fenceLen = open[1]!.length
+        const info = line.slice(open[0].length).trim().split(/\s+/, 1)[0]?.toLowerCase() ?? ''
+        fenceIsMath = MATH_FENCE_LANGS.has(info)
         codeLines = 0
         hasWideCodeLine = false
       }
@@ -57,9 +75,10 @@ export function hasWideMarkdownStructure(text: string): boolean {
     const isClosing = trimmed.length >= fenceLen
       && [...trimmed].every((ch) => ch === fenceChar)
     if (isClosing) {
-      if (hasWideCodeLine || codeLines >= 4) return true
+      if (hasWideCodeLine || codeLines >= (fenceIsMath ? 2 : 4)) return true
       fenceChar = null
       fenceLen = 0
+      fenceIsMath = false
       continue
     }
     if (trimmed.length > 0) {
@@ -67,7 +86,7 @@ export function hasWideMarkdownStructure(text: string): boolean {
       if (visualCharUnits(line) >= 36) hasWideCodeLine = true
     }
   }
-  if (fenceChar !== null && (hasWideCodeLine || codeLines >= 4)) return true
+  if (fenceChar !== null && (hasWideCodeLine || codeLines >= (fenceIsMath ? 2 : 4))) return true
   return false
 }
 
@@ -119,7 +138,7 @@ function estimateInlineContextHeight(
       if (rawLine.trim().length === 0) lines += 0.6
       else lines += Math.max(1, Math.ceil(visualCharUnits(rawLine) / unitsPerLine))
     }
-    const rawBodyHeight = Math.ceil(lines * 19)
+    const rawBodyHeight = Math.ceil(lines * 19) + estimateDisplayMathExtraHeight(trimmed, 12)
     if (rawBodyHeight > ANNOTATION_INLINE_BODY_SOFT_MAX_HEIGHT + ANNOTATION_INLINE_BODY_SOFT_FOLD_HYSTERESIS) {
       height += 5 + ANNOTATION_INLINE_BODY_SOFT_MAX_HEIGHT + 24
     } else {
@@ -182,7 +201,7 @@ export function estimateAnnotationHeight(
       if (rawLine.trim().length === 0) lines += 0.6
       else lines += Math.max(1, Math.ceil(visualCharUnits(rawLine) / unitsPerLine))
     }
-    const rawBodyHeight = Math.ceil(lines * 20)
+    const rawBodyHeight = Math.ceil(lines * 20) + estimateDisplayMathExtraHeight(trimmed, 18)
     if (!options?.uncapped && rawBodyHeight > ANNOTATION_BODY_SOFT_MAX_HEIGHT + ANNOTATION_BODY_SOFT_FOLD_HYSTERESIS) {
       height += 8 + ANNOTATION_BODY_SOFT_MAX_HEIGHT + 28
     } else {

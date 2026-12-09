@@ -14,7 +14,7 @@ import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
 import {
   addAnnotation, addMaterial, applyLayout, checkAnnotation, deleteAnnotation, editAnnotation,
   markAnnotationDeletion, moveAnnotation, moveMaterial, presentAnnotation, presentMaterial, replaceMaterial,
-  resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial, sameAnchor,
+  resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial, sameAnchor, selectAnnotationVersion,
 } from '../core/graph.js'
 import { applyResolvedMentions, scanFileMentions } from '../core/mentions.js'
 import { mutation, type WorkbenchRecord } from '../core/schema.js'
@@ -237,9 +237,12 @@ export class WorkbenchHost {
         case 'edit': {
           const before = resolveAnnotation(record, operation.id, operation.revision)
           await this.validateAnchor(record, operation.annotation, signal, cwd, { existing: before })
-          editAnnotation(record, operation.id, operation.revision, operation.annotation)
+          editAnnotation(record, operation.id, operation.revision, operation.annotation, { author: 'user' })
           break
         }
+        case 'selectVersion':
+          selectAnnotationVersion(record, operation.id, operation.revision, operation.version)
+          break
         case 'delete':
           deleteAnnotation(record, operation.id, operation.revision)
           break

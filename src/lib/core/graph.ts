@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
-  ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, isInPlaceAnchorAnnotation, READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor,
-  type Anchor, type Annotation, type AnnotationInput, type AnnotationPresentation, type MaterialPresentation,
+  activeAnnotationVersionOf, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, annotationVersionsOf,
+  isInPlaceAnchorAnnotation, READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor,
+  type Anchor, type Annotation, type AnnotationInput, type AnnotationPresentation, type AnnotationVersion,
+  type MaterialPresentation,
 } from './contract.js'
 export { sameAnchor } from './contract.js'
 import { WorkbenchError } from './errors.js'
@@ -9,6 +11,19 @@ import { placeNewAnnotation, placeNewMaterial } from './layout.js'
 import type { StoredMaterial, WorkbenchRecord } from './schema.js'
 
 export type StoredAnnotation = WorkbenchRecord['annotations'][number]
+type StoredAnnotationVersion = NonNullable<StoredAnnotation['versions']>[number]
+
+function cloneVersion(version: AnnotationVersion): StoredAnnotationVersion {
+  return {
+    version: version.version,
+    author: version.author,
+    text: version.text,
+    replyTo: [...version.replyTo],
+    anchor: cloneAnchor(version.anchor),
+    createdAt: version.createdAt,
+    ...(version.turn !== undefined ? { turn: version.turn } : {}),
+  }
+}
 
 function cloneAnchor(anchor: Anchor | null): StoredAnnotation['anchor'] {
   if (!anchor) return null
@@ -148,6 +163,15 @@ export function addAnnotation(
           : {}),
       }
     : undefined
+  const initialVersion: StoredAnnotationVersion = {
+    version: 1,
+    author,
+    text: input.text,
+    replyTo: [...input.replyTo],
+    anchor: cloneAnchor(input.anchor),
+    createdAt: now,
+    ...(options?.turn !== undefined ? { turn: options.turn } : {}),
+  }
   const annotation: StoredAnnotation = {
     text: input.text,
     replyTo: [...input.replyTo],
@@ -156,6 +180,8 @@ export function addAnnotation(
     code: `A${record.nextAnnotationSeq++}`,
     author,
     revision: 1,
+    activeVersion: 1,
+    versions: [initialVersion],
     pendingDeletion: false,
     createdAt: now,
     updatedAt: now,
@@ -166,38 +192,132 @@ export function addAnnotation(
   return annotation
 }
 
+export interface EditAnnotationOptions {
+  readonly author?: Annotation['author']
+  readonly turn?: number
+  readonly now?: number
+}
+
 export function editAnnotation(
   record: WorkbenchRecord,
   ref: string,
   revision: number,
   input: AnnotationInput,
-  now = Date.now(),
+  optionsOrNow?: number | EditAnnotationOptions,
 ): StoredAnnotation {
   const before = resolveAnnotation(record, ref, revision)
+  const now = typeof optionsOrNow === 'number' ? optionsOrNow : (optionsOrNow?.now ?? Date.now())
+  const author: Annotation['author'] = typeof optionsOrNow === 'object' && optionsOrNow?.author
+    ? optionsOrNow.author
+    : before.author
+  const turn = typeof optionsOrNow === 'object' ? optionsOrNow?.turn : undefined
   const summary = record.materials.find((material) => material.articleAnnotationId === before.id)
   if (summary && (input.anchor?.kind !== 'article' || input.anchor.materialId !== summary.id)) {
     throw new WorkbenchError('article-anchor-fixed', 'The article annotation stays linked to its original.')
   }
   const anchorUnchanged = sameAnchor(before.anchor, input.anchor)
   checkAnnotation(record, input, before.id, anchorUnchanged)
-  Object.assign(before, {
+  const wasInPlace = isInPlaceAnchorAnnotation(before)
+  const priorVersions = annotationVersionsOf(before).map(cloneVersion)
+  const nextVersionNumber = priorVersions[priorVersions.length - 1]!.version + 1
+  const nextVersion: StoredAnnotationVersion = {
+    version: nextVersionNumber,
+    author,
     text: input.text,
     replyTo: [...input.replyTo],
     anchor: cloneAnchor(input.anchor),
+    createdAt: now,
+    ...(turn !== undefined ? { turn } : {}),
+  }
+  const nextVersions = [...priorVersions, nextVersion]
+  const nextLayout = wasInPlace
+    && !isInPlaceAnchorAnnotation({ anchor: nextVersion.anchor, text: nextVersion.text, versions: nextVersions })
+    && !before.layout.pinned
+    ? placeNewAnnotation(
+        record,
+        input,
+        undefined,
+        before.layout.width !== undefined || before.layout.height !== undefined
+          ? {
+              ...(before.layout.width !== undefined ? { width: before.layout.width } : {}),
+              ...(before.layout.height !== undefined ? { height: before.layout.height } : {}),
+            }
+          : undefined,
+      )
+    : before.layout
+  Object.assign(before, {
+    author: nextVersion.author,
+    text: nextVersion.text,
+    replyTo: [...nextVersion.replyTo],
+    anchor: cloneAnchor(nextVersion.anchor),
+    activeVersion: nextVersionNumber,
+    versions: nextVersions,
     revision: before.revision + 1,
     updatedAt: now,
+    layout: nextLayout,
   })
+  if (nextVersion.turn !== undefined) before.turn = nextVersion.turn
+  else delete before.turn
   return before
+}
+
+export function selectAnnotationVersion(
+  record: WorkbenchRecord,
+  ref: string,
+  revision: number,
+  version: number,
+  now = Date.now(),
+): StoredAnnotation {
+  const target = resolveAnnotation(record, ref, revision)
+  const versions = annotationVersionsOf(target).map(cloneVersion)
+  const entry = versions.find((item) => item.version === version)
+  if (!entry) {
+    throw new WorkbenchError('annotation-version-not-found', 'This annotation version does not exist.')
+  }
+  if (activeAnnotationVersionOf(target) === version && target.versions !== undefined) {
+    return target
+  }
+  const summary = record.materials.find((material) => material.articleAnnotationId === target.id)
+  if (summary && (entry.anchor?.kind !== 'article' || entry.anchor.materialId !== summary.id)) {
+    throw new WorkbenchError('article-anchor-fixed', 'The article annotation stays linked to its original.')
+  }
+  checkAnnotation(record, entry, target.id, true)
+  Object.assign(target, {
+    author: entry.author,
+    text: entry.text,
+    replyTo: [...entry.replyTo],
+    anchor: cloneAnchor(entry.anchor),
+    activeVersion: entry.version,
+    versions,
+    revision: target.revision + 1,
+    updatedAt: now,
+  })
+  if (entry.turn !== undefined) target.turn = entry.turn
+  else delete target.turn
+  return target
 }
 
 export function deleteAnnotation(record: WorkbenchRecord, id: string, revision: number, now = Date.now()): void {
   const target = resolveAnnotation(record, id, revision)
   record.annotations = record.annotations.filter((annotation) => annotation.id !== target.id)
   for (const annotation of record.annotations) {
-    if (!annotation.replyTo.includes(target.id)) continue
-    annotation.replyTo = annotation.replyTo.filter((reply) => reply !== target.id)
-    annotation.revision++
-    annotation.updatedAt = now
+    let changed = false
+    if (annotation.replyTo.includes(target.id)) {
+      annotation.replyTo = annotation.replyTo.filter((reply) => reply !== target.id)
+      changed = true
+    }
+    if (annotation.versions?.some((version) => version.replyTo.includes(target.id))) {
+      annotation.versions = annotation.versions.map((version) => (
+        version.replyTo.includes(target.id)
+          ? { ...version, replyTo: version.replyTo.filter((reply) => reply !== target.id) }
+          : version
+      ))
+      changed = true
+    }
+    if (changed) {
+      annotation.revision++
+      annotation.updatedAt = now
+    }
   }
   const material = record.materials.find((item) => item.articleAnnotationId === target.id)
   if (material) Object.assign(material, { articleAnnotationId: null, presentation: 'expanded' })
@@ -253,6 +373,14 @@ export function presentMaterial(
         anchor: { kind: 'article', materialId: material.id },
       }
       checkAnnotation(record, input)
+      const initialArticleVersion: StoredAnnotationVersion = {
+        version: 1,
+        author: 'user',
+        text: input.text,
+        replyTo: [],
+        anchor: cloneAnchor(input.anchor),
+        createdAt: now,
+      }
       const article: StoredAnnotation = {
         text: input.text,
         replyTo: [],
@@ -261,6 +389,8 @@ export function presentMaterial(
         code: `A${record.nextAnnotationSeq++}`,
         author: 'user',
         revision: 1,
+        activeVersion: 1,
+        versions: [initialArticleVersion],
         pendingDeletion: false,
         createdAt: now,
         updatedAt: now,
@@ -283,9 +413,13 @@ export function presentMaterial(
         }
       }
       if (excerpt !== undefined && article.text !== excerpt) {
-        article.text = excerpt
-        article.revision++
-        article.updatedAt = now
+        editAnnotation(
+          record,
+          article.id,
+          article.revision,
+          { text: excerpt, replyTo: article.replyTo, anchor: article.anchor },
+          { author: 'user', now },
+        )
       }
     }
     material.presentation = 'collapsed'

@@ -69,11 +69,20 @@ export interface AnnotationInput {
 
 export type AnnotationPresentation = 'card' | 'inline'
 
+export interface AnnotationVersion extends AnnotationInput {
+  readonly version: number
+  readonly author: 'user' | 'model'
+  readonly createdAt: number
+  readonly turn?: number
+}
+
 export interface Annotation extends AnnotationInput {
   readonly id: string
   readonly code: AnnotationCode
   readonly author: 'user' | 'model'
   readonly revision: number
+  readonly activeVersion?: number
+  readonly versions?: readonly AnnotationVersion[]
   readonly pendingDeletion: boolean
   readonly presentation?: AnnotationPresentation
   readonly createdAt: number
@@ -82,8 +91,36 @@ export interface Annotation extends AnnotationInput {
   readonly layout: AnnotationLayout
 }
 
+/** Return the immutable version history for an annotation, synthesizing v1 for legacy records. */
+export function annotationVersionsOf(
+  annotation: Pick<Annotation, 'author' | 'text' | 'replyTo' | 'anchor' | 'createdAt' | 'turn' | 'versions'>,
+): readonly AnnotationVersion[] {
+  if (annotation.versions && annotation.versions.length > 0) return annotation.versions
+  return [{
+    version: 1,
+    author: annotation.author,
+    text: annotation.text,
+    replyTo: annotation.replyTo,
+    anchor: annotation.anchor,
+    createdAt: annotation.createdAt,
+    ...(annotation.turn !== undefined ? { turn: annotation.turn } : {}),
+  }]
+}
+
+/** Return the currently active version number for an annotation. */
+export function activeAnnotationVersionOf(
+  annotation: Pick<Annotation, 'author' | 'text' | 'replyTo' | 'anchor' | 'createdAt' | 'turn' | 'activeVersion' | 'versions'>,
+): number {
+  if (annotation.activeVersion !== undefined) return annotation.activeVersion
+  const versions = annotationVersionsOf(annotation)
+  return versions[versions.length - 1]!.version
+}
+
 /** Highlights and region boxes with no separate note live in-place on the paper instead of floating as cards. */
-export function isInPlaceAnchorAnnotation(annotation: Pick<Annotation, 'anchor' | 'text'>): boolean {
+export function isInPlaceAnchorAnnotation(
+  annotation: Pick<Annotation, 'anchor' | 'text'> & { readonly versions?: readonly Pick<AnnotationVersion, 'text'>[] },
+): boolean {
+  if (annotation.versions?.some((version) => version.text.trim().length > 0)) return false
   return annotation.anchor !== null && annotation.anchor.kind !== 'article' && annotation.text.trim().length === 0
 }
 
@@ -127,13 +164,28 @@ export function sameAnchor(a: Anchor | null, b: Anchor | null): boolean {
   }
 }
 
+function sameAnnotationVersion(a: AnnotationVersion, b: AnnotationVersion): boolean {
+  if (a === b) return true
+  return a.version === b.version
+    && a.author === b.author
+    && a.text === b.text
+    && a.createdAt === b.createdAt
+    && a.turn === b.turn
+    && a.replyTo.length === b.replyTo.length
+    && a.replyTo.every((id, index) => id === b.replyTo[index])
+    && sameAnchor(a.anchor, b.anchor)
+}
+
 export function sameAnnotation(a: Annotation, b: Annotation): boolean {
   if (a === b) return true
+  const aVersions = annotationVersionsOf(a)
+  const bVersions = annotationVersionsOf(b)
   return a.id === b.id
     && a.code === b.code
     && a.author === b.author
     && a.text === b.text
     && a.revision === b.revision
+    && activeAnnotationVersionOf(a) === activeAnnotationVersionOf(b)
     && a.pendingDeletion === b.pendingDeletion
     && (a.presentation ?? 'card') === (b.presentation ?? 'card')
     && a.createdAt === b.createdAt
@@ -147,6 +199,8 @@ export function sameAnnotation(a: Annotation, b: Annotation): boolean {
     && a.replyTo.length === b.replyTo.length
     && a.replyTo.every((id, index) => id === b.replyTo[index])
     && sameAnchor(a.anchor, b.anchor)
+    && aVersions.length === bVersions.length
+    && aVersions.every((version, index) => sameAnnotationVersion(version, bVersions[index]!))
 }
 
 export function sameMaterialSummary(a: MaterialSummary, b: MaterialSummary): boolean {
@@ -373,6 +427,7 @@ export type Mutation =
       readonly size?: { readonly width?: number; readonly height?: number }
     }
   | { readonly kind: 'edit'; readonly id: string; readonly revision: number; readonly annotation: AnnotationInput }
+  | { readonly kind: 'selectVersion'; readonly id: string; readonly revision: number; readonly version: number }
   | { readonly kind: 'delete' | 'markDeletion' | 'keep'; readonly id: string; readonly revision: number }
   | { readonly kind: 'presentAnnotation'; readonly id: string; readonly presentation: AnnotationPresentation }
   | { readonly kind: 'present'; readonly materialId: string; readonly presentation: MaterialPresentation; readonly excerpt?: string }

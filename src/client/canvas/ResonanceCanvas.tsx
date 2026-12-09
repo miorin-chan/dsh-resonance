@@ -1,7 +1,7 @@
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import {
-  ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
+  activeAnnotationVersionOf, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE, annotationVersionsOf,
   hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation,
   READER_MAX_SIZE, READER_MIN_SIZE, sameAnchor, sameAnnotation, sameMaterialSummary,
   type Anchor, type Annotation, type AnnotationInput, type AnnotationPresentation,
@@ -214,7 +214,7 @@ type UndoEntry =
       readonly after: { readonly width: number | null; readonly height: number | null }
     }
   | { readonly kind: 'addAnnotation'; readonly anchor: Anchor; readonly createdAfter: number }
-  | { readonly kind: 'editAnnotation'; readonly id: string; readonly before: AnnotationInput; readonly after: AnnotationInput }
+  | { readonly kind: 'selectVersion'; readonly id: string; readonly beforeVersion: number; readonly afterVersion: number }
   | { readonly kind: 'markDeletion'; readonly id: string; readonly beforePending: boolean; readonly afterPending: boolean }
   | { readonly kind: 'presentAnnotation'; readonly id: string; readonly before: AnnotationPresentation; readonly after: AnnotationPresentation }
   | { readonly kind: 'presentMaterial'; readonly materialId: string; readonly before: MaterialPresentation; readonly after: MaterialPresentation; readonly excerpt?: string }
@@ -1230,11 +1230,11 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
         await runMutationRef.current({ kind: 'add', annotation: { text: '', replyTo: [], anchor: entry.anchor } })
         return { ...entry, createdAfter: startedAt }
       }
-      case 'editAnnotation': {
+      case 'selectVersion': {
         const rev = revOf(entry.id)
         if (rev === undefined) return null
-        const input = direction === 'undo' ? entry.before : entry.after
-        await runMutationRef.current({ kind: 'edit', id: entry.id, revision: rev, annotation: input })
+        const version = direction === 'undo' ? entry.beforeVersion : entry.afterVersion
+        await runMutationRef.current({ kind: 'selectVersion', id: entry.id, revision: rev, version })
         return entry
       }
       case 'markDeletion': {
@@ -1721,7 +1721,16 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
           return
         }
         if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
-          const wideBlock = target?.closest('.rc-annotation-node[data-focused="true"] .rc-node-body pre, .rc-annotation-node[data-focused="true"] .rc-node-body table, .rc-inline-item[data-focused="true"] .rc-inline-item-body pre, .rc-inline-item[data-focused="true"] .rc-inline-item-body table') as HTMLElement | null
+          const wideBlock = target?.closest(
+            '.rc-annotation-node[data-focused="true"] .rc-node-body pre,'
+            + ' .rc-annotation-node[data-focused="true"] .rc-node-body table,'
+            + ' .rc-annotation-node[data-focused="true"] .rc-node-body .katex-display,'
+            + ' .rc-annotation-node[data-focused="true"] .rc-node-body :is(p, h1, h2, h3, h4, h5, h6, ul, ol):has(.katex),'
+            + ' .rc-inline-item[data-focused="true"] .rc-inline-item-body pre,'
+            + ' .rc-inline-item[data-focused="true"] .rc-inline-item-body table,'
+            + ' .rc-inline-item[data-focused="true"] .rc-inline-item-body .katex-display,'
+            + ' .rc-inline-item[data-focused="true"] .rc-inline-item-body :is(p, h1, h2, h3, h4, h5, h6, ul, ol):has(.katex)',
+          ) as HTMLElement | null
           if (wideBlock && wideBlock.scrollWidth > wideBlock.clientWidth + 1) {
             return
           }
@@ -3046,11 +3055,31 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
     const prevAnn = annotationsByIdRef.current.get(id)
     await runMutationRef.current({ kind: 'edit', id, revision, annotation: input })
     if (prevAnn) {
+      const beforeVersion = activeAnnotationVersionOf(prevAnn)
+      const latest = annotationsByIdRef.current.get(id)
+      const afterVersion = latest && activeAnnotationVersionOf(latest) !== beforeVersion
+        ? activeAnnotationVersionOf(latest)
+        : (annotationVersionsOf(prevAnn).at(-1)?.version ?? 1) + 1
       pushUndoRef.current({
-        kind: 'editAnnotation',
+        kind: 'selectVersion',
         id,
-        before: { text: prevAnn.text, replyTo: prevAnn.replyTo, anchor: prevAnn.anchor },
-        after: input,
+        beforeVersion,
+        afterVersion,
+      })
+    }
+  }, [])
+
+  const handleSelectAnnotationVersion = useCallback(async (id: string, revision: number, version: number) => {
+    const prevAnn = annotationsByIdRef.current.get(id)
+    const beforeVersion = prevAnn ? activeAnnotationVersionOf(prevAnn) : undefined
+    if (beforeVersion === version) return
+    await runMutationRef.current({ kind: 'selectVersion', id, revision, version })
+    if (beforeVersion !== undefined) {
+      pushUndoRef.current({
+        kind: 'selectVersion',
+        id,
+        beforeVersion,
+        afterVersion: version,
       })
     }
   }, [])
@@ -3401,6 +3430,7 @@ export function ResonanceCanvas({ sessionId, api, t }: ResonanceCanvasProps) {
                 onJumpToAnchor={handleJumpToAnchorCb}
                 onExpandMaterial={handleExpandMaterial}
                 onEdit={handleEditAnnotation}
+                onSelectVersion={handleSelectAnnotationVersion}
                 onKeep={handleKeepAnnotation}
                 onDelete={handleDeleteAnnotation}
                 onMeasureHeight={measureHeight}

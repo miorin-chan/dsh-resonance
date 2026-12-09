@@ -2,18 +2,18 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import {
-  ANNOTATION_BODY_SOFT_MAX_HEIGHT, ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH,
+  activeAnnotationVersionOf, ANNOTATION_BODY_SOFT_MAX_HEIGHT, ANNOTATION_CARD_MIN_HEIGHT, ANNOTATION_CARD_WIDTH,
   ANNOTATION_CARD_WIDTH_READING, ANNOTATION_CARD_WIDTH_WIDE, ANNOTATION_MAX_SIZE, ANNOTATION_MIN_SIZE,
-  applyWatchEvent, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation, MAX_REASONING_CHARS,
+  annotationVersionsOf, applyWatchEvent, hiddenExpandedArticleAnnotationIds, isInPlaceAnchorAnnotation, MAX_REASONING_CHARS,
   READER_MAX_SIZE, READER_MIN_SIZE, sameActivityFocus, sameAnnotation, sameInputFailure, sameMaterialSummary,
   type WorkbenchSnapshot,
 } from '../lib/core/contract.js'
-import { watchEvent } from '../lib/core/schema.js'
+import { annotation as annotationSchema, watchEvent } from '../lib/core/schema.js'
 import { buildSummonPrompt } from '../lib/core/context.js'
 import {
   addAnnotation, addMaterial, applyLayout, deleteAnnotation, editAnnotation, emptyRecord,
   moveAnnotation, moveMaterial, presentAnnotation, presentMaterial, replaceMaterial, resizeAnnotation, resizeMaterial,
-  resolveAnnotation, resolveMaterial,
+  resolveAnnotation, resolveMaterial, selectAnnotationVersion,
 } from '../lib/core/graph.js'
 import { resolveInlinePresentation } from '../lib/core/inline.js'
 import {
@@ -28,8 +28,8 @@ import {
   type MaterialAnchorGeometry,
 } from '../lib/core/geometry.js'
 import {
-  annotationWidthOf, computeTidyLayout, defaultAnnotationWidth, estimateAnnotationHeight, occupiedBoxes, overlaps,
-  snapAnnotationWidth, type Box,
+  annotationWidthOf, computeTidyLayout, defaultAnnotationWidth, estimateAnnotationHeight, hasWideMarkdownStructure,
+  occupiedBoxes, overlaps, snapAnnotationWidth, type Box,
 } from '../lib/core/layout.js'
 import { applyResolvedMentions, mentionFallbackPaths, scanFileMentions, trimTrailingMentionPunctuation } from '../lib/core/mentions.js'
 import { describeFile, describeImage } from '../lib/host/materials.js'
@@ -1863,4 +1863,186 @@ test('findTextSearchMatches, filterAnnotations extensions, and search activity s
     }).success,
     false,
   )
+})
+
+test('immutable annotation versions append on edit, switch safely, reject cycles/missing versions, and stay legacy-compatible', () => {
+  const record = emptyRecord()
+  const md = addMaterial(record, describeFile({ name: 'notes.md', bytes: 64, attachmentId: 'att-md' }))
+
+  // 1. addAnnotation creates v1; editAnnotation appends immutable v2 and v3 with distinct authors/turns
+  const a1 = addAnnotation(record, insight('Initial intuition'), 'user', { now: 100 })
+  assert.equal(a1.activeVersion, 1)
+  assert.equal(annotationVersionsOf(a1).length, 1)
+  assert.equal(activeAnnotationVersionOf(a1), 1)
+  assert.equal(buildSummonPrompt(record, [a1.id]).includes('v1/1'), false)
+
+  editAnnotation(
+    record,
+    a1.id,
+    1,
+    insight('Formalized: $$\\int_0^1 x^2\\,dx = \\frac{1}{3}$$'),
+    { author: 'model', turn: 2, now: 200 },
+  )
+  assert.equal(a1.revision, 2)
+  assert.equal(a1.activeVersion, 2)
+  assert.equal(a1.author, 'model')
+  assert.equal(a1.turn, 2)
+  assert.equal(annotationVersionsOf(a1).length, 2)
+  assert.equal(annotationVersionsOf(a1)[0]!.text, 'Initial intuition')
+  assert.equal(annotationVersionsOf(a1)[0]!.author, 'user')
+  assert.equal(annotationVersionsOf(a1)[1]!.author, 'model')
+  assert.equal(annotationVersionsOf(a1)[1]!.turn, 2)
+
+  editAnnotation(
+    record,
+    a1.id,
+    2,
+    insight('Polished note with $E = mc^2$'),
+    { author: 'user', now: 300 },
+  )
+  assert.equal(a1.revision, 3)
+  assert.equal(a1.activeVersion, 3)
+  assert.equal(a1.author, 'user')
+  assert.equal(a1.turn, undefined)
+  assert.equal(annotationVersionsOf(a1).length, 3)
+
+  // 2. selectAnnotationVersion switches active version cleanly, no-ops on same version, rejects unknown versions
+  const beforeSwitch = structuredClone(a1)
+  selectAnnotationVersion(record, a1.id, 3, 2, 400)
+  assert.equal(a1.revision, 4)
+  assert.equal(a1.activeVersion, 2)
+  assert.equal(a1.author, 'model')
+  assert.equal(a1.turn, 2)
+  assert.match(a1.text, /\\frac\{1\}\{3\}/)
+  assert.equal(sameAnnotation(beforeSwitch, a1), false)
+  assert.match(buildSummonPrompt(record, [a1.id]), /### A1 \(model, insight, v2\/3, rev 4\)/)
+
+  // Selecting already-active version is a no-op without bumping revision
+  selectAnnotationVersion(record, a1.id, 4, 2, 410)
+  assert.equal(a1.revision, 4)
+
+  // Unknown version throws annotation-version-not-found
+  assert.throws(
+    () => selectAnnotationVersion(record, a1.id, 4, 99, 420),
+    (err: unknown) => typeof err === 'object' && err !== null && (err as { code?: string }).code === 'annotation-version-not-found',
+  )
+
+  // 3. Cycle rejection when switching back to a historical version whose replyTo would form a cycle
+  const b1 = addAnnotation(record, insight('Node B'), 'user', { now: 500 })
+  const c1 = addAnnotation(record, insight('Node C', [b1.id]), 'user', { now: 510 })
+  editAnnotation(record, c1.id, 1, insight('Node C detached', []), { author: 'user', now: 520 })
+  editAnnotation(record, b1.id, 1, insight('Node B now cites C', [c1.id]), { author: 'user', now: 530 })
+  assert.throws(
+    () => selectAnnotationVersion(record, c1.id, 2, 1, 540),
+    (err: unknown) => typeof err === 'object' && err !== null && (err as { code?: string }).code === 'reply-cycle',
+  )
+
+  // 4. deleteAnnotation prunes deleted IDs from historical versions so subsequent switching succeeds
+  const d1 = addAnnotation(record, insight('Ephemeral parent'), 'user', { now: 600 })
+  const e1 = addAnnotation(record, insight('Child citing D', [d1.id]), 'user', { now: 610 })
+  editAnnotation(record, e1.id, 1, insight('Child v2 detached', []), { author: 'model', now: 620 })
+  deleteAnnotation(record, d1.id, 1, 630)
+  assert.deepEqual(annotationVersionsOf(e1)[0]!.replyTo, [])
+  assert.equal(e1.revision, 3)
+  selectAnnotationVersion(record, e1.id, 3, 1, 640)
+  assert.equal(e1.activeVersion, 1)
+  assert.deepEqual(e1.replyTo, [])
+
+  // 5. In-place highlight promoted to card stays a card even when viewing empty-text v1
+  const mark = addAnnotation(
+    record,
+    { text: '', replyTo: [], anchor: { kind: 'text', materialId: md.id, start: 0, end: 5, quote: 'hello' } },
+    'user',
+    { now: 700 },
+  )
+  assert.equal(isInPlaceAnchorAnnotation(mark), true)
+  editAnnotation(
+    record,
+    mark.id,
+    1,
+    { text: '$$E = mc^2$$', replyTo: [], anchor: mark.anchor },
+    { author: 'model', now: 710 },
+  )
+  assert.equal(isInPlaceAnchorAnnotation(mark), false)
+  selectAnnotationVersion(record, mark.id, 2, 1, 720)
+  assert.equal(mark.text, '')
+  assert.equal(isInPlaceAnchorAnnotation(mark), false)
+
+  // 6. Legacy annotation without versions/activeVersion parses, synthesizes v1, and upgrades cleanly
+  const legacyId = randomUUID()
+  const legacyRaw = {
+    id: legacyId,
+    code: 'A99',
+    author: 'user' as const,
+    revision: 1,
+    pendingDeletion: false,
+    text: 'Legacy note',
+    replyTo: [],
+    anchor: null,
+    createdAt: 10,
+    updatedAt: 10,
+    layout: { x: 0, y: 0, pinned: false },
+  }
+  assert.equal(annotationSchema.safeParse(legacyRaw).success, true)
+  assert.equal(annotationVersionsOf(legacyRaw).length, 1)
+  assert.equal(activeAnnotationVersionOf(legacyRaw), 1)
+  record.annotations.push(legacyRaw)
+  editAnnotation(record, legacyId, 1, insight('Upgraded note'), { author: 'model', now: 800 })
+  assert.equal(legacyRaw.activeVersion, 2)
+  assert.equal(annotationVersionsOf(legacyRaw).length, 2)
+  assert.equal(annotationVersionsOf(legacyRaw)[0]!.text, 'Legacy note')
+  assert.equal(annotationVersionsOf(legacyRaw)[1]!.text, 'Upgraded note')
+
+  // 7. Schema rejects non-monotonic versions and out-of-range activeVersion
+  assert.equal(
+    annotationSchema.safeParse({
+      ...legacyRaw,
+      activeVersion: 2,
+      versions: [
+        { version: 2, author: 'user', text: 'b', replyTo: [], anchor: null, createdAt: 20 },
+        { version: 1, author: 'user', text: 'a', replyTo: [], anchor: null, createdAt: 10 },
+      ],
+    }).success,
+    false,
+  )
+  assert.equal(
+    annotationSchema.safeParse({
+      ...legacyRaw,
+      activeVersion: 5,
+      versions: [
+        { version: 1, author: 'user', text: 'a', replyTo: [], anchor: null, createdAt: 10 },
+      ],
+    }).success,
+    false,
+  )
+
+  // 8. sameAnnotation detects version history changes even if top-level text matches
+  const cloneA = structuredClone(a1)
+  const cloneB = structuredClone(a1)
+  assert.equal(sameAnnotation(cloneA, cloneB), true)
+  cloneB.versions![0] = { ...cloneB.versions![0]!, text: 'Mutated history' }
+  assert.equal(sameAnnotation(cloneA, cloneB), false)
+})
+
+test('layout math heuristics detect bracket and fenced math for wide cards and add vertical display-math allowance', () => {
+  assert.equal(
+    hasWideMarkdownStructure('\\[\\sum_{i=1}^{n} \\frac{\\partial L}{\\partial w_i} \\Delta w_i = 0\\]'),
+    true,
+  )
+  assert.equal(
+    hasWideMarkdownStructure('```math\na = b + c\nd = e + f\n```'),
+    true,
+  )
+  assert.equal(
+    defaultAnnotationWidth({ text: '```math\n\\begin{aligned}\nx &= 1 \\\\\ny &= 2\n\\end{aligned}\n```', anchor: null }),
+    ANNOTATION_CARD_WIDTH_WIDE,
+  )
+  assert.equal(hasWideMarkdownStructure('Short plain note'), false)
+
+  // Plain prose height stays unaffected while tall display math adds vertical buffer
+  const plainText = 'Line one\nLine two\nLine three'
+  const tallMathText = '$$\n\\begin{aligned}\n\\mathcal{L}(\\theta) &= \\sum_{i=1}^N \\frac{\\int_0^1 f_i(x)\\,dx}{Z(\\theta)}\n\\end{aligned}\n$$'
+  const plainHeight = estimateAnnotationHeight({ text: plainText, replyTo: [], anchor: null }, { width: ANNOTATION_CARD_WIDTH_WIDE })
+  const mathHeight = estimateAnnotationHeight({ text: tallMathText, replyTo: [], anchor: null }, { width: ANNOTATION_CARD_WIDTH_WIDE })
+  assert.ok(mathHeight > plainHeight + 40, `Expected tall math height (${mathHeight}) > plain height (${plainHeight}) + 40`)
 })

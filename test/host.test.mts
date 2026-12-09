@@ -2597,3 +2597,115 @@ test('PDF outline cleanup, stop-early worker search, and multi-material fault is
   fixture.turnEnd({ kind: 'completed' })
   await fixture.close()
 })
+
+test('immutable versions work across edit_annotation, list_annotations includeHistory, and host selectVersion persistence', async () => {
+  const fixture = workbench()
+  writeFileSync(join(fixture.cwd!, 'derivation.md'), '# Energy\n\nConsider $E = mc^2$ in rest frame.\n')
+  await fixture.preStep([native(textPart('Check @derivation.md'))])
+
+  const record0 = await fixture.readRecord()
+  const md = record0.materials.find((m) => m.name === 'derivation.md')!
+  assert.ok(md)
+
+  // Create an anchored user annotation and a second note to test replyTo inheritance
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'add',
+    annotation: {
+      text: 'Initial user note',
+      replyTo: [record0.annotations[0]!.id],
+      anchor: { kind: 'text', materialId: md.id, start: 19, end: 29, quote: '$E = mc^2$' },
+    },
+  }, signal)
+  const record1 = await fixture.readRecord()
+  const target = record1.annotations.find((a) => a.text === 'Initial user note')!
+  assert.equal(target.activeVersion, 1)
+  assert.equal(target.versions?.length, 1)
+
+  await fixture.host.summon(fixture.agent.id, [target.id], signal)
+  const [summon] = fixture.agent.inbox.nextTurn.splice(0, 1)
+  await fixture.preStep([summon], () => ({ kind: 'enter', messages: [summon] }))
+
+  // Model edits with only `text` (omitting replyTo and anchor) -> inherits both and appends immutable v2
+  const editRes = await fixture.tools.get('edit_annotation')!.execute({
+    id: target.code,
+    revision: target.revision,
+    annotation: { text: 'Relativistic form: $$E^2 = (pc)^2 + (mc^2)^2$$' },
+  }, fixture.exec('c-edit-v2')) as any
+  assert.equal(editRes.code, target.code)
+  assert.equal(editRes.revision, 2)
+  assert.equal(editRes.version, 2)
+  assert.equal(editRes.totalVersions, 2)
+
+  // list_annotations omits `versions` by default, returns activeVersion/totalVersions
+  const summaryList = await fixture.tools.get('list_annotations')!.execute(
+    { ids: [target.code] },
+    fixture.exec('c-list-summary'),
+  ) as any
+  assert.equal(summaryList.items.length, 1)
+  assert.equal(summaryList.items[0].activeVersion, 2)
+  assert.equal(summaryList.items[0].totalVersions, 2)
+  assert.equal('versions' in summaryList.items[0], false)
+  assert.deepEqual(summaryList.items[0].replyTo, target.replyTo)
+  assert.deepEqual(summaryList.items[0].anchor, target.anchor)
+
+  // list_annotations with includeHistory=true returns full immutable version list
+  const fullList = await fixture.tools.get('list_annotations')!.execute(
+    { ids: [target.code], includeHistory: true },
+    fixture.exec('c-list-history'),
+  ) as any
+  assert.equal(fullList.items[0].versions.length, 2)
+  assert.equal(fullList.items[0].versions[0].author, 'user')
+  assert.equal(fullList.items[0].versions[0].text, 'Initial user note')
+  assert.equal(fullList.items[0].versions[1].author, 'model')
+  assert.match(fullList.items[0].versions[1].text, /E\^2 = \(pc\)\^2/)
+
+  // Explicit anchor: null detaches anchor and appends v3
+  const detachRes = await fixture.tools.get('edit_annotation')!.execute({
+    id: target.code,
+    revision: 2,
+    annotation: { text: 'Detached derivation v3', anchor: null },
+  }, fixture.exec('c-edit-v3')) as any
+  assert.equal(detachRes.version, 3)
+  assert.equal(detachRes.totalVersions, 3)
+
+  fixture.turnEnd({ kind: 'completed' })
+
+  // User edit via host.mutate records author='user' as v4
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'edit',
+    id: target.id,
+    revision: 3,
+    annotation: { text: 'User tweak v4', replyTo: target.replyTo, anchor: null },
+  }, signal)
+
+  // Switch back to v2 via host.mutate('selectVersion') and verify disk persistence across a fresh WorkbenchStore
+  await fixture.host.mutate(fixture.agent.id, {
+    kind: 'selectVersion',
+    id: target.id,
+    revision: 4,
+    version: 2,
+  }, signal)
+
+  // Reject invalid version via host.mutate
+  await assert.rejects(
+    fixture.host.mutate(fixture.agent.id, {
+      kind: 'selectVersion',
+      id: target.id,
+      revision: 5,
+      version: 99,
+    }, signal),
+    (err: unknown) => typeof err === 'object' && err !== null && (err as { code?: string }).code === 'annotation-version-not-found',
+  )
+
+  const freshStore = new WorkbenchStore()
+  const persisted = await freshStore.read(fixture.cwd!, signal)
+  const reloaded = persisted.annotations.find((a) => a.id === target.id)!
+  assert.equal(reloaded.activeVersion, 2)
+  assert.equal(reloaded.revision, 5)
+  assert.equal(reloaded.author, 'model')
+  assert.equal(reloaded.versions?.length, 4)
+  assert.equal(reloaded.versions?.[3]?.author, 'user')
+  assert.deepEqual(reloaded.anchor, target.anchor)
+  await freshStore.close()
+  await fixture.close()
+})

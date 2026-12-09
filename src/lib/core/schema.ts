@@ -53,19 +53,37 @@ const anchor = z.discriminatedUnion('kind', [
 const annotationPresentation = z.enum(['card', 'inline'])
 const annotationFields = { text: body, replyTo: ids, anchor: anchor.nullable() }
 export const annotationInput = z.strictObject(annotationFields)
+export const annotationVersion = z.strictObject({
+  ...annotationFields,
+  version: z.number().int().positive(),
+  author: z.enum(['user', 'model']),
+  createdAt: timestamp,
+  turn: z.number().int().positive().optional(),
+})
 export const annotation = z.strictObject({
   ...annotationFields,
   id,
   code: annotationCode,
   author: z.enum(['user', 'model']),
   revision,
+  activeVersion: z.number().int().positive().optional(),
+  versions: z.array(annotationVersion).min(1).optional(),
   pendingDeletion: z.boolean(),
   presentation: annotationPresentation.optional(),
   createdAt: timestamp,
   updatedAt: timestamp,
   turn: z.number().int().positive().optional(),
   layout: annotationLayout,
-})
+}).refine(
+  ({ activeVersion, versions }) => {
+    if (versions === undefined) return activeVersion === undefined || activeVersion === 1
+    for (let i = 1; i < versions.length; i++) {
+      if (versions[i]!.version <= versions[i - 1]!.version) return false
+    }
+    return activeVersion === undefined || versions.some((entry) => entry.version === activeVersion)
+  },
+  'Annotation versions must be strictly increasing and contain activeVersion.',
+)
 
 const presentation = z.enum(['expanded', 'collapsed'])
 export const materialBackupState = z.enum(['workspace', 'global', 'missing'])
@@ -203,6 +221,7 @@ export const mutation = z.discriminatedUnion('kind', [
     size: z.strictObject({ width: annotationWidth.optional(), height: annotationHeight.optional() }).optional(),
   }),
   z.strictObject({ kind: z.literal('edit'), ...change, annotation: annotationInput }),
+  z.strictObject({ kind: z.literal('selectVersion'), ...change, version: z.number().int().positive() }),
   z.strictObject({ kind: z.literal('delete'), ...change }),
   z.strictObject({ kind: z.literal('markDeletion'), ...change }),
   z.strictObject({ kind: z.literal('keep'), ...change }),

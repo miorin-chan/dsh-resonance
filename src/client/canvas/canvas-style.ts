@@ -1245,6 +1245,71 @@ body[data-ds-dark-theme] .dsh-resonance-canvas {
   color: var(--rc-model-ink);
 }
 
+.dsh-resonance-canvas .rc-version-stepper,
+.dsh-resonance-canvas .rc-version-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  border: 1px solid var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 0.73em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.dsh-resonance-canvas .rc-version-pill {
+  padding: 0 5px;
+}
+
+.dsh-resonance-canvas .rc-version-stepper {
+  padding: 0 1px;
+  gap: 1px;
+}
+
+.dsh-resonance-canvas .rc-version-label {
+  padding: 0 3px;
+  user-select: none;
+}
+
+.dsh-resonance-canvas .rc-version-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 1.15em;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+@media (hover: hover) {
+  .dsh-resonance-canvas .rc-version-step-btn:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.dsh-resonance-canvas .rc-version-step-btn:focus-visible {
+  outline: 1.5px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.dsh-resonance-canvas .rc-version-step-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 .dsh-resonance-canvas .rc-source-jump-btn {
   display: inline-flex;
   align-items: center;
@@ -1691,6 +1756,13 @@ body[data-ds-dark-theme] .dsh-resonance-canvas {
 .dsh-resonance-canvas .rc-node-body-inner {
   display: flow-root;
   min-inline-size: 0;
+}
+
+.dsh-resonance-canvas .rc-node-body .katex-display,
+.dsh-resonance-canvas .rc-inline-item-body .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .dsh-resonance-canvas .rc-annotation-node[data-soft-folded='true'] .rc-node-body {
