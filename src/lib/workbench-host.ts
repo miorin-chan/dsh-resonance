@@ -9,24 +9,22 @@ import type { GenerateOptions, MessageId, StreamChunk, UserMessage } from '@deep
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { MAX_FILES, MAX_TEXT, PRESET, sameInputFailure, type Annotation, type AnnotationInput, type InputFailure, type MaterialCode, type PdfAssetKind, type RunState, type WatchEvent } from '../core/contract.js'
-import { classifyWorkbenchError, WorkbenchError } from '../core/errors.js'
+import { PRESET } from './constants.js'
+import { dshMaterialBlobStore } from './dsh-blobs.js'
 import {
-  addAnnotation, addMaterial, applyLayout, checkAnnotation, deleteAnnotation, editAnnotation,
-  markAnnotationDeletion, moveAnnotation, moveMaterial, presentAnnotation, presentMaterial, replaceMaterial,
-  resizeAnnotation, resizeMaterial, resolveAnnotation, resolveMaterial, sameAnchor, selectAnnotationVersion,
-} from '../core/graph.js'
-import { applyResolvedMentions, scanFileMentions } from '../core/mentions.js'
-import { mutation, type WorkbenchRecord } from '../core/schema.js'
-import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from '../core/turn.js'
-import { ActivityTracker, type ActivityCursor } from './activity.js'
-import {
-  backupMaterialToWorkspace, describeFile, describeImage, ingestHostFile,
-  inspectMaterialBackupState, readOriginal, removeMaterialWorkspaceBackup, resolveCandidateFile,
-} from './materials.js'
-import { readPdfAsset } from './pdf-assets.js'
-import { PdfWorkerClient } from './pdf-worker-client.js'
-import type { WorkbenchStore } from './store.js'
+  ActivityTracker, addAnnotation, addMaterial, applyLayout, applyResolvedMentions,
+  backupMaterialToWorkspace, checkAnnotation, classifyWorkbenchError, deleteAnnotation,
+  describeFile, describeImage, editAnnotation, ingestHostFile, inspectMaterialBackupState,
+  markAnnotationDeletion, MAX_FILES, MAX_TEXT, moveAnnotation, moveMaterial, mutation,
+  PdfWorkerClient, presentAnnotation, presentMaterial, readOriginal, readPdfAsset,
+  removeMaterialWorkspaceBackup, replaceMaterial, resizeAnnotation, resizeMaterial,
+  resolveAnnotation, resolveCandidateFile, resolveMaterial, sameAnchor, sameInputFailure,
+  scanFileMentions, selectAnnotationVersion, WorkbenchError,
+  type ActivityCursor, type Annotation, type AnnotationInput, type InputFailure,
+  type MaterialBlobStore, type MaterialCode, type PdfAssetKind, type RunState,
+  type WatchEvent, type WorkbenchRecord, type WorkbenchStore,
+} from './resonance.js'
+import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from './turn.js'
 
 type Operation = ReturnType<typeof mutation.parse>
 
@@ -43,10 +41,12 @@ export class WorkbenchHost {
   private readonly inputFailures = new Map<SessionId, Map<MessageId, InputFailure>>()
   private readonly inputLifetime = new AbortController()
   readonly activity: ActivityTracker
-  readonly pdfWorker = new PdfWorkerClient()
+  readonly blobs: MaterialBlobStore
+  readonly pdfWorker = new PdfWorkerClient({ workerUrl: new URL('./pdf-worker.js', import.meta.url) })
 
   constructor(readonly ctx: Context, readonly store: WorkbenchStore) {
     this.activity = new ActivityTracker((id) => this.store.notifySession(id))
+    this.blobs = dshMaterialBlobStore(ctx.attachments)
   }
 
   workspaceOf(session: Session): string {
@@ -114,13 +114,13 @@ export class WorkbenchHost {
           ? { kind: 'reasoning-delta', runId: delta.runId, delta: delta.delta, focus: delta.focus }
           : { kind: 'reasoning-delta', runId: delta.runId, delta: delta.delta }
       }
-    }, signal, (material) => inspectMaterialBackupState(this.ctx.attachments, material, cwd))
+    }, signal, (material) => inspectMaterialBackupState(this.blobs, material, cwd))
   }
 
   async readMaterial(id: SessionId, materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
     const cwd = await this.assertSession(id, signal)
     const record = await this.store.read(cwd, signal)
-    return readOriginal(this.ctx.attachments, resolveMaterial(record, materialId), signal, cwd)
+    return readOriginal(this.blobs, resolveMaterial(record, materialId), signal, cwd)
   }
 
   async readPdfAsset(
@@ -146,7 +146,7 @@ export class WorkbenchHost {
     const anchor = input.anchor
     if (anchor?.kind !== 'text') return
     const material = resolveMaterial(record, anchor.materialId)
-    const bytes = await readOriginal(this.ctx.attachments, material, signal, cwd)
+    const bytes = await readOriginal(this.blobs, material, signal, cwd)
     if (new TextDecoder().decode(bytes).slice(anchor.start, anchor.end) !== anchor.quote) {
       throw new WorkbenchError('quote-mismatch', 'The quoted text does not match the original.')
     }
@@ -191,7 +191,7 @@ export class WorkbenchHost {
         try {
           for (const material of targets) {
             try {
-              await backupMaterialToWorkspace(this.ctx.attachments, material, cwd, signal)
+              await backupMaterialToWorkspace(this.blobs, material, cwd, signal)
               succeeded++
             } catch (error) {
               if (operation.materialId !== undefined || classifyWorkbenchError(error)?.code !== 'material-source-missing') {
@@ -355,7 +355,7 @@ export class WorkbenchHost {
           }
           const codeByPath = new Map<string, MaterialCode>()
           for (const filePath of uniquePaths) {
-            const ref = await ingestHostFile(this.ctx.attachments, filePath, this.inputLifetime.signal)
+            const ref = await ingestHostFile(this.blobs, filePath, this.inputLifetime.signal)
             const material = addMaterial(record, describeFile(ref))
             codeByPath.set(filePath, material.code)
           }

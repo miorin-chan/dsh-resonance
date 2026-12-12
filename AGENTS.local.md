@@ -7,7 +7,11 @@ Where the two conflict, this file wins.
 
 ## Scope
 
-This bundle provides one behavior.
+This bundle is the DeepSeek Harness Host/Client adapter
+over the shared isomorphic library `@miorin/resonance` (`packages/resonance`).
+Keep harness-agnostic domain logic, Node storage/PDF/tool engines, eight-locale dictionaries,
+and the React spatial canvas in `packages/resonance`, and keep DSH presets,
+Typert RPC, session guards, and slot wiring here.
 Check whether new behavior belongs in its own bundle.
 
 ## Project documentation

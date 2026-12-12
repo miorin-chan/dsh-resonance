@@ -5,19 +5,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply as applyHost, RESONANCE_PRESET_DEFINITION } from '../index.js'
-import { applyWatchEvent, BYTE_LIMIT, MAX_FILES, type WatchEvent, type WorkbenchSnapshot } from '../lib/core/contract.js'
-import { buildSummonPrompt } from '../lib/core/context.js'
-import { addAnnotation, addMaterial, editAnnotation, emptyRecord, presentMaterial, resolveAnnotation } from '../lib/core/graph.js'
-import { mutation, selection, snapshot, watchEvent } from '../lib/core/schema.js'
-import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/core/turn.js'
-import { locatePdfTextItems, resolveTextQuoteSpan } from '../lib/host/anchor-resolve.js'
-import { describeFile, readOriginal } from '../lib/host/materials.js'
-import { modelTools } from '../lib/host/model-tools.js'
-import { readPdfAsset } from '../lib/host/pdf-assets.js'
-import { PdfWorkerClient } from '../lib/host/pdf-worker-client.js'
-import { defaultWorkbenchFileIO, storedWorkbenchDocument, workbenchFilePath, WorkbenchStore, workspaceAttachmentPath, workspaceKey } from '../lib/host/store.js'
-import { WorkbenchHost } from '../lib/host/workbench-host.js'
+import { modelTools } from '../lib/model-tools.js'
+import {
+  addAnnotation, addMaterial, applyWatchEvent, buildSummonPrompt, BYTE_LIMIT,
+  defaultWorkbenchFileIO, describeFile, editAnnotation, emptyRecord, locatePdfTextItems,
+  MAX_FILES, mutation, PdfWorkerClient, presentMaterial, readOriginal, readPdfAsset,
+  resolveAnnotation, resolveTextQuoteSpan, selection, snapshot, storedWorkbenchDocument,
+  watchEvent, workbenchFilePath, WorkbenchStore, workspaceAttachmentPath, workspaceKey,
+  type WatchEvent, type WorkbenchSnapshot,
+} from '../lib/resonance.js'
 import { descriptors } from '../lib/rpc.js'
+import { MATERIAL_SOURCE, resultOfRun, toolOnly } from '../lib/turn.js'
+import { WorkbenchHost } from '../lib/workbench-host.js'
 
 const insight = (text: string, replyTo: readonly string[] = []) => ({ text, replyTo, anchor: null })
 const signal = new AbortController().signal

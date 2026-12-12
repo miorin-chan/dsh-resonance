@@ -7,21 +7,59 @@ import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/cl
 import type {} from '@deepseek-ai/dsh-client-file-upload/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import {
+  Button, FileTypeIcon, fileSizeText, IconBranchOutlineRegular, IconCheckOutlineRegular,
+  IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCloseOutlineRegular,
+  IconDeliverDocRegular, IconDownloadOutlineRegular, IconDragHandleOutlineRegular,
+  IconEditOutlineRegular, IconFlatListOutlineRegular, IconFullscreenOutlineRegular,
+  IconGoalOutlineRegular, IconLayersOutlineRegular, IconListPenOutlineRegular,
+  IconSearchOutlineRegular, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular,
+  IconTrashOutlineRegular, ImageLightbox, MarkdownText, StateDot, TextShimmer, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { BYTE_LIMIT, PACKAGE, PRESET, type WorkbenchApi } from '../lib/core/contract.js'
-import { WorkbenchError } from '../lib/core/errors.js'
+import { BYTE_LIMIT, LABELS, WorkbenchError, type WorkbenchApi, type WorkbenchKey } from '@miorin/resonance/core'
+import { removeCanvasStyles, ResonanceCanvas, type ResonancePrimitives } from '@miorin/resonance/react'
+import { PACKAGE, PRESET } from '../lib/constants.js'
 import { descriptors, NAMESPACE, type WorkbenchRemote } from '../lib/rpc.js'
-import { ResonanceCanvas } from './canvas/ResonanceCanvas.js'
-import { removeCanvasStyles } from './canvas/canvas-style.js'
-import { LABELS, NS, type WorkbenchKey } from './labels.js'
 
 export const inject = ['locale', 'slots', 'remote', 'fileUpload']
 
+const NS = 'dsh-resonance' as const
 const watchAction = `${NAMESPACE}/watch` as const
+
+const dshPrimitives: ResonancePrimitives = {
+  Button,
+  Tooltip,
+  MarkdownText,
+  ImageLightbox,
+  FileTypeIcon,
+  fileSizeText,
+  StateDot,
+  TextShimmer,
+  IconBranchOutlineRegular,
+  IconCheckOutlineRegular,
+  IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular,
+  IconCloseOutlineRegular,
+  IconDeliverDocRegular,
+  IconDownloadOutlineRegular,
+  IconDragHandleOutlineRegular,
+  IconEditOutlineRegular,
+  IconFlatListOutlineRegular,
+  IconFullscreenOutlineRegular,
+  IconGoalOutlineRegular,
+  IconLayersOutlineRegular,
+  IconListPenOutlineRegular,
+  IconSearchOutlineRegular,
+  IconSparkleRegular,
+  IconStopFillRegular,
+  IconThinkOutlineRegular,
+  IconTrashOutlineRegular,
+}
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -128,7 +166,7 @@ export function apply(ctx: Context): void {
     const allowed = useRemoteAccess(watchAction)
     const api = useMemo(() => apiFor(ctx, sessionId, lifetime.signal), [sessionId])
     if (!available || !allowed || preset !== PRESET) return null
-    return <ResonanceCanvas key={sessionId} sessionId={sessionId} api={api} t={t} />
+    return <ResonanceCanvas key={sessionId} sessionId={sessionId} api={api} t={t} primitives={dshPrimitives} />
   }
 
   function ResonanceViewGate({ useSession, useProjection, useRemoteAccess }:

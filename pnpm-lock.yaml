@@ -75,6 +75,9 @@ importers:
       '@deepseek-ai/dsh-typert-registry':
         specifier: 0.3.0-alpha.1
         version: 0.3.0-alpha.1(@deepseek-ai/cordis@4.2.0-alpha.4)
+      '@miorin/resonance':
+        specifier: link:../../packages/resonance
+        version: link:../../packages/resonance
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5

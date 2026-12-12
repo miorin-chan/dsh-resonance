@@ -1,8 +1,11 @@
 import type { InvocationDescriptor, RemoteResult, RemoteStreamHandle, TypertCodec } from '@deepseek-ai/dsh-typert-protocol'
 import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry'
 import { z } from 'zod'
-import { PACKAGE, type Mutation, type PdfAssetKind, type WatchEvent } from './core/contract.js'
-import { id, mutation, pdfAssetKind, pdfAssetName, selection, sessionId, watchEvent } from './core/schema.js'
+import { PACKAGE } from './constants.js'
+import {
+  id, mutation, pdfAssetKind, pdfAssetName, selection, sessionId, watchEvent,
+  type Mutation, type PdfAssetKind, type WatchEvent,
+} from '@miorin/resonance/core'
 
 export const NAMESPACE = 'resonanceWorkbench'
 const codec = <T>(name: string, schema: z.ZodType<T>): Extract<TypertCodec<T>, { mode: 'strict' }> => ({

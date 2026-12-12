@@ -1,6 +1,8 @@
 # 共鸣模式项目文档
 
 - [产品设计](../DESIGN.md)：问题、目标体验、边界与成功标准。
+- [共享同构库设计](../../../packages/resonance/DESIGN.md)：`@miorin/resonance` 的三层子路径（`core`、
+  `node`、`react`）与宿主适配契约。
 - [架构设计记录](../../../research/resonance-mode/design/resonance-mode.md)：领域数据模型、分层架构与 DSH 宿主缺口。
 - [验证记录](verification.md)：DSH 接入、浏览器用例和复验方式。
 - [中文使用指南](../README.zh.md) · [English README](../README.md)
