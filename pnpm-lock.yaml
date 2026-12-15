@@ -76,8 +76,8 @@ importers:
         specifier: 0.3.0-alpha.1
         version: 0.3.0-alpha.1(@deepseek-ai/cordis@4.2.0-alpha.4)
       '@miorin/resonance':
-        specifier: link:../../packages/resonance
-        version: link:../../packages/resonance
+        specifier: 0.1.0
+        version: 0.1.0
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
@@ -814,6 +814,15 @@ packages:
   '@js-temporal/polyfill@0.5.1':
     resolution: {integrity: sha512-hloP58zRVCRSpgDxmqCWJNlizAlUgJFqG2ypq79DCvyv9tHjRYMDOcPFjzfl/A1/YxDvRCZz8wvZvmapQnKwFQ==}
     engines: {node: '>=12'}
+
+  '@miorin/resonance@0.1.0':
+    resolution: {integrity: sha512-HRq4FbNR12eHwuAFvtFZkJqKJIPWG3cVlPvxBSNtxvOeS9UqnZ5ASpq9CgrGEyIwRS/Oeq5QihT/J6AaG7hC9g==}
+    engines: {node: ^22.18.0 || >=24.11.0}
+    peerDependencies:
+      react: ^18.3.0 || ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
 
   '@napi-rs/canvas-android-arm64@1.2.0':
     resolution: {integrity: sha512-Ya2Db4BrwM5WnQtdmA2iOw5O2yZ9vcd5fuX9GjlkQ3k87iWzDUxnijVz11IJrF8c+xBxUHzEgENXmA1yPdnZ2g==}
@@ -1778,6 +1787,14 @@ snapshots:
   '@js-temporal/polyfill@0.5.1':
     dependencies:
       jsbi: 4.3.2
+
+  '@miorin/resonance@0.1.0':
+    dependencies:
+      pdfjs-dist: 6.3.289
+      unpdf: 2.2.2(@napi-rs/canvas@1.2.0)(pdfjs-dist@6.3.289)
+      zod: 4.6.6
+    optionalDependencies:
+      '@napi-rs/canvas': 1.2.0
 
   '@napi-rs/canvas-android-arm64@1.2.0':
     optional: true
