@@ -531,21 +531,19 @@ export class WorkbenchHost {
     })
     ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal }, next) => {
       if (ctx.agentPresets.presetForSession(agent.session) !== PRESET) return next()
-      let hasNativeInput = false
       if (this.acceptsNativeInputs(agent)) {
         for (const message of messages) {
           const requestId = this.requestIdFor(agent, message)
           if (requestId === undefined) continue
-          hasNativeInput = true
           await this.saveNativeInput(agent, message, requestId)
         }
       }
       const run = this.running.get(agent.id)
       const ownsTurn = run?.agent === agent && run.turn === turn && !run.stopping
       const isSummon = (message: UserMessage) => message.id === run?.messageId && message.source.kind === SUMMON_SOURCE
-      if (!ownsTurn || (step === 1 ? !messages.some(isSummon) : !run.entered)) {
-        return step === 1 && hasNativeInput ? { kind: 'enter', messages: [] } : { kind: 'reject' }
-      }
+      // Saved native input ends its turn without a model step. Reject rather than enter empty:
+      // later pre-step listeners may append context to an `enter` decision and open a request.
+      if (!ownsTurn || (step === 1 ? !messages.some(isSummon) : !run.entered)) return { kind: 'reject' }
       const decision = await next()
       if (decision.kind === 'reject') return decision
       if (run.finished) return { kind: 'enter', messages: [] }

@@ -241,8 +241,8 @@ test('native Send commits insight, markdown, and image once with short codes and
   const fixture = workbench()
   const message = native({ type: 'file', attachment: fixture.file }, { type: 'image', attachment: fixture.image }, textPart('Read M1'))
   fixture.claim(message)
-  assert.deepEqual(await fixture.preStep([message]), { kind: 'enter', messages: [] })
-  assert.deepEqual(await fixture.preStep([message]), { kind: 'enter', messages: [] })
+  assert.deepEqual(await fixture.preStep([message]), { kind: 'reject' })
+  assert.deepEqual(await fixture.preStep([message]), { kind: 'reject' })
   assert.equal(fixture.writes, 1)
   const record = await fixture.readRecord()
   assert.deepEqual(record.submissions, [message.id])
@@ -265,6 +265,19 @@ test('native Send commits insight, markdown, and image once with short codes and
   assert.equal(snapshot.safeParse(snap).success, true)
   assert.equal(snap.activity.run.kind, 'idle')
   await stream.return?.()
+  await fixture.close()
+})
+
+test('native Send leaves no step for an outer context listener to extend', async () => {
+  const fixture = workbench()
+  const message = native(textPart('saved, not asked'))
+  fixture.claim(message)
+  // Mirrors DSH 0.3 context listeners, which append a reminder to any `enter` decision.
+  const reminder = { id: 'reminder', role: 'user', content: [textPart('context')], source: { kind: 'ptc-mode' } }
+  const decision = await fixture.preStep([message])
+  const extended = decision.kind === 'enter' ? { ...decision, messages: [...decision.messages, reminder] } : decision
+  assert.deepEqual(extended, { kind: 'reject' })
+  assert.deepEqual((await fixture.readRecord()).annotations.map((item) => item.text), ['saved, not asked'])
   await fixture.close()
 })
 
@@ -291,7 +304,7 @@ test('failed native saves keep input in queue and report failure until retry', a
   assert.equal((await stream.next()).value.inputError, undefined)
   fixture.claim(message)
   fixture.rejectWrites(true)
-  assert.deepEqual(await fixture.preStep([message]), { kind: 'enter', messages: [] })
+  assert.deepEqual(await fixture.preStep([message]), { kind: 'reject' })
   assert.deepEqual(fixture.agent.inbox.nextTurn, [message])
   assert.deepEqual((await stream.next()).value.inputError, { message: 'write failed' })
   assert.deepEqual(fixture.retired, [])
@@ -309,7 +322,7 @@ test('failed native saves keep input in queue and report failure until retry', a
 test('a corrected queued draft can be saved after a size rejection', async () => {
   const fixture = workbench()
   const message = native(textPart('a'.repeat(20_001)), { type: 'file', attachment: fixture.file })
-  assert.deepEqual(await fixture.preStep([message]), { kind: 'enter', messages: [] })
+  assert.deepEqual(await fixture.preStep([message]), { kind: 'reject' })
   const corrected = { ...message, content: [textPart('shortened draft')] }
   fixture.agent.inbox.nextTurn.splice(0, 1, corrected)
   fixture.discard(message)
@@ -701,7 +714,7 @@ test('missing or non-absolute workspace cwd is rejected', async (t) => {
 
   const msg = native(textPart('orphan'))
   missingCwd.claim(msg)
-  assert.deepEqual(await missingCwd.preStep([msg]), { kind: 'enter', messages: [] })
+  assert.deepEqual(await missingCwd.preStep([msg]), { kind: 'reject' })
   assert.equal(missingCwd.writes, 0)
   assert.deepEqual(missingCwd.agent.inbox.nextTurn, [msg])
 
