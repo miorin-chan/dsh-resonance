@@ -19,10 +19,10 @@ Run `pnpm install` in this directory and select it in **Plugins → Add plugin**
 
 ## Screenshots
 
-The canvas shows two selected annotation cards and selection actions (Chinese UI).
+The canvas shows two selected annotation cards and selection actions in the document's interface language.
 
 | | Light | Dark |
 | --- | --- | --- |
-| Resonance canvas | ![Resonance canvas with two selected annotation cards in the light theme](docs/assets/screenshots/main-light.png) | ![Resonance canvas with two selected annotation cards in the dark theme](docs/assets/screenshots/main-dark.png) |
+| Resonance canvas | ![Resonance canvas with two selected annotation cards in the light theme](docs/assets/screenshots/main-en-light.png) | ![Resonance canvas with two selected annotation cards in the dark theme](docs/assets/screenshots/main-en-dark.png) |
 
 [Project documentation](docs/README.md)
