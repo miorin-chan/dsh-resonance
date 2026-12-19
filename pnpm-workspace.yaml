@@ -4,3 +4,4 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@miorin/resonance@0.1.0'
+  - '@miorin/resonance@0.1.1'
