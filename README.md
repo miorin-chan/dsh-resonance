@@ -21,8 +21,8 @@ Run `pnpm install` in this directory and select it in **Plugins → Add plugin**
 
 The canvas shows two selected annotation cards and selection actions in the document's interface language.
 
-| | Light | Dark |
-| --- | --- | --- |
-| Resonance canvas | ![Resonance canvas with two selected annotation cards in the light theme](docs/assets/screenshots/main-en-light.png) | ![Resonance canvas with two selected annotation cards in the dark theme](docs/assets/screenshots/main-en-dark.png) |
+<picture> <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/main-en-dark.png">
+<img width="754" alt="Resonance canvas with two selected annotation cards and Summon model"
+src="docs/assets/screenshots/main-en-light.png"> </picture>
 
 [Project documentation](docs/README.md)

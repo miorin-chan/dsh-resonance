@@ -18,8 +18,7 @@
 
 画布中展示了两张被选中的批注卡片与底部选区操作条。
 
-| | 浅色 | 深色 |
-| --- | --- | --- |
-| 共鸣画布 | ![浅色主题下的共鸣画布与选中的批注卡片](docs/assets/screenshots/main-light.png) | ![深色主题下的共鸣画布与选中的批注卡片](docs/assets/screenshots/main-dark.png) |
+<picture> <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/main-dark.png"> <img
+width="754" alt="共鸣画布中选中的两张批注卡片与底部选区操作条" src="docs/assets/screenshots/main-light.png"> </picture>
 
 [项目文档](docs/README.md)
