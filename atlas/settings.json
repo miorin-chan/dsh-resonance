@@ -5,6 +5,8 @@
     {
       "id": "detail",
       "control": "detail",
+      "group": "@miorin/dsh-atlas-profile#misc",
+      "keywords": {"zh":["论文","批注","共读"]},
       "title": {
         "de": "Resonanzmodus",
         "en": "Resonance mode",
