@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "owner": "@miorin/dsh-resonance",
+  "items": [
+    {
+      "id": "detail",
+      "control": "detail",
+      "title": {
+        "de": "Resonanzmodus",
+        "en": "Resonance mode",
+        "es": "Modo Resonancia",
+        "fr": "Mode Résonance",
+        "ja": "共鳴モード",
+        "pt": "Modo Ressonância",
+        "ru": "Режим резонанса",
+        "zh": "共鸣模式"
+      }
+    }
+  ]
+}
