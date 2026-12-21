@@ -14,8 +14,7 @@ Co-read papers with a model on a workspace-shared spatial canvas of movable read
 - Canvas state is shared per workspace in `<workspace>/.dsh/resonance/workbench.json`,
   while active runs and camera views stay per session.
 
-Requires Node.js 24+ and DeepSeek Harness `0.2.2-rc.5`.
-Run `pnpm install` in this directory and select it in **Plugins → Add plugin**.
+Requires Node.js 24+. Run `pnpm install` in this directory and select it in **Plugins → Add plugin**.
 
 ## Screenshots
 

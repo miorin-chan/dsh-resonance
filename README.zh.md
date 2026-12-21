@@ -11,8 +11,7 @@
 - 平移、缩放画布并就地高亮生成批注卡片，按住 `Shift`（或点击 **选择**）选中批注后点击 **呼唤模型**。
 - 画布与批注按工作区保存在 `<workspace>/.dsh/resonance/workbench.json`，模型运行态与视角位置仍按会话独立保存。
 
-需要 Node.js 24+ 与 DeepSeek Harness `0.2.2-rc.5`。
-在本目录运行 `pnpm install` 后，通过 **插件 → 添加插件** 选择该目录即可启用。
+需要 Node.js 24+。在本目录运行 `pnpm install` 后，通过 **插件 → 添加插件** 选择该目录即可启用。
 
 ## 界面截图
 
