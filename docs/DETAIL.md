@@ -1,3 +1,3 @@
-![Resonance canvas with two selected annotation cards in the light theme](assets/screenshots/main-en-light.png)
+![Two selected annotation cards on the Resonance canvas](assets/screenshots/main-en-light.png)
 
-Switch to the **Resonance** tab in a Resonance session, select annotations, and click **Summon model**.
+[View user guide](https://github.com/miorin-chan/dsh-resonance/blob/main/README.md)

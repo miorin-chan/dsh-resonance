@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Resonance mode",
-    "description": "Read papers and ask the model to respond to selected annotations.",
+    "description": "Read papers with the model on a shared canvas, and ask it to respond to the annotations you select.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "共鸣模式",
-    "description": "共同阅读论文，选中批注后呼唤模型回应。",
+    "description": "和模型在同一张画布上共读论文，选中批注后请它回应。",
     "detail": "docs/DETAIL.zh.md"
   }
 }
