@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4 — 2026-12-22
+
+- Upgrade `@miorin/resonance` from `0.1.1` to `0.1.2` so updated localized copy and formal address take effect.
+- Expose native plugin details to Atlas, shorten the detail page, and refresh bilingual screenshots.
+
 ## 0.1.3 — 2026-12-19
 
 - Upgrade `@miorin/resonance` to `0.1.1` (move overlapping cards off expanding readers

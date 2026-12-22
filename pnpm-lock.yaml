@@ -76,8 +76,8 @@ importers:
         specifier: 0.3.0-rc.4
         version: 0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)
       '@miorin/resonance':
-        specifier: 0.1.1
-        version: 0.1.1
+        specifier: 0.1.2
+        version: 0.1.2
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
@@ -815,8 +815,8 @@ packages:
     resolution: {integrity: sha512-hloP58zRVCRSpgDxmqCWJNlizAlUgJFqG2ypq79DCvyv9tHjRYMDOcPFjzfl/A1/YxDvRCZz8wvZvmapQnKwFQ==}
     engines: {node: '>=12'}
 
-  '@miorin/resonance@0.1.1':
-    resolution: {integrity: sha512-fYiFvXd9tF1SofdKYD4Pn+sc5gtkmH9r8+Wv7+Z9gk8ZO7ulFdKs//ljyP86gfCJcVL4n2YKwVrf8bhIVJkUJg==}
+  '@miorin/resonance@0.1.2':
+    resolution: {integrity: sha512-XE+yWcbkR2fcNV7upryotNYgIRYKmh9yhFUi6fLHdqc/rXDoByZspKAJmD07ciwz0B9K2CS8/EW92ITUYhA2rg==}
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
@@ -1789,7 +1789,7 @@ snapshots:
     dependencies:
       jsbi: 4.3.2
 
-  '@miorin/resonance@0.1.1':
+  '@miorin/resonance@0.1.2':
     dependencies:
       pdfjs-dist: 6.3.289
       unpdf: 2.2.2(@napi-rs/canvas@1.2.0)(pdfjs-dist@6.3.289)

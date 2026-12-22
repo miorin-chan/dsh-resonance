@@ -3,5 +3,5 @@ allowBuilds:
   'esbuild@0.28.2': false
 
 minimumReleaseAgeExclude:
-  - '@miorin/resonance@0.1.0'
-  - '@miorin/resonance@0.1.1'
+  - '@miorin/resonance@0.1.0 || 0.1.2'
+  - '@miorin/resonance@0.1.1 || 0.1.2'
