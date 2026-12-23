@@ -1,116 +1,42 @@
 # AGENTS.local
 
 Project rules for this DSH plugin bundle.
-This file supplements [AGENTS.md](AGENTS.md); read that file first.
-Adjust or extend this file for the project.
-Where the two conflict, this file wins.
+This file supplements [AGENTS.md](AGENTS.md) and takes precedence where the two conflict.
+Inside `default-workspace`, shared plugin development, UI, Atlas, and release rules live
+in the workspace root's `AGENTS.local.md` and `.agents/skills/`; keep only rules specific to this bundle here.
 
 ## Scope
 
-This bundle is the DeepSeek Harness Host/Client adapter
+This bundle is the DSH Host/Client adapter
 over the shared isomorphic library `@miorin/resonance` (`packages/resonance`).
 Keep harness-agnostic domain logic, Node storage/PDF/tool engines, eight-locale dictionaries,
-and the React spatial canvas in `packages/resonance`, and keep DSH presets,
-Typert RPC, session guards, and slot wiring here.
-Check whether new behavior belongs in its own bundle.
+and the React spatial canvas in that library; keep DSH presets, Typert RPC, session guards, and slot wiring here.
 
-## Project documentation
+## Documentation and locales
 
-- `README.md` is for users: installation, usage, commands, and limits.
-  Provide `README.zh.md` as its Chinese version.
-- [DESIGN.md](DESIGN.md) is the product design entry point.
-  Read it before changing product behavior.
-  It explains the user problem, intended experience, scope, and observable success criteria.
-- Keep implementation contracts, proposals, and verification records separate
-  from the product design, using [docs/README.md](docs/README.md) as the index
-  (with [research/resonance-mode/design/resonance-mode.md](../../research/resonance-mode/design/resonance-mode.md)
-  retained as background architecture reference).
-  Verification records say what was actually tested.
-- `CHANGELOG.md` records changes by version when publishing releases.
-  Keep progress, schedules, and debugging notes in task records.
-  Before closing a task, update the product design with approved decisions and link back to it.
+- Keep `README.md` (English) and `README.zh.md` (Chinese) for users; read [DESIGN.md](DESIGN.md)
+  before changing product behavior, and index implementation notes and verification records
+  in [docs/README.md](docs/README.md).
+- Maintain all eight locales (`en`, `zh`, `ja`, `de`, `es`, `fr`, `pt`, `ru`) together
+  across `locale/*.json` and runtime labels.
 - Keep the plugin page to a short `meta.description` plus one image and a guide link in `docs/DETAIL.md` (English)
   and `docs/DETAIL.zh.md` (Chinese); other locales fall back to English.
+- The [Resonance mode study](../../research/resonance-mode/design/resonance-mode.md)
+  in the workspace remains the background architecture reference.
+- Screenshots are defined in `scripts/shots.mts`; refresh them with `npx @miorin/dsh-plugin-shots --write`.
 
-## Language
+## Structure and boundaries
 
-- For the main README, prefer English and provide a Chinese version.
-- Prefer Chinese for designs and documentation.
-- Keep user-facing text translatable through the project's localization mechanism,
-  and maintain all eight locales (`en`, `zh`, `ja`, `de`, `es`, `fr`, `pt`, `ru`) together.
-- Use English for code identifiers and keep established technical terms in English when helpful
-  for precision or searchability.
+- Keep this bundle independently installable and toggleable,
+  using supported DSH plugin APIs only (do not modify DSH or patch its internals).
+  Keep the factory side-effect-free and release resources in `apply` via `ctx.effect` or `ctx.on`.
+- Source lives under `src/` (`host/`, `client/`, `lib/`); `index.js`, `client.js`,
+  `lib/`, and compiled `scripts/*.mjs` are build outputs ignored by Git.
 
-## Structure
+## Build, check, and format
 
-- Use TypeScript for plugin source unless otherwise specified.
-  For TypeScript plugins, use the workspace TypeScript base.
-  Put Host, Client, and private module sources under `src/host/`, `src/client/`, and `src/lib/` as needed.
-  `npm run build:tools` compiles `scripts/*.mts` to adjacent `.mjs` files for the build and version checks.
-  The build generates `client.js` and `index.js` from the TypeScript entries.
-  Git ignores the generated files.
-  Include the runtime files in the npm package.
-- Keep Plugin Manager metadata in `locale/*.json` and runtime translations in `LABELS` in the Client source.
-- Node.js 22.18 or newer runs the `.test.mts` files directly.
-  The client test uses a fake `ctx` to check registration, resources, and cleanup.
-- `docs/scripts/reflow` is the standalone documentation formatter and requires Python 3.11 or newer.
-
-## Reusing native DSH UI
-
-- Prefer native DSH components, behavior, theme tokens, and layouts from comparable screens
-  to reduce code and maintenance.
-- Prefer runtime reuse through supported slots, component factories,
-  or host-provided modules when performance is acceptable.
-  Let the host supply the implementation and write only the code needed to fill gaps in existing components
-  and extension points.
-- When statically importing or bundling official code or assets, annotate the reference
-  with the upstream package, version or commit, source path, and symbol name.
-  Keep applicable licenses and attribution so future updates can be traced to the source.
-
-## Implementation
-
-- Keep the bundle independently installable and toggleable.
-  Keep runtime modules private to this bundle and put shared tools in the workspace `tools/` directory.
-- Implement the feature through supported DSH plugin APIs and extension points.
-  Keep DSH source and installed files intact.
-  Do not patch global behavior or override DSH internals.
-  If the available extension points are insufficient, report the limitation and keep the implementation
-  within the supported scope.
-- Reuse the DSH type declarations for the supported runtime version.
-  Preserve types across plugin interfaces, configuration, and events.
-  Validate and narrow unknown inputs, and keep the type dependencies in sync.
-- Keep the factory free of side effects.
-  Register resources in `apply` with `ctx.effect` or `ctx.on` and return cleanup functions.
-- Prefer recognizable icons for common action buttons, and use visible text only
-  when an icon alone would leave the action unclear.
-- Replace the placeholder icon with original artwork and update the title and description
-  in all eight locale files before release.
-- Resolve every scaffold placeholder before release.
-
-## Versioning
-
-Major version upgrades are the user's decision; regular iterations stay on the current major version.
-Update `CHANGELOG.md` when releasing.
-
-## Verification
-
-- Use `pnpm install --frozen-lockfile` to install dependencies and build a source checkout.
-  Run `npm test` to build and test, and `npm run check` to verify types and the local build artifacts.
-  `npm pack --dry-run --json` checks the built package.
-- From the workspace root, run `node tools/new-dsh-plugin/cli.mts --check plugins/<id>` to check the manifest,
-  locale JSON, and the other scaffold files.
-- Use a disposable profile for installation tests.
-  Distinguish fixture results from observations in the UI.
-- After a DSH upgrade, run the tests and verify the behavior in the running UI.
-  Record what to verify.
-- Feature screenshots are defined in `scripts/shots.mts` and captured
-  with [`@miorin/dsh-plugin-shots`](https://github.com/miorin-chan/dsh-plugin-shots) (`npx @miorin/dsh-plugin-shots`,
-  or `--write` to update `docs/assets/screenshots/` in place).
-
-## Markdown
-
-- Run `docs/scripts/reflow md <path>` to format edited Markdown.
-- Run `prek install` once per checkout to format staged Markdown at commit time.
-  Keep the generated `AGENTS.md` byte-for-byte identical to the shared template.
-- When committing in the DSH sandbox, use `PREK_HOME="${TMPDIR:?}/prek-dsh" git commit -m "<commit message>"`
-  to run the reflow hook with a writable cache and log directory.
+- Run `pnpm install --frozen-lockfile` on checkout.
+  Run `npm test`, `npm run check`, and `npm pack --dry-run --json` to verify.
+- Format edited Markdown with `docs/scripts/reflow md <path>`, and run `prek install` once
+  after cloning, because Git does not copy hooks (in the DSH sandbox,
+  commit with `PREK_HOME="${TMPDIR:?}/prek-dsh" git commit -m "..."`).
