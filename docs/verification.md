@@ -39,7 +39,7 @@
   夹杂的普通正文被过滤，未污染界面或后续请求。
 - **异常与隔离**：纯正文无工具响应触发 `Response failed` 并阻止正文入库；「对话」↔「轨迹」切换保持同一原生输入框节点；
   普通会话无画布及共振工具；切回共振会话并刷新页面后，批注、折叠状态与拖拽固定坐标完整保留。
-- **视觉验收与单测**：人工审阅浅色与深色模式截图（见 `research/resonance-mode/2026-11-24-spatial-canvas/`），
+- **视觉验收与单测**：人工审阅浅色与深色模式截图（见 `archive/research/resonance-mode/2026-11-24-spatial-canvas/`），
   确认卡片边框对比度、贝塞尔连线、浅深双主题与底部栏排布均无遮挡或溢出；插件单测 18/18 通过，构建校验、
   `typecheck`、`sync-types.mjs --check`、`new-dsh-plugin --check` 与 `npm pack --dry-run` 均通过，
   浏览器零 console / 异常 / 加载错误。
