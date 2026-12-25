@@ -7,7 +7,7 @@
 - [验证记录](verification.md)：DSH 接入、浏览器用例和复验方式。
 - [中文使用指南](../README.zh.md) · [English README](../README.md)
 
-开发约定见 [AGENTS.md](../AGENTS.md) 与 [AGENTS.local.md](../AGENTS.local.md)。
+开发约定见 [AGENTS.md](../AGENTS.md)。
 
 ## 附件存放补充
 
