@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 — 2026-12-26
+
+- Support the DSH 0.4.0 release line.
+
 ## 0.1.4 — 2026-12-22
 
 - Upgrade `@miorin/resonance` from `0.1.1` to `0.1.2` so updated localized copy and formal address take effect.

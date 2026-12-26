@@ -1,6 +1,6 @@
 {
   "name": "@miorin/dsh-resonance",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "MIT",
   "description": "Read papers and ask the agent to respond with annotations.",
   "type": "module",
