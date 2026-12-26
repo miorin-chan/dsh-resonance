@@ -2,109 +2,105 @@ import assert from 'node:assert/strict'
 import { readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
-import * as zod from 'zod'
+import * as React from 'react'
+import {
+  assertEightLocaleParity,
+  createTestContext,
+  installDomEnvironment,
+  loadClientBundle,
+} from '@miorin/dsh-plugin-test-kit'
 
-let activeEffectSink: (() => void)[] | null = null
+const clientUrl = new URL('../client.js', import.meta.url)
 
-const stubPrimitive = (name: string) => Object.assign((props: unknown) => ({ type: name, props }), { displayName: name })
-const stubDshPrimitives = {
-  Button: stubPrimitive('Button'),
-  Tooltip: stubPrimitive('Tooltip'),
-  MarkdownText: stubPrimitive('MarkdownText'),
-  ImageLightbox: stubPrimitive('ImageLightbox'),
-  FileTypeIcon: stubPrimitive('FileTypeIcon'),
-  fileSizeText: (bytes: number) => `${bytes} B`,
-  StateDot: stubPrimitive('StateDot'),
-  TextShimmer: stubPrimitive('TextShimmer'),
-  IconBranchOutlineRegular: stubPrimitive('IconBranchOutlineRegular'),
-  IconCheckOutlineRegular: stubPrimitive('IconCheckOutlineRegular'),
-  IconChevronDownOutlineRegular: stubPrimitive('IconChevronDownOutlineRegular'),
-  IconChevronUpOutlineRegular: stubPrimitive('IconChevronUpOutlineRegular'),
-  IconCloseOutlineRegular: stubPrimitive('IconCloseOutlineRegular'),
-  IconDeliverDocRegular: stubPrimitive('IconDeliverDocRegular'),
-  IconDownloadOutlineRegular: stubPrimitive('IconDownloadOutlineRegular'),
-  IconDragHandleOutlineRegular: stubPrimitive('IconDragHandleOutlineRegular'),
-  IconEditOutlineRegular: stubPrimitive('IconEditOutlineRegular'),
-  IconFlatListOutlineRegular: stubPrimitive('IconFlatListOutlineRegular'),
-  IconFullscreenOutlineRegular: stubPrimitive('IconFullscreenOutlineRegular'),
-  IconGoalOutlineRegular: stubPrimitive('IconGoalOutlineRegular'),
-  IconLayersOutlineRegular: stubPrimitive('IconLayersOutlineRegular'),
-  IconListPenOutlineRegular: stubPrimitive('IconListPenOutlineRegular'),
-  IconSearchOutlineRegular: stubPrimitive('IconSearchOutlineRegular'),
-  IconSparkleRegular: stubPrimitive('IconSparkleRegular'),
-  IconStopFillRegular: stubPrimitive('IconStopFillRegular'),
-  IconThinkOutlineRegular: stubPrimitive('IconThinkOutlineRegular'),
-  IconTrashOutlineRegular: stubPrimitive('IconTrashOutlineRegular'),
-}
+const stubButton = ({ variant, size, icon, className, children, type, ...rest }: any) => (
+  React.createElement(
+    'button',
+    { ...rest, type: type ?? 'button', 'data-variant': variant, 'data-size': size, 'data-resonance-primitive': 'Button', className },
+    icon,
+    children,
+  )
+)
+const stubTooltip = ({ children }: any) => (
+  React.createElement('span', { 'data-resonance-primitive': 'Tooltip' }, children)
+)
+const stubMarkdownText = ({ text }: any) => (
+  React.createElement('div', { 'data-resonance-primitive': 'MarkdownText' }, text)
+)
 
-let moduleEntry: any
-const previousWindow = (globalThis as any).window
-;(globalThis as any).window = { __ModuleLoader__: { load(entry: unknown) { moduleEntry = entry } } }
-try {
-  await import('../client.js' as string)
-} finally {
-  if (previousWindow === undefined) delete (globalThis as any).window
-  else (globalThis as any).window = previousWindow
-}
-
-assert.equal(moduleEntry.id, '@miorin/dsh-resonance')
-const plugin = moduleEntry.factory((id: string) => {
-  if (id === 'zod') return zod
-  if (id === '@deepseek-ai/dsh-client-ui-primitives') return stubDshPrimitives
-  if (id === 'react') {
-    return {
-      cloneElement: (el: any, extra: any) => ({ ...el, props: { ...(el?.props ?? {}), ...extra } }),
-      createContext: <T,>(defaultValue: T) => ({ Provider: 'Provider', _currentValue: defaultValue }),
-      memo: <T,>(fn: T): T => fn,
-      startTransition: (fn: () => void) => fn(),
-      useCallback: <T,>(fn: T): T => fn,
-      useContext: <T,>(ctx: { _currentValue: T }): T => ctx._currentValue,
-      useEffect: () => {},
-      useLayoutEffect(fn: () => void | (() => void)) {
-        const cleanup = fn()
-        if (typeof cleanup === 'function' && activeEffectSink) activeEffectSink.push(cleanup)
-      },
-      useMemo<T>(fn: () => T): T { return fn() },
-      useRef: <T,>(init: T) => ({ current: init }),
-      useState: <T,>(init: T | (() => T)) => [typeof init === 'function' ? (init as () => T)() : init, () => {}],
-      useSyncExternalStore: <T,>(_sub: unknown, getSnapshot: () => T): T => getSnapshot(),
-    }
-  }
-  if (id === 'react/jsx-runtime') {
-    const create = (type: unknown, props: unknown) => ({ type, props })
-    return { jsx: create, jsxs: create, Fragment: 'Fragment' }
-  }
-  return {}
+const bundle = loadClientBundle(clientUrl, {
+  expectedId: '@miorin/dsh-resonance',
+  allowExternal: ['zod'],
+  primitiveOverrides: {
+    Button: stubButton,
+    Tooltip: stubTooltip,
+    MarkdownText: stubMarkdownText,
+    fileSizeText: (bytes: number) => `${bytes} B`,
+  },
 })
-
-function mount(component: (props: any) => any, props: any) {
-  const cleanups: (() => void)[] = []
-  activeEffectSink = cleanups
-  try {
-    component(props)
-  } finally {
-    activeEffectSink = null
-  }
-  return () => {
-    for (const cleanup of cleanups.splice(0).reverse()) cleanup()
-  }
-}
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-function placeholdersOf(text: string): string[] {
-  return [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!).sort()
+function createResonanceTestContext(options?: Parameters<typeof createTestContext>[0]) {
+  const ctx = createTestContext(options)
+  const origEffect = ctx.effect
+  const pendingEffects: Promise<unknown>[] = []
+  // Real Cordis awaits Promise disposers returned by ctx.effect (e.g. remote.$mount).
+  ctx.effect = (install, label) => origEffect(() => {
+    const result = install()
+    if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
+      const settled = Promise.resolve(result)
+      pendingEffects.push(settled)
+      return async () => {
+        const dispose = await settled
+        if (typeof dispose === 'function') await dispose()
+      }
+    }
+    return result
+  }, label)
+  return { ctx, pendingEffects }
 }
 
-function makeTranslator(dict: Record<string, string>) {
-  return (key: string, vars?: Record<string, string | number>) => {
-    const template = dict[key] ?? key
-    if (!vars) return template
-    return template.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? String(vars[name]) : match))
-  }
+function createSampleWatchStream(signal: AbortSignal) {
+  return Object.assign(
+    (async function* () {
+      yield {
+        kind: 'snapshot',
+        snapshot: {
+          materials: [],
+          annotations: [{
+            id: 'ann-1',
+            code: 'A1',
+            author: 'model',
+            text: 'Annotated note',
+            replyTo: [],
+            anchor: null,
+            revision: 1,
+            pendingDeletion: false,
+            createdAt: 1,
+            updatedAt: 1,
+            layout: { x: 0, y: 0, pinned: true },
+          }],
+          activity: {
+            run: { kind: 'idle' },
+            reasoning: '',
+            focus: null,
+            steps: [],
+            turnCreatedIds: [],
+            turnUpdatedIds: [],
+          },
+          inputError: { code: 'workbench-unavailable', message: 'test banner' },
+        },
+      }
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', () => resolve(), { once: true })
+      })
+    })(),
+    { dispose() {} },
+  )
 }
 
-test('mounts Resonance tab in conversation.view only after leaving blank new session and injects DSH primitives', async () => {
+test('mounts Resonance tab in conversation.view only after leaving blank new session and injects DSH primitives', async (t) => {
   const clientPath = resolve(import.meta.dirname, '../client.js')
   const clientSize = statSync(clientPath).size
   assert.ok(clientSize < 768 * 1024, `client.js should stay lean (<768 KiB), got ${clientSize} bytes`)
@@ -128,71 +124,42 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
     assert.ok(occurrences <= 1, `Unexpected extra occurrence of "${leaked}" in client.js (${occurrences})`)
   }
 
-  assert.deepEqual(plugin.inject, ['locale', 'slots', 'remote', 'fileUpload'])
+  assert.deepEqual(bundle.plugin.inject, ['locale', 'slots', 'remote', 'fileUpload'])
 
-  const registrations = new Map<string, any>()
-  const components = new Map<string, (...args: any[]) => any>()
-  const labels = new Map<string, any>()
-  const effects: Promise<any>[] = []
-  let activeLocale: 'zh' | 'en' = 'zh'
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  t.after(() => dom.restore())
+
   let remoteMounted = false
-  let viewUnregisterCount = 0
+  const { ctx, pendingEffects } = createResonanceTestContext({
+    activeLocale: 'zh',
+    services: {
+      remote: {
+        async $mount({ descriptors }: { descriptors: readonly { method: string }[] }) {
+          assert.deepEqual(
+            descriptors.map((descriptor) => descriptor.method),
+            ['watch', 'mutate', 'readMaterial', 'readPdfAsset', 'summon', 'stop'],
+          )
+          remoteMounted = true
+          return async () => { remoteMounted = false }
+        },
+      },
+      'remote.resonanceWorkbench': {
+        watch: (_sessionId: string, signal: AbortSignal) => createSampleWatchStream(signal),
+      },
+    },
+  })
+  const roots = bundle.createRootManager()
+  t.after(async () => {
+    await roots.unmountAllAsync()
+    await ctx.dispose()
+  })
 
-  const ctx = {
-    effect(install: () => unknown) {
-      effects.push(Promise.resolve(install()))
-    },
-    locale: {
-      register(namespace: string, dictionaries: unknown) {
-        labels.set(namespace, dictionaries)
-        return () => { labels.delete(namespace) }
-      },
-      bind(namespace: string) {
-        return (key: string, vars?: Record<string, string | number>) => {
-          const dict = labels.get(namespace)?.[activeLocale] ?? {}
-          return makeTranslator(dict)(key, vars)
-        }
-      },
-    },
-    remote: {
-      async $mount({ descriptors }: { descriptors: readonly { method: string }[] }) {
-        assert.deepEqual(
-          descriptors.map((descriptor) => descriptor.method),
-          ['watch', 'mutate', 'readMaterial', 'readPdfAsset', 'summon', 'stop'],
-        )
-        remoteMounted = true
-        return async () => { remoteMounted = false }
-      },
-    },
-    slots: {
-      inject(_slot: string, register: () => unknown) {
-        const dispose = register()
-        ctx.effect(() => dispose)
-        return dispose
-      },
-      register(options: { name: string }, component: (...args: any[]) => any) {
-        assert.equal(typeof component, 'function')
-        registrations.set(options.name, options)
-        components.set(options.name, component)
-        let active = true
-        return () => {
-          if (!active) return
-          active = false
-          if (options.name === 'conversation.view') viewUnregisterCount++
-          if (components.get(options.name) === component) {
-            registrations.delete(options.name)
-            components.delete(options.name)
-          }
-        }
-      },
-    },
-  }
+  bundle.plugin.apply(ctx)
+  await Promise.all(pendingEffects)
+  assert.equal(ctx.slots.has('conversation.session.header.utilities'), true)
+  assert.equal(ctx.slots.has('conversation.view'), false)
 
-  plugin.apply(ctx)
-  const disposers = await Promise.all(effects)
-  assert.deepEqual([...registrations.keys()], ['conversation.session.header.utilities'])
-
-  const renderGate = components.get('conversation.session.header.utilities')!
+  const gateEntry = ctx.slots.require('conversation.session.header.utilities')
   const props = {
     sessionId: 'test-session',
     useSession: (select: (s: any) => unknown) => select({ subagent: null, removed: false }),
@@ -202,108 +169,91 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   }
 
   // Non-Resonance preset keeps conversation.view unregistered
-  const unmountStandard = mount(renderGate, { ...props, useProjection: () => 'standard' })
+  const standardGate = roots.mountSlot(gateEntry, { ownerProps: { ...props, useProjection: () => 'standard' } })
   await tick()
-  assert.equal(registrations.has('conversation.view'), false)
-  unmountStandard()
+  assert.equal(ctx.slots.has('conversation.view'), false)
+  standardGate.unmount()
 
   // Active Resonance session registers conversation.view right after chat (order: 5)
-  const unmountSessionA = mount(renderGate, props)
+  const gateSessionA = roots.mountSlot(gateEntry, { ownerProps: props })
   await tick()
-  assert.equal(registrations.has('conversation.view'), true)
-  const viewOptions = registrations.get('conversation.view')
-  assert.equal(viewOptions.id, 'resonance')
-  assert.equal(viewOptions.order, 5)
-  assert.equal(viewOptions.locale, 'dsh-resonance')
-  assert.equal(viewOptions.label(), '共鸣')
-  activeLocale = 'en'
-  assert.equal(viewOptions.label(), 'Resonance')
+  assert.equal(ctx.slots.has('conversation.view'), true)
+  const viewEntry = ctx.slots.require('conversation.view')
+  const viewVersionAfterA = ctx.slots.getVersion('conversation.view')
+  const viewLabel = viewEntry.options.label as () => string
+  assert.equal(viewEntry.options.id, 'resonance')
+  assert.equal(viewEntry.options.order, 5)
+  assert.equal(viewEntry.options.locale, 'dsh-resonance')
+  assert.equal(viewLabel(), '共鸣')
+  await roots.act(async () => {
+    ctx.locale.setLocale('en')
+  })
+  assert.equal(viewLabel(), 'Resonance')
 
-  const renderWorkbench = components.get('conversation.view')!
-  assert.equal(renderWorkbench({ ...props, useProjection: () => 'standard' }), null)
-  assert.equal(renderWorkbench({ ...props, useRemoteAccess: () => false }), null)
-  assert.equal(renderWorkbench({ ...props, useSession: (select: any) => select({ subagent: {} }) }), null)
-  const canvasElement = renderWorkbench(props)
-  assert.notEqual(canvasElement, null)
-  assert.equal(canvasElement.props.primitives.Button, stubDshPrimitives.Button)
-  assert.equal(canvasElement.props.primitives.MarkdownText, stubDshPrimitives.MarkdownText)
-  assert.equal(canvasElement.props.primitives.Tooltip, stubDshPrimitives.Tooltip)
-
-  // Switching directly to another Resonance session keeps conversation.view mounted without flicker
-  const unmountSessionB = mount(renderGate, { ...props, sessionId: 'test-session-2' })
-  unmountSessionA()
-  await tick()
-  assert.equal(registrations.has('conversation.view'), true)
-  assert.equal(viewUnregisterCount, 0)
-
-  // Leaving Resonance sessions unregisters conversation.view
-  unmountSessionB()
-  await tick()
-  assert.equal(registrations.has('conversation.view'), false)
-  assert.equal(viewUnregisterCount, 1)
-
-  const dictionaries = labels.get('dsh-resonance')
-  assert.equal(dictionaries.zh.summary, '共鸣模式')
-  assert.equal(dictionaries.zh.tab, '共鸣')
-  assert.equal(dictionaries.en.tab, 'Resonance')
-  assert.deepEqual(Object.keys(dictionaries).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
-  const keys = Object.keys(dictionaries.en).sort()
-  for (const [locale, dictionary] of Object.entries(dictionaries) as [string, Record<string, string>][]) {
-    assert.deepEqual(Object.keys(dictionary).sort(), keys)
-    for (const key of keys) {
-      assert.equal(typeof dictionary[key], 'string', `${locale}.${key} must be a string`)
-      assert.deepEqual(
-        placeholdersOf(dictionary[key]!),
-        placeholdersOf(dictionaries.en[key]!),
-        `Placeholder mismatch for ${locale}.${key}`,
-      )
-    }
+  const { t: _unusedT, ...workbenchProps } = props
+  const blockedViews = [
+    roots.mountSlot(viewEntry, { locale: ctx.locale, ownerProps: { ...workbenchProps, useProjection: () => 'standard' } }),
+    roots.mountSlot(viewEntry, { locale: ctx.locale, ownerProps: { ...workbenchProps, useRemoteAccess: () => false } }),
+    roots.mountSlot(viewEntry, { locale: ctx.locale, ownerProps: { ...workbenchProps, useSession: (select: any) => select({ subagent: {} }) } }),
+  ]
+  for (const blocked of blockedViews) {
+    assert.equal(blocked.container.innerHTML, '')
+    blocked.unmount()
   }
 
+  const workbench = await roots.mountSlotAsync(viewEntry, { locale: ctx.locale, ownerProps: workbenchProps })
+  await roots.act(async () => { await tick() })
+  assert.ok(workbench.container.querySelector('[data-resonance-primitive="Button"]'), 'Injected Button primitive should render')
+  assert.ok(workbench.container.querySelector('[data-resonance-primitive="MarkdownText"]'), 'Injected MarkdownText primitive should render')
+  assert.ok(workbench.container.querySelector('[data-resonance-primitive="Tooltip"]'), 'Injected Tooltip primitive should render')
+  workbench.unmount()
+
+  // Switching directly to another Resonance session keeps conversation.view mounted without flicker
+  const gateSessionB = roots.mountSlot(gateEntry, { ownerProps: { ...props, sessionId: 'test-session-2' } })
+  gateSessionA.unmount()
+  await tick()
+  assert.equal(ctx.slots.get('conversation.view'), viewEntry)
+  assert.equal(ctx.slots.getVersion('conversation.view'), viewVersionAfterA)
+
+  // Leaving Resonance sessions unregisters conversation.view
+  gateSessionB.unmount()
+  await tick()
+  assert.equal(ctx.slots.has('conversation.view'), false)
+  assert.equal(ctx.slots.getVersion('conversation.view'), viewVersionAfterA + 1)
+
+  const dictionaries = ctx.locale.getNamespace('dsh-resonance')
+  assert.ok(dictionaries)
+  assert.equal(dictionaries.zh?.summary, '共鸣模式')
+  assert.equal(dictionaries.zh?.tab, '共鸣')
+  assert.equal(dictionaries.en?.tab, 'Resonance')
+  assertEightLocaleParity(dictionaries)
+
   assert.equal(remoteMounted, true)
-  for (const dispose of disposers.reverse()) await dispose()
-  assert.equal(registrations.size, 0)
-  assert.equal(labels.size, 0)
+  await roots.unmountAllAsync()
+  await ctx.dispose()
+  ctx.assertClean()
   assert.equal(remoteMounted, false)
 })
 
-test('plugin ctx.effect teardown removes injected canvas stylesheet from document.head', async () => {
+test('plugin ctx.effect teardown removes injected canvas stylesheet from document.head', async (t) => {
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  t.after(() => dom.restore())
+
   const STYLE_ATTR = 'data-dsh-resonance-styles'
-  const elements: Array<{ tagName: string; attrs: Map<string, string>; textContent: string | null; remove(): void }> = []
-  const styleEl = {
-    tagName: 'style',
-    attrs: new Map([[STYLE_ATTR, '1']]),
-    textContent: '/* resonance */',
-    remove() {
-      const idx = elements.indexOf(styleEl)
-      if (idx >= 0) elements.splice(idx, 1)
+  const styleEl = dom.document.createElement('style')
+  styleEl.setAttribute(STYLE_ATTR, '1')
+  styleEl.textContent = '/* resonance */'
+  dom.document.head.append(styleEl)
+
+  const { ctx, pendingEffects } = createResonanceTestContext({
+    services: {
+      remote: { async $mount() { return async () => {} } },
     },
-  }
-  elements.push(styleEl)
-  const fakeDoc = {
-    querySelector(selector: string) {
-      return selector === `style[${STYLE_ATTR}]` ? elements[0] ?? null : null
-    },
-  }
-  const prevDocument = (globalThis as { document?: unknown }).document
-  ;(globalThis as { document?: unknown }).document = fakeDoc
-  try {
-    const effects: Array<Promise<unknown> | unknown> = []
-    const teardownCtx = {
-      effect(fn: () => unknown) { effects.push(fn()) },
-      locale: { register() { return () => {} }, bind() { return (key: string) => key } },
-      remote: { $mount() { return async () => {} } },
-      slots: { inject() { return () => {} }, register() { return () => {} } },
-    }
-    plugin.apply(teardownCtx)
-    const disposers = await Promise.all(effects)
-    assert.equal(elements.length, 1)
-    for (const dispose of disposers.reverse()) {
-      if (typeof dispose === 'function') await dispose()
-    }
-    assert.equal(elements.length, 0)
-  } finally {
-    if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document
-    else (globalThis as { document?: unknown }).document = prevDocument
-  }
+  })
+  bundle.plugin.apply(ctx)
+  await Promise.all(pendingEffects)
+  assert.ok(dom.document.querySelector(`style[${STYLE_ATTR}]`))
+  await ctx.dispose()
+  ctx.assertClean()
+  assert.ok(!dom.document.querySelector(`style[${STYLE_ATTR}]`))
 })
