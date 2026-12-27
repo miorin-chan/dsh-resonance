@@ -106,13 +106,14 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.ok(clientSize < 768 * 1024, `client.js should stay lean (<768 KiB), got ${clientSize} bytes`)
 
   const clientSource = readFileSync(clientPath, 'utf8')
-  assert.equal(clientSource.includes('GlobalWorkerOptions'), false, 'PDF.js runtime must not be bundled in client.js')
-  assert.equal(clientSource.includes('pdfjsVersion'), false, 'PDF.js runtime must not be bundled in client.js')
+  // The minified bundle keeps neither module paths nor local names; its source map keeps both.
+  const { sources, sourcesContent } = JSON.parse(readFileSync(`${clientPath}.map`, 'utf8')) as { sources: string[], sourcesContent: string[] }
+  assert.deepEqual(sources.filter(path => /\/(pdfjs-dist|unpdf)\//.test(path)), [], 'PDF.js runtime must not be bundled in client.js')
   assert.equal(clientSource.includes('data-reader-scroll'), false, 'Readers must be fully unrolled without internal scroll containers')
   assert.equal(clientSource.includes('rc-collapse-popover'), false, 'Collapsing a paper must be immediate without an excerpt popover')
   assert.ok(clientSource.includes('rc-reader-toolbar'), 'Contextual floating reader toolbar must be present')
   assert.equal(
-    /onToolbarState:\s*\(\w+\)\s*=>\s*onToolbarState\(/.test(clientSource),
+    /onToolbarState:\s*\(\w+\)\s*=>\s*onToolbarState\(/.test(sourcesContent.join('\n')),
     false,
     'Sub-viewers must receive a memoized onToolbarState callback to avoid effect loops',
   )
