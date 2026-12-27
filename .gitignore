@@ -2,8 +2,11 @@
 /index.js
 /client.js
 /client.js.map
+/client.panel.js
+/client.panel.js.map
 /lib/
 /scripts/build.mjs
+/scripts/client-panel.mjs
 /scripts/sync-types.mjs
 *.tgz
 
