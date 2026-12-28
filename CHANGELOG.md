@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 — 2026-12-28
+
+- Download the workbench in the background and run it only when the Resonance tab first opens.
+- Fix canvas sizing when the composer overlays the conversation.
+
 ## 0.1.5 — 2026-12-26
 
 - Support the DSH 0.4.0 release line.

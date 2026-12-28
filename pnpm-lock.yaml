@@ -79,8 +79,8 @@ importers:
         specifier: 0.1.1
         version: 0.1.1(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@miorin/resonance':
-        specifier: link:../../packages/resonance
-        version: link:../../packages/resonance
+        specifier: 0.1.4
+        version: 0.1.4(react@19.3.1)
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
@@ -882,6 +882,15 @@ packages:
       react:
         optional: true
       react-dom:
+        optional: true
+
+  '@miorin/resonance@0.1.4':
+    resolution: {integrity: sha512-vYmgEWanOjHHbGr6R2EzUmCodCUupVTHH7s7f1t0sNxKENRv1WbjnATg4jhEpZhtzPRkuaVpQ0vYoq6MJPkWyA==}
+    engines: {node: ^22.18.0 || >=24.11.0}
+    peerDependencies:
+      react: ^18.3.0 || ^19.0.0
+    peerDependenciesMeta:
+      react:
         optional: true
 
   '@napi-rs/canvas-android-arm64@1.2.0':
@@ -2032,6 +2041,15 @@ snapshots:
       jsdom: 26.1.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
+
+  '@miorin/resonance@0.1.4(react@19.3.1)':
+    dependencies:
+      pdfjs-dist: 6.3.289
+      unpdf: 2.2.2(@napi-rs/canvas@1.2.0)(pdfjs-dist@6.3.289)
+      zod: 4.6.6
+    optionalDependencies:
+      '@napi-rs/canvas': 1.2.0
+      react: 19.3.1
 
   '@napi-rs/canvas-android-arm64@1.2.0':
     optional: true
