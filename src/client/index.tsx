@@ -20,7 +20,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type { WorkbenchKey } from '@miorin/resonance/core'
 import { PACKAGE, PRESET } from '../lib/constants.js'
 import { descriptors, NAMESPACE, type WorkbenchRemote } from '../lib/rpc.js'
-import { createLazyPart, LazyPanel, type PanelFile } from './lazy-panel.js'
+import { createLazyPart, LazyPanel, type PanelFile } from '@miorin/dsh-client-micro-ui/lazy-panel'
 import { TAB_LABELS } from './tab-labels.js'
 
 /** `panel-chunk.tsx`, which the build writes to `client.panel.js`. */

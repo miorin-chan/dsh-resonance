@@ -5,7 +5,7 @@ import { PACKAGE } from './constants.js'
 import {
   id, mutation, pdfAssetKind, pdfAssetName, selection, sessionId, watchEvent,
   type Mutation, type PdfAssetKind, type WatchEvent,
-} from '@miorin/resonance/core'
+} from './resonance-core.js'
 
 export const NAMESPACE = 'resonanceWorkbench'
 const codec = <T>(name: string, schema: z.ZodType<T>): Extract<TypertCodec<T>, { mode: 'strict' }> => ({

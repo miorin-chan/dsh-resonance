@@ -75,6 +75,9 @@ importers:
       '@deepseek-ai/dsh-typert-registry':
         specifier: 0.4.0-rc.1
         version: 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)
+      '@miorin/dsh-client-micro-ui':
+        specifier: link:../../packages/dsh-client-micro-ui
+        version: link:../../packages/dsh-client-micro-ui
       '@miorin/dsh-plugin-test-kit':
         specifier: 0.1.1
         version: 0.1.1(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

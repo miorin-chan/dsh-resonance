@@ -6,7 +6,6 @@
 /client.panel.js.map
 /lib/
 /scripts/build.mjs
-/scripts/client-panel.mjs
 /scripts/sync-types.mjs
 *.tgz
 

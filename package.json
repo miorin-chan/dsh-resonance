@@ -43,6 +43,28 @@
     "node": ">=24"
   },
   "dsh": {
+    "build": {
+      "clientExternal": [
+        "zod"
+      ],
+      "hostExternal": [
+        "pdfjs-dist",
+        "pdfjs-dist/*",
+        "unpdf",
+        "zod",
+        "@napi-rs/canvas"
+      ],
+      "bundledLib": [
+        "resonance.ts",
+        "resonance-core.ts"
+      ],
+      "extraHostBundles": [
+        {
+          "entry": "@miorin/resonance/node/pdf-worker",
+          "file": "lib/pdf-worker.js"
+        }
+      ]
+    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -87,6 +109,7 @@
     "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
     "@deepseek-ai/dsh-typert-protocol": "0.4.0-rc.1",
     "@deepseek-ai/dsh-typert-registry": "0.4.0-rc.1",
+    "@miorin/dsh-client-micro-ui": "link:../../packages/dsh-client-micro-ui",
     "@miorin/dsh-plugin-test-kit": "0.1.1",
     "@miorin/resonance": "0.1.4",
     "@types/node": "22.20.5",
