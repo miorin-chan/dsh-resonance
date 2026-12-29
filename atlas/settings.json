@@ -3,10 +3,27 @@
   "owner": "@miorin/dsh-resonance",
   "items": [
     {
-      "id": "detail",
-      "control": "detail",
-      "group": "@miorin/dsh-atlas-profile#misc",
-      "keywords": {"zh":["论文","批注","共读"]},
+      "id": "enabled",
+      "control": "switch",
+      "group": "@miorin/dsh-atlas-profile#workspace",
+      "surface": [
+        "right",
+        "chat"
+      ],
+      "keywords": {
+        "en": [
+          "canvas",
+          "paper",
+          "annotations",
+          "co-reading"
+        ],
+        "zh": [
+          "论文",
+          "批注",
+          "共读",
+          "画布"
+        ]
+      },
       "title": {
         "de": "Resonanzmodus",
         "en": "Resonance mode",
@@ -16,7 +33,41 @@
         "pt": "Modo Ressonância",
         "ru": "Режим резонанса",
         "zh": "共鸣模式"
-      }
+      },
+      "options": [
+        {
+          "id": "on",
+          "label": {
+            "de": "Ein",
+            "en": "On",
+            "es": "Activado",
+            "fr": "Activé",
+            "ja": "オン",
+            "pt": "Ativado",
+            "ru": "Вкл.",
+            "zh": "开启"
+          },
+          "target": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "off",
+          "label": {
+            "de": "Aus",
+            "en": "Off",
+            "es": "Desactivado",
+            "fr": "Désactivé",
+            "ja": "オフ",
+            "pt": "Desativado",
+            "ru": "Выкл.",
+            "zh": "关闭"
+          },
+          "target": {
+            "enabled": false
+          }
+        }
+      ]
     }
   ]
 }
