@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7 — 2026-12-29
+
+- Add a switch for Resonance mode to the Atlas settings.
+- Upgrade `@miorin/resonance` from `0.1.4` to `0.1.5`.
+  On touch screens, a tap no longer leaves hover styles on the canvas, and a second finger no longer makes it jump.
+
 ## 0.1.6 — 2026-12-28
 
 - Download the workbench in the background and run it only when the Resonance tab first opens.
