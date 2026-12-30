@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
+import type { Context } from '@deepseek-ai/cordis'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { createWorkbenchTools, type WorkbenchImageAttachment } from './resonance.js'
+import type { WorkbenchImage } from './resonance.js'
 import { MATERIAL_SOURCE, type ActiveRun } from './turn.js'
 import type { WorkbenchHost } from './workbench-host.js'
 
@@ -11,58 +11,44 @@ const TOOL_OUTPUT: ToolDefinition['output'] = {
   render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }],
 }
 
-async function supportsImages(host: WorkbenchHost, run: ActiveRun, signal: AbortSignal): Promise<boolean> {
+async function supportsImages(ctx: Context, run: ActiveRun, signal: AbortSignal): Promise<boolean> {
   const selection = run.agent.model.current()
   if (!selection) return false
-  const info = await host.ctx.llm.resolveModelInfo(selection.provider, selection.model, signal)
+  const info = await ctx.llm.resolveModelInfo(selection.provider, selection.model, signal)
   return info.inputModalities?.includes('image') === true
 }
 
 async function attachImage(
-  host: WorkbenchHost,
-  image: WorkbenchImageAttachment,
-  exec: ToolRunContext,
+  ctx: Context, { data, mediaType, name, caption }: WorkbenchImage, exec: ToolRunContext,
 ): Promise<void> {
   exec.signal.throwIfAborted()
-  const [attachment] = await host.ctx.attachments.saveImages([{
-    data: image.data,
-    mediaType: image.mediaType as ImageMediaType,
-    name: image.name,
-  }])
+  const [attachment] = await ctx.attachments.saveImages([{ data, mediaType, name }])
   exec.signal.throwIfAborted()
   exec.deferContext({
     id: randomUUID() as MessageId,
     role: 'user',
     source: { kind: MATERIAL_SOURCE },
-    content: [
-      { type: 'text', text: `Original material ${image.material.code} (${image.material.id}): ${image.name}. ${image.coordNote}` },
-      { type: 'image', attachment },
-    ],
+    content: [{ type: 'text', text: caption }, { type: 'image', attachment }],
   })
 }
 
+/** The tools of the canvas, as tools of DSH that work only during a response of Resonance. */
 export function modelTools(host: WorkbenchHost): ToolDefinition[] {
-  const specs = createWorkbenchTools({
-    store: host.store,
-    blobs: host.blobs,
-    pdfWorker: host.pdfWorker,
-    activity: host.activity,
-  })
-  return specs.map((spec) => ({
-    name: spec.name,
-    description: spec.description,
-    parameters: spec.parametersJsonSchema,
+  return host.workbench.tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parametersJsonSchema,
     output: TOOL_OUTPUT,
     async execute(input, exec) {
       const run = host.active(exec)
-      return spec.execute(input, {
+      return tool.execute(input, {
         cwd: host.workspaceOf(run.agent.session),
         signal: exec.signal,
         callId: exec.callId,
         sessionId: run.agent.id,
         turn: run.turn,
-        supportsImages: () => supportsImages(host, run, exec.signal),
-        attachImage: (image) => attachImage(host, image, exec),
+        supportsImages: () => supportsImages(host.ctx, run, exec.signal),
+        attachImage: (image) => attachImage(host.ctx, image, exec),
         concludeTurn: () => {
           exec.concludeTurn()
           run.finished = true

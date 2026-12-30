@@ -86,7 +86,7 @@
     "prepare": "pnpm run build 1>&2",
     "typecheck": "tsc -p tsconfig.json",
     "test": "pnpm run build && pnpm run test:unit",
-    "test:unit": "node --test",
+    "test:unit": "ulimit -t 60 && ulimit -f 131072 && node --test --test-timeout=60000 --test-force-exit",
     "check": "pnpm run build:tools && pnpm run test:unit && pnpm run typecheck && node scripts/build.mjs --check && node scripts/sync-types.mjs --check"
   },
   "devDependencies": {
@@ -111,7 +111,7 @@
     "@deepseek-ai/dsh-typert-registry": "0.4.1-alpha.1",
     "@miorin/dsh-client-micro-ui": "0.1.2",
     "@miorin/dsh-plugin-test-kit": "0.1.1",
-    "@miorin/resonance": "0.1.6",
+    "@miorin/resonance": "link:../../packages/resonance",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
     "esbuild": "0.28.2",

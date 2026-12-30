@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -10,23 +9,14 @@ import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { PRESET } from './constants.js'
-import { dshMaterialBlobStore } from './dsh-blobs.js'
+import { dshMaterialBlobStore, originalOf } from './dsh-blobs.js'
 import {
-  ActivityTracker, addAnnotation, addMaterial, applyLayout, applyResolvedMentions,
-  backupMaterialToWorkspace, checkAnnotation, classifyWorkbenchError, deleteAnnotation,
-  describeFile, describeImage, editAnnotation, ingestHostFile, inspectMaterialBackupState,
-  markAnnotationDeletion, MAX_FILES, MAX_TEXT, moveAnnotation, moveMaterial, mutation,
-  PdfWorkerClient, presentAnnotation, presentMaterial, readOriginal, readPdfAsset,
-  removeMaterialWorkspaceBackup, replaceMaterial, resizeAnnotation, resizeMaterial,
-  resolveAnnotation, resolveCandidateFile, resolveMaterial, sameAnchor, sameInputFailure,
-  scanFileMentions, selectAnnotationVersion, WorkbenchError,
-  type ActivityCursor, type Annotation, type AnnotationInput, type InputFailure,
-  type MaterialBlobStore, type MaterialCode, type PdfAssetKind, type RunState,
-  type WatchEvent, type WorkbenchRecord, type WorkbenchStore,
+  classifyWorkbenchError, readPdfAsset, Workbench, WorkbenchError,
+  type InputFailure, type PdfAssetKind, type RunResult, type SubmissionRequest, type WatchEvent,
 } from './resonance.js'
-import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, toolOnly, type ActiveRun } from './turn.js'
-
-type Operation = ReturnType<typeof mutation.parse>
+import type { HostMutation } from './rpc.js'
+import { toolOnly } from './stream.js'
+import { MATERIAL_SOURCE, resultOfRun, SUMMON_SOURCE, summonMessage, type ActiveRun } from './turn.js'
 
 function nativeRequestId(message: UserMessage): string | undefined {
   const { source } = message
@@ -34,19 +24,30 @@ function nativeRequestId(message: UserMessage): string | undefined {
   return source.rpcId || undefined
 }
 
+/** What a person has sent with the input box of DSH, as a submission to the canvas. */
+function submissionOf({ id, content }: UserMessage): SubmissionRequest {
+  return {
+    id,
+    text: content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n\n'),
+    files: content.flatMap((part) => part.type === 'file' || part.type === 'image' ? [originalOf(part)] : []),
+  }
+}
+
+/** Connects the workbench of Resonance with the sessions, the input box, the uploads and the turns of DSH. */
 export class WorkbenchHost {
   private readonly running = new Map<string, ActiveRun & { signal?: AbortSignal }>()
   private readonly claimedInputs = new WeakMap<Agent, Map<MessageId, UserMessage>>()
   private readonly inheritedInputs = new WeakMap<Agent, ReadonlySet<MessageId>>()
   private readonly inputFailures = new Map<SessionId, Map<MessageId, InputFailure>>()
   private readonly inputLifetime = new AbortController()
-  readonly activity: ActivityTracker
-  readonly blobs: MaterialBlobStore
-  readonly pdfWorker = new PdfWorkerClient({ workerUrl: new URL('./pdf-worker.js', import.meta.url) })
+  readonly workbench: Workbench
 
-  constructor(readonly ctx: Context, readonly store: WorkbenchStore) {
-    this.activity = new ActivityTracker((id) => this.store.notifySession(id))
-    this.blobs = dshMaterialBlobStore(ctx.attachments)
+  constructor(readonly ctx: Context) {
+    this.workbench = new Workbench({
+      dirName: '.dsh/resonance',
+      blobs: dshMaterialBlobStore(ctx.attachments),
+      fileMentions: true,
+    })
   }
 
   workspaceOf(session: Session): string {
@@ -54,16 +55,13 @@ export class WorkbenchHost {
   }
 
   private workspaceOfHeader(header: Session['header']): string {
-    const cwd = header.cwd
-    if (typeof cwd !== 'string' || cwd.length === 0 || !isAbsolute(cwd)) {
-      throw new WorkbenchError('workspace-required', 'Open a Resonance session inside a workspace directory.')
-    }
-    return cwd
+    if (!header.cwd) throw new WorkbenchError('workspace-required')
+    return header.cwd
   }
 
   private assertPresetId(preset: string | null | undefined): void {
     if (preset !== PRESET) {
-      throw new WorkbenchError('wrong-preset', 'Open a session with the Resonance preset.')
+      throw new WorkbenchError('wrong-session')
     }
   }
 
@@ -88,39 +86,11 @@ export class WorkbenchHost {
 
   async *watch(id: SessionId, signal: AbortSignal): AsyncIterable<WatchEvent> {
     const cwd = await this.assertSession(id, signal)
-    yield* this.store.watch(id, cwd, () => {
-      let cursor: ActivityCursor | null = null
-      let lastError: InputFailure | undefined
-      return (full) => {
-        const inputError = this.inputFailures.get(id)?.values().next().value
-        const errorChanged = !sameInputFailure(lastError, inputError)
-        if (full || errorChanged) {
-          const snap = this.activity.snapshotWithCursor(id)
-          cursor = snap.cursor
-          lastError = inputError
-          return inputError === undefined
-            ? { kind: 'session', activity: snap.activity }
-            : { kind: 'session', activity: snap.activity, inputError }
-        }
-        const delta = this.activity.readForWatcher(id, cursor)
-        cursor = delta.cursor
-        if (delta.kind === 'none') return null
-        if (delta.kind === 'session') {
-          return inputError === undefined
-            ? { kind: 'session', activity: delta.activity }
-            : { kind: 'session', activity: delta.activity, inputError }
-        }
-        return delta.focus !== undefined
-          ? { kind: 'reasoning-delta', runId: delta.runId, delta: delta.delta, focus: delta.focus }
-          : { kind: 'reasoning-delta', runId: delta.runId, delta: delta.delta }
-      }
-    }, signal, (material) => inspectMaterialBackupState(this.blobs, material, cwd))
+    yield* this.workbench.watch({ id, cwd }, signal)
   }
 
   async readMaterial(id: SessionId, materialId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
-    const cwd = await this.assertSession(id, signal)
-    const record = await this.store.read(cwd, signal)
-    return readOriginal(this.blobs, resolveMaterial(record, materialId), signal, cwd)
+    return this.workbench.readMaterial(await this.assertSession(id, signal), materialId, signal)
   }
 
   async readPdfAsset(
@@ -133,146 +103,33 @@ export class WorkbenchHost {
     return readPdfAsset(kind, name, signal)
   }
 
-  async validateAnchor(
-    record: WorkbenchRecord,
-    input: AnnotationInput,
-    signal: AbortSignal,
-    cwd?: string,
-    options?: { readonly existing?: Annotation },
-  ): Promise<void> {
-    const anchorUnchanged = options?.existing !== undefined && sameAnchor(options.existing.anchor, input.anchor)
-    checkAnnotation(record, input, options?.existing?.id, anchorUnchanged)
-    if (anchorUnchanged) return
-    const anchor = input.anchor
-    if (anchor?.kind !== 'text') return
-    const material = resolveMaterial(record, anchor.materialId)
-    const bytes = await readOriginal(this.blobs, material, signal, cwd)
-    if (new TextDecoder().decode(bytes).slice(anchor.start, anchor.end) !== anchor.quote) {
-      throw new WorkbenchError('quote-mismatch', 'The quoted text does not match the original.')
+  async mutate(id: SessionId, operation: HostMutation, signal: AbortSignal): Promise<void> {
+    switch (operation.kind) {
+      case 'retryInput': return this.retryInput(id, signal)
+      case 'replaceMaterial': return this.replaceMaterial(id, operation.materialId, operation.receiptId, signal)
+      default: return this.workbench.mutate(await this.assertSession(id, signal), operation, signal)
     }
   }
 
-  async mutate(id: SessionId, operation: Operation, signal: AbortSignal): Promise<void> {
-    if (operation.kind === 'retryInput') {
-      const agent = await this.resolveAgent(id, signal)
-      if (agent.status !== 'idle') {
-        throw new WorkbenchError('retry-while-busy', 'Wait for the current turn to finish before retrying the save.')
-      }
-      return this.drainWhileIdle(agent, true)
-    }
+  private async retryInput(id: SessionId, signal: AbortSignal): Promise<void> {
+    const agent = await this.resolveAgent(id, signal)
+    if (agent.status !== 'idle') throw new WorkbenchError('retry-while-busy')
+    await this.drainWhileIdle(agent, true)
+  }
+
+  private async replaceMaterial(id: SessionId, materialId: string, receipt: string, signal: AbortSignal): Promise<void> {
     const cwd = await this.assertSession(id, signal)
-    if (operation.kind === 'replaceMaterial') {
-      const agent = await this.resolveAgent(id, signal)
-      const receiptId = operation.receiptId as FileUploadReceiptId
-      const staged = this.ctx.fileUploads.resolve(agent, receiptId)
-      if (!staged) {
-        throw new WorkbenchError('staged-upload-missing', 'The uploaded file is no longer available. Please upload it again.')
-      }
-      const draft = staged.type === 'file' ? describeFile(staged.attachment) : describeImage(staged.attachment)
-      await this.store.update(cwd, signal, async (record) => {
-        replaceMaterial(record, operation.materialId, draft)
-      })
-      if (typeof this.ctx.fileUploads.bindPrompt === 'function' && typeof this.ctx.fileUploads.retirePrompt === 'function') {
-        const token = `resonance-replace:${randomUUID()}`
-        using binding = this.ctx.fileUploads.bindPrompt(agent, [receiptId], token)
-        binding.commit()
-        this.ctx.fileUploads.retirePrompt(agent, token)
-      }
-      return
-    }
-    if (operation.kind === 'backupToWorkspace') {
-      await this.store.serial(cwd, signal, async () => {
-        const record = await this.store.read(cwd, signal)
-        const targets = operation.materialId !== undefined
-          ? [resolveMaterial(record, operation.materialId)]
-          : record.materials
-        let succeeded = 0
-        let firstMissingError: unknown = null
-        try {
-          for (const material of targets) {
-            try {
-              await backupMaterialToWorkspace(this.blobs, material, cwd, signal)
-              succeeded++
-            } catch (error) {
-              if (operation.materialId !== undefined || classifyWorkbenchError(error)?.code !== 'material-source-missing') {
-                throw error
-              }
-              firstMissingError ??= error
-            }
-          }
-          if (succeeded === 0 && firstMissingError !== null) {
-            throw firstMissingError
-          }
-        } finally {
-          this.store.notifyWorkspace(cwd)
-        }
-      })
-      return
-    }
-    if (operation.kind === 'removeWorkspaceBackup') {
-      await this.store.serial(cwd, signal, async () => {
-        const record = await this.store.read(cwd, signal)
-        const targets = operation.materialId !== undefined
-          ? [resolveMaterial(record, operation.materialId)]
-          : record.materials
-        try {
-          for (const material of targets) {
-            await removeMaterialWorkspaceBackup(material, cwd)
-          }
-        } finally {
-          this.store.notifyWorkspace(cwd)
-        }
-      })
-      return
-    }
-    await this.store.update(cwd, signal, async (record) => {
-      switch (operation.kind) {
-        case 'add':
-          await this.validateAnchor(record, operation.annotation, signal, cwd)
-          addAnnotation(record, operation.annotation, 'user', {
-            preferredPosition: operation.position,
-            size: operation.size,
-          })
-          break
-        case 'edit': {
-          const before = resolveAnnotation(record, operation.id, operation.revision)
-          await this.validateAnchor(record, operation.annotation, signal, cwd, { existing: before })
-          editAnnotation(record, operation.id, operation.revision, operation.annotation, { author: 'user' })
-          break
-        }
-        case 'selectVersion':
-          selectAnnotationVersion(record, operation.id, operation.revision, operation.version)
-          break
-        case 'delete':
-          deleteAnnotation(record, operation.id, operation.revision)
-          break
-        case 'markDeletion':
-        case 'keep':
-          markAnnotationDeletion(record, operation.id, operation.revision, operation.kind === 'markDeletion')
-          break
-        case 'presentAnnotation':
-          presentAnnotation(record, operation.id, operation.presentation)
-          break
-        case 'present':
-          presentMaterial(record, operation.materialId, operation.presentation, operation.excerpt)
-          break
-        case 'moveMaterial':
-          moveMaterial(record, operation.materialId, operation.x, operation.y)
-          break
-        case 'resizeMaterial':
-          resizeMaterial(record, operation.materialId, operation.width, operation.height)
-          break
-        case 'moveAnnotation':
-          moveAnnotation(record, operation.id, operation.x, operation.y)
-          break
-        case 'resizeAnnotation':
-          resizeAnnotation(record, operation.id, operation.width, operation.height)
-          break
-        case 'applyLayout':
-          applyLayout(record, operation.materials, operation.annotations)
-          break
-      }
-    })
+    const agent = await this.resolveAgent(id, signal)
+    const { fileUploads } = this.ctx
+    const receiptId = receipt as FileUploadReceiptId
+    const staged = fileUploads.resolve(agent, receiptId)
+    if (!staged) throw new WorkbenchError('staged-upload-missing')
+    await this.workbench.replaceMaterial(cwd, materialId, originalOf(staged), signal)
+    // The upload has served its purpose. DSH retires it together with a prompt, so it gets one of its own.
+    const prompt = `resonance-replace:${randomUUID()}`
+    using binding = fileUploads.bindPrompt(agent, [receiptId], prompt)
+    binding.commit()
+    fileUploads.retirePrompt(agent, prompt)
   }
 
   private acceptsNativeInputs(agent: Agent): boolean {
@@ -280,11 +137,16 @@ export class WorkbenchHost {
       && this.ctx.agentPresets.presetForSession(agent.session) === PRESET
   }
 
+  /** The canvas shows one failure at a time, the oldest first. */
+  private showInputFailure(id: SessionId): void {
+    this.workbench.activity.setInputFailure(id, this.inputFailures.get(id)?.values().next().value ?? null)
+  }
+
   private clearInputFailure(id: SessionId, messageId: MessageId): void {
     const failures = this.inputFailures.get(id)
     if (!failures?.delete(messageId)) return
     if (failures.size === 0) this.inputFailures.delete(id)
-    this.store.notifySession(id)
+    this.showInputFailure(id)
   }
 
   private requestIdFor(agent: Agent, message: UserMessage): string | undefined {
@@ -303,105 +165,39 @@ export class WorkbenchHost {
   }
 
   private async saveNativeInput(agent: Agent, message: UserMessage, requestId: string): Promise<boolean> {
-    const id = agent.id
     try {
       this.assertPreset(agent.session)
-      const cwd = this.workspaceOf(agent.session)
-      const existing = await this.store.read(cwd, this.inputLifetime.signal)
-      if (!existing.submissions.includes(message.id)) {
-        await this.store.update(cwd, this.inputLifetime.signal, async (record) => {
-          this.assertPreset(agent.session)
-          if (record.submissions.includes(message.id)) return
-          const explicitParts = message.content.filter((part) => part.type === 'file' || part.type === 'image')
-          const rawText = message.content
-            .filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
-            .map((part) => part.text)
-            .join('\n\n')
-
-          const candidates = scanFileMentions(rawText)
-          const resolvedMentions: { readonly start: number; readonly end: number; readonly path: string }[] = []
-          const uniquePaths: string[] = []
-          const uniqueIndexByPath = new Map<string, number>()
-          for (const candidate of candidates) {
-            const resolved = await resolveCandidateFile(candidate, agent.session.header.cwd)
-            this.inputLifetime.signal.throwIfAborted()
-            if (!resolved) continue
-            resolvedMentions.push({ start: candidate.start, end: resolved.end, path: resolved.path })
-            if (!uniqueIndexByPath.has(resolved.path)) {
-              uniqueIndexByPath.set(resolved.path, uniquePaths.length)
-              uniquePaths.push(resolved.path)
-            }
-          }
-
-          if (explicitParts.length + uniquePaths.length > MAX_FILES) {
-            throw new WorkbenchError('too-many-files', `A submission can include at most ${MAX_FILES} attachments.`, { max: MAX_FILES })
-          }
-
-          const previewInsight = applyResolvedMentions(
-            rawText,
-            resolvedMentions.map((mention) => ({
-              start: mention.start,
-              end: mention.end,
-              code: `M${record.nextMaterialSeq + explicitParts.length + uniqueIndexByPath.get(mention.path)!}` as MaterialCode,
-            })),
-          )
-          if (previewInsight.length > MAX_TEXT) {
-            throw new WorkbenchError('text-too-long', `An insight must be at most ${MAX_TEXT} characters.`, { max: MAX_TEXT })
-          }
-
-          for (const part of explicitParts) {
-            if (part.type === 'file') addMaterial(record, describeFile(part.attachment))
-            if (part.type === 'image') addMaterial(record, describeImage(part.attachment))
-          }
-          const codeByPath = new Map<string, MaterialCode>()
-          for (const filePath of uniquePaths) {
-            const ref = await ingestHostFile(this.blobs, filePath, this.inputLifetime.signal)
-            const material = addMaterial(record, describeFile(ref))
-            codeByPath.set(filePath, material.code)
-          }
-
-          const insight = applyResolvedMentions(
-            rawText,
-            resolvedMentions.map((mention) => ({
-              start: mention.start,
-              end: mention.end,
-              code: codeByPath.get(mention.path)!,
-            })),
-          )
-          if (insight.length > MAX_TEXT) {
-            throw new WorkbenchError('text-too-long', `An insight must be at most ${MAX_TEXT} characters.`, { max: MAX_TEXT })
-          }
-          if (insight.trim()) addAnnotation(record, { text: insight, replyTo: [], anchor: null }, 'user')
-          record.submissions.push(message.id)
-        })
-      }
+      await this.workbench.submit(this.workspaceOf(agent.session), submissionOf(message), this.inputLifetime.signal)
     } catch (error) {
-      const classified = classifyWorkbenchError(error)
-      let recordedInHistory = false
-      if (this.ctx.agents.get(id) === agent && !this.pendingInputs(agent).some((input) => input.id === message.id)) {
-        try {
-          agent.inbox.append('next-turn', message)
-        } catch {
-          recordedInHistory = true
-        }
-      }
-      const failure: InputFailure = {
-        ...(classified
-          ? { code: classified.code, ...(classified.params ? { params: classified.params } : {}) }
-          : { message: error instanceof Error ? error.message : String(error) }),
-        ...(recordedInHistory ? { recordedInHistory: true } : {}),
-      }
-      let failures = this.inputFailures.get(id)
-      if (!failures) this.inputFailures.set(id, failures = new Map())
-      failures.set(message.id, failure)
-      this.store.notifySession(id)
+      this.keepFailedInput(agent, message, error)
       return false
     } finally {
       this.claimedInputs.get(agent)?.delete(message.id)
     }
     this.ctx.fileUploads.retirePrompt(agent, requestId)
-    this.clearInputFailure(id, message.id)
+    this.clearInputFailure(agent.id, message.id)
     return true
+  }
+
+  /** Puts a message that could not be saved back into the queue of its session, and says so on the canvas. */
+  private keepFailedInput(agent: Agent, message: UserMessage, error: unknown): void {
+    const { id } = agent
+    let recordedInHistory = false
+    if (this.ctx.agents.get(id) === agent && !this.pendingInputs(agent).some((input) => input.id === message.id)) {
+      try {
+        agent.inbox.append('next-turn', message)
+      } catch {
+        recordedInHistory = true
+      }
+    }
+    const failure: InputFailure = {
+      ...(classifyWorkbenchError(error) ?? { message: error instanceof Error ? error.message : String(error) }),
+      ...(recordedInHistory ? { recordedInHistory: true } : {}),
+    }
+    let failures = this.inputFailures.get(id)
+    if (!failures) this.inputFailures.set(id, failures = new Map())
+    failures.set(message.id, failure)
+    this.showInputFailure(id)
   }
 
   private unprocessedInputs(agent: Agent, retryFailures = false): readonly UserMessage[] {
@@ -454,43 +250,33 @@ export class WorkbenchHost {
     this.inheritedInputs.set(agent, inherited)
   }
 
-  async summon(id: SessionId, refs: readonly string[], signal: AbortSignal): Promise<void> {
+  async summon(id: SessionId, selection: readonly string[], signal: AbortSignal): Promise<void> {
     const cwd = await this.assertSession(id, signal)
-    await this.store.serial(cwd, signal, async () => {
-      if (!refs.length) throw new WorkbenchError('empty-selection', 'Select at least one annotation.')
-      const record = await this.store.read(cwd, signal)
-      const canonicalIds = refs.map((ref) => resolveAnnotation(record, ref).id)
-      if (new Set(canonicalIds).size !== canonicalIds.length) throw new WorkbenchError('duplicate-ids', 'IDs must be distinct.')
+    const { activity, store } = this.workbench
+    await store.serial(cwd, signal, async () => {
+      const message = summonMessage(await store.read(cwd, signal), selection)
       const agent = await this.resolveAgent(id, signal)
-      if (!this.ctx.tools.get('finish_response', agent)) {
-        throw new WorkbenchError('tools-unavailable', 'The Resonance preset tools are unavailable.')
+      if (!this.ctx.tools.get('finish_response', agent)) throw new WorkbenchError('tools-unavailable')
+      if (this.running.has(id) || agent.status !== 'idle') throw new WorkbenchError('response-busy')
+      for (const { id: old, source } of this.pendingInputs(agent)) {
+        if (source.kind === SUMMON_SOURCE || source.kind === MATERIAL_SOURCE) agent.inbox.remove(old)
       }
-      if (this.running.has(id) || agent.status !== 'idle') {
-        throw new WorkbenchError('response-busy', 'Wait for the current response or stop it first.')
-      }
-      for (const message of this.pendingInputs(agent)) {
-        if (message.source.kind === SUMMON_SOURCE || message.source.kind === MATERIAL_SOURCE) agent.inbox.remove(message.id)
-      }
-      if (agent.inbox.nextTurn.length || agent.inbox.nextStep.length) {
-        throw new WorkbenchError('pending-messages', 'Clear pending chat messages before summoning the model.')
-      }
-      const message = summonMessage(record, canonicalIds)
-      const run = {
+      if (this.pendingInputs(agent).length > 0) throw new WorkbenchError('pending-messages')
+      this.running.set(id, {
         agent,
         messageId: message.id,
         turn: this.ctx.agents.turnBoundaryOf(agent.session).lastTurn + 1,
         entered: false,
         finished: false,
         stopping: false,
-      }
-      this.running.set(id, run)
+      })
       try {
         agent.followup(message)
       } catch (error) {
         this.running.delete(id)
         throw error
       }
-      this.activity.startRun(id, message.id)
+      activity.startRun(id, message.id)
     })
   }
 
@@ -505,7 +291,7 @@ export class WorkbenchHost {
   active(exec: ToolRunContext): ActiveRun {
     const run = exec.agent && this.running.get(exec.agent.id)
     if (!run || run.agent !== exec.agent || !run.entered || run.finished || run.stopping) {
-      throw new WorkbenchError('no-active-response', 'The workbench has no active response.')
+      throw new WorkbenchError('no-active-response')
     }
     exec.signal.throwIfAborted()
     return run
@@ -556,7 +342,7 @@ export class WorkbenchHost {
     ctx.on('agent/assistant-stream', ({ agent, frame }) => {
       const run = this.running.get(agent.id)
       if (!run || run.agent !== agent || !run.entered || run.finished || run.stopping) return
-      this.activity.onStreamFrame(agent.id, frame)
+      if (frame.type === 'chunk' && frame.chunk.type === 'reasoning-delta') this.workbench.activity.think(agent.id, frame.chunk.text)
     })
     ctx.on('llm/stream', (options, next) => this.guardStream(options, next))
     ctx.on('session/event', (session, event) => {
@@ -577,22 +363,23 @@ export class WorkbenchHost {
     const run = this.running.get(agent.id)
     if (!run?.entered || run.agent !== agent || run.finished || run.stopping
       || options.purpose !== undefined || options.signal !== run.signal) {
-      throw new WorkbenchError('no-active-response', 'A Resonance session only calls a model for its requested response.')
+      // DSH shows this in the chat, for example where it wanted to compact the session.
+      const message = 'A Resonance session only calls a model for its requested response.'
+      throw Object.assign(new WorkbenchError('no-active-response'), { message })
     }
     return toolOnly(next())
   }
 
-  private settle(id: string, state: RunState): void {
+  private settle(id: string, result: RunResult): void {
     this.running.delete(id)
-    this.activity.settleRun(id, state)
+    this.workbench.activity.settleRun(id, result)
   }
 
   async close(): Promise<void> {
     this.inputLifetime.abort()
-    this.activity.dispose()
     for (const run of this.running.values()) {
       run.agent.cancel({ kind: 'hook', reason: 'Resonance mode unloaded' }, { keepInbox: true })
     }
-    await Promise.all([this.store.close(), this.pdfWorker.close()])
+    await this.workbench.close()
   }
 }

@@ -10,6 +10,19 @@ import {
 } from './resonance-core.js'
 
 export const NAMESPACE = 'resonanceWorkbench'
+
+/** What people change on the canvas, and what takes the input box or an upload of DSH. */
+export type HostMutation =
+  | Mutation
+  | { readonly kind: 'retryInput' }
+  | { readonly kind: 'replaceMaterial'; readonly materialId: string; readonly receiptId: string }
+
+export const hostMutation: z.ZodType<HostMutation> = z.discriminatedUnion('kind', [
+  ...mutation.options,
+  z.strictObject({ kind: z.literal('retryInput') }),
+  z.strictObject({ kind: z.literal('replaceMaterial'), materialId: id, receiptId: z.string().min(1).max(256) }),
+])
+
 const codec = <T>(name: string, schema: z.ZodType<T>): Extract<TypertCodec<T>, { mode: 'strict' }> => ({
   mode: 'strict',
   typeSymbol: `${PACKAGE}#${name}`,
@@ -43,7 +56,7 @@ function endpoint(method: string, result: TypertCodec, args: Record<string, Type
 
 export const descriptors = [
   endpoint('watch', codec('WatchEvent', watchEvent), {}, true),
-  endpoint('mutate', unit, { operation: codec('Mutation', mutation) }),
+  endpoint('mutate', unit, { operation: codec('Mutation', hostMutation) }),
   endpoint('readMaterial', original, { materialId: codec('MaterialId', id) }),
   endpoint('readPdfAsset', original, { kind: codec('PdfAssetKind', pdfAssetKind), name: codec('PdfAssetName', pdfAssetName) }),
   endpoint('summon', unit, { selection: codec('Selection', selection) }),
@@ -60,7 +73,7 @@ export const manifest: TypertContribution = {
 
 export interface WorkbenchRemote {
   watch(sessionId: string, signal: AbortSignal): RemoteStreamHandle<WatchEvent, never>
-  mutate(sessionId: string, operation: Mutation, signal?: AbortSignal): Promise<RemoteResult<void>>
+  mutate(sessionId: string, operation: HostMutation, signal?: AbortSignal): Promise<RemoteResult<void>>
   readMaterial(sessionId: string, materialId: string, signal: AbortSignal): Promise<RemoteResult<Received>>
   readPdfAsset(sessionId: string, kind: PdfAssetKind, name: string, signal: AbortSignal): Promise<RemoteResult<Received>>
   summon(sessionId: string, selection: readonly string[], signal?: AbortSignal): Promise<RemoteResult<void>>

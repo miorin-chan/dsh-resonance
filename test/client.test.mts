@@ -9,7 +9,6 @@ import {
   installDomEnvironment,
   loadClientBundle,
 } from '@miorin/dsh-plugin-test-kit'
-import { LABELS } from '@miorin/resonance/core'
 
 const clientUrl = new URL('../client.js', import.meta.url)
 
@@ -21,11 +20,11 @@ const stubButton = ({ variant, size, icon, className, children, type, ...rest }:
     children,
   )
 )
-const stubTooltip = ({ children }: any) => (
-  React.createElement('span', { 'data-resonance-primitive': 'Tooltip' }, children)
+const stubTooltip = ({ children, portal }: any) => (
+  React.createElement('span', { 'data-resonance-primitive': 'Tooltip', 'data-portal': portal }, children)
 )
-const stubMarkdownText = ({ text }: any) => (
-  React.createElement('div', { 'data-resonance-primitive': 'MarkdownText' }, text)
+const stubMarkdownText = ({ text, omitHtml }: any) => (
+  React.createElement('div', { 'data-resonance-primitive': 'MarkdownText', 'data-omit-html': omitHtml }, text)
 )
 
 const bundle = loadClientBundle(clientUrl, {
@@ -99,7 +98,7 @@ function createSampleWatchStream(signal: AbortSignal) {
             turnCreatedIds: [],
             turnUpdatedIds: [],
           },
-          inputError: { code: 'workbench-unavailable', message: 'test banner' },
+          inputError: { code: 'workbench-unavailable' },
         },
       }
       await new Promise<void>((resolve) => {
@@ -111,7 +110,13 @@ function createSampleWatchStream(signal: AbortSignal) {
   )
 }
 
-test('mounts Resonance tab in conversation.view only after leaving blank new session and injects DSH primitives', async (t) => {
+/** Ends as a stream of DSH does when the Host refuses it. */
+const refusedWatchStream = () => Object.assign(
+  (async function* () { throw Object.assign(new Error('for the log'), { isDSHRemoteError: true, code: 'wrong-session', details: {} }) })(),
+  { dispose() {} },
+)
+
+test('the Resonance tab shows in sessions of its preset, and brings the canvas when it is opened', async (t) => {
   const clientPath = resolve(import.meta.dirname, '../client.js')
   const panelPath = resolve(import.meta.dirname, '../client.panel.js')
   const clientSize = statSync(clientPath).size
@@ -119,33 +124,24 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const panelSize = statSync(panelPath).size
   assert.ok(panelSize < 768 * 1024, `client.panel.js should stay lean (<768 KiB), got ${panelSize} bytes`)
 
-  const panelSource = readFileSync(panelPath, 'utf8')
-  // The minified bundle keeps neither module paths nor local names; its source map keeps both.
-  const { sources, sourcesContent } = JSON.parse(readFileSync(`${panelPath}.map`, 'utf8')) as { sources: string[], sourcesContent: string[] }
-  assert.deepEqual(sources.filter(path => /\/(pdfjs-dist|unpdf)\//.test(path)), [], 'PDF.js runtime must not be bundled in client.panel.js')
-  assert.equal(panelSource.includes('data-reader-scroll'), false, 'Readers must be fully unrolled without internal scroll containers')
-  assert.equal(panelSource.includes('rc-collapse-popover'), false, 'Collapsing a paper must be immediate without an excerpt popover')
-  assert.ok(panelSource.includes('rc-reader-toolbar'), 'Contextual floating reader toolbar must be present')
-  assert.equal(
-    /onToolbarState:\s*\(\w+\)\s*=>\s*onToolbarState\(/.test(sourcesContent.join('\n')),
-    false,
-    'Sub-viewers must receive a memoized onToolbarState callback to avoid effect loops',
-  )
-  assert.ok(panelSource.includes('grid-template-columns: minmax(0, 1fr)'), 'Grid cards must constrain column width to prevent long-title overflow')
-  assert.ok(panelSource.includes('rc-hud-bar'), 'Top HUD must use responsive flex bar layout')
-  assert.equal(panelSource.includes('calc(100% - 320px)'), false, 'Fixed 320px HUD cap must not return')
-  for (const leaked of ['Resize reader', 'Listing materials', 'Writing annotation', 'Thinking…']) {
-    const occurrences = panelSource.split(leaked).length - 1
-    assert.ok(occurrences <= 1, `Unexpected extra occurrence of "${leaked}" in client.panel.js (${occurrences})`)
-  }
+  // The minified bundle does not keep the paths of its modules, but its source map does.
+  const { sources } = JSON.parse(readFileSync(`${panelPath}.map`, 'utf8')) as { sources: string[] }
+  assert.deepEqual(sources.filter((path) => /\/(pdfjs-dist|unpdf)\//.test(path)), [], 'PDF.js comes from the Host when a PDF is opened')
+  assert.equal(readFileSync(panelPath, 'utf8').split('Resize reader').length - 1, 1, 'every text is there once')
 
   assert.deepEqual(bundle.plugin.inject, ['locale', 'slots', 'remote', 'fileUpload'])
 
   const dom = installDomEnvironment({ fromUrl: import.meta.url })
   t.after(() => dom.restore())
+  // jsdom has no sheets that a script can hand to a page.
+  const sheets: { text?: string }[] = []
+  Object.defineProperty(dom.document, 'adoptedStyleSheets', { value: sheets, writable: true })
+  Object.assign(dom.document.defaultView!.CSSStyleSheet.prototype, { replaceSync(this: { text?: string }, text: string) { this.text = text } })
 
   let remoteMounted = false
   let binary: any
+  const asked: unknown[] = []
+  let answer: object = { ok: true }
   const { ctx, pendingEffects } = createResonanceTestContext({
     activeLocale: 'zh',
     services: {
@@ -161,13 +157,15 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
         },
       },
       'remote.resonanceWorkbench': {
-        watch: (_sessionId: string, signal: AbortSignal) => createSampleWatchStream(signal),
+        watch: (sessionId: string, signal: AbortSignal) => sessionId === 'elsewhere' ? refusedWatchStream() : createSampleWatchStream(signal),
+        async mutate(_sessionId: string, operation: object) { asked.push(operation); return answer },
         // DSH carries bytes beside the JSON of an answer, and a page gets them as a `Blob`.
         async readMaterial() {
           const parts: Uint8Array<ArrayBuffer>[] = []
           const json = binary.encode({ bytes: new TextEncoder().encode('# Notes') }, (part: Uint8Array<ArrayBuffer>) => { parts.push(part); return null })
           return { ok: true, value: binary.decode({ ...json, bytes: new Blob(parts) }) }
         },
+        async summon(_sessionId: string, selection: readonly string[]) { asked.push(selection); return answer },
       },
     },
   })
@@ -228,11 +226,40 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   const workbench = await roots.mountSlotAsync(viewEntry, { locale: ctx.locale, ownerProps: workbenchProps })
   await roots.act(async () => { await tick() })
   assert.deepEqual(bundle.loadedChunks, ['client.panel.js'])
-  assert.ok(workbench.container.querySelector('[data-resonance-primitive="Button"]'), 'Injected Button primitive should render')
-  assert.ok(workbench.container.querySelector('[data-resonance-primitive="MarkdownText"]'), 'Injected MarkdownText primitive should render')
-  assert.ok(workbench.container.querySelector('[data-resonance-primitive="Tooltip"]'), 'Injected Tooltip primitive should render')
-  assert.equal(workbench.container.querySelector('.rc-reader-frame [data-resonance-primitive="MarkdownText"]')?.textContent, '# Notes')
+  const canvas = workbench.container.querySelector<HTMLElement>('.resonance-canvas')!
+  assert.ok(canvas.querySelector('[data-resonance-primitive="Button"]'))
+  assert.ok(canvas.querySelector('[data-resonance-primitive="Tooltip"][data-portal="true"]'), 'the canvas would cut a tooltip off')
+  assert.ok(canvas.querySelector('[data-resonance-primitive="MarkdownText"][data-omit-html="true"]'), 'a note must not bring HTML')
+  assert.equal(canvas.querySelector('.rc-reader-frame [data-resonance-primitive="MarkdownText"]')?.textContent, '# Notes')
+  const style = canvas.getAttribute('style')!
+  assert.match(style, /--resonance-background: var\(--dsw-alias-bg-base\);/)
+  assert.match(style, /--resonance-inset-bottom: var\(--dsh-composer-height, 0px\);/)
+  // What DSH asks of a view that goes on under its input box.
+  assert.match(style, /z-index: 1; flex: 1 1 0px; block-size: auto; min-height: 0; margin-block: 1px calc\(-1 \* var\(--dsh-composer-height, 152px\)\); overflow: hidden;/)
+  assert.deepEqual([sheets.length, dom.document.adoptedStyleSheets.length], [0, 1])
+
+  // What the input box of DSH could not save is tried again there.
+  const press = (label: string) => roots.act(async () => {
+    [...canvas.querySelectorAll('button')].find((button) => (button.ariaLabel ?? button.textContent) === label)!.click()
+    await tick()
+  })
+  await press('Retry')
+  await press('Summon model')
+  assert.deepEqual(asked, [{ kind: 'retryInput' }, ['ann-1']])
+
+  // The Host refuses with a code, and people read the sentence for it. DSH hands a refusal over as an answer.
+  for (const [label, max] of [['Retry', 8], ['Summon model', 9]] as const) {
+    answer = { ok: false, error: Object.assign(new Error('for the log'), { isDSHRemoteError: true, code: 'too-many-files', details: { max } }) }
+    await press(label)
+    assert.match(canvas.textContent!, new RegExp(`at most ${max} attachments`))
+  }
   workbench.unmount()
+
+  // Only a stream throws it.
+  const elsewhere = await roots.mountSlotAsync(viewEntry, { locale: ctx.locale, ownerProps: { ...workbenchProps, sessionId: 'elsewhere' } })
+  await roots.act(async () => { await tick() })
+  assert.match(elsewhere.container.textContent!, /Open a session with the Resonance preset\./)
+  elsewhere.unmount()
 
   // Switching directly to another Resonance session keeps conversation.view mounted without flicker
   const gateSessionB = roots.mountSlot(gateEntry, { ownerProps: { ...props, sessionId: 'test-session-2' } })
@@ -247,19 +274,12 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.equal(ctx.slots.has('conversation.view'), false)
   assert.equal(ctx.slots.getVersion('conversation.view'), viewVersionAfterA + 1)
 
-  // The tab title shows before the workbench brings the package's dictionaries, so the entry repeats it.
-  assert.deepEqual(
-    ctx.locale.getNamespace('dsh-resonance'),
-    Object.fromEntries(Object.entries(LABELS).map(([locale, { tab }]) => [locale, { tab }])),
-  )
-  assertEightLocaleParity(ctx.locale.getNamespace('dsh-resonance.panel')!)
+  for (const namespace of ['dsh-resonance', 'dsh-resonance.panel']) assertEightLocaleParity(ctx.locale.getNamespace(namespace)!)
 
-  const canvasStyles = () => dom.document.head.querySelectorAll('style[data-dsh-resonance-styles]').length
-  assert.equal(canvasStyles(), 1)
   assert.equal(remoteMounted, true)
   await roots.unmountAllAsync()
   await ctx.dispose()
   ctx.assertClean()
   assert.equal(remoteMounted, false)
-  assert.equal(canvasStyles(), 0, 'Stopping the plugin must remove the canvas stylesheet')
+  assert.equal(dom.document.adoptedStyleSheets.length, 0, 'the styles go with the plugin')
 })

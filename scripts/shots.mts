@@ -3,7 +3,7 @@ import { mkdir, realpath, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { byLabel, bySel, byText, click, pointerAway, sendDraft, type Pilot } from '@miorin/dsh-plugin-shots'
 
-const canvas = bySel('.dsh-resonance-canvas')
+const canvas = bySel('.resonance-canvas')
 const resonanceTab = (label: string) => `[...document.querySelectorAll('button, [role="tab"]')].find(el => {
   const r = el.getBoundingClientRect()
   return el.textContent.trim() === ${JSON.stringify(label)} && r.width > 0 && r.height > 0
@@ -42,7 +42,7 @@ const pilot: Pilot = {
         const r = el.getBoundingClientRect()
         return r.width > 0 && r.height > 0 && el.textContent.includes(${JSON.stringify(context.pick('共鸣模式', 'Resonance'))})
       }) ?? null`
-      const presetButton = byText(context.pick('标准模式', 'Standard mode'), 'button')
+      const presetButton = byText(context.pick('智能体模式', 'Agent Mode'), 'button')
       await click(page, presetButton, 'agent preset chooser')
       // A click right after the viewport override can land before hydration settles; reopen if needed.
       const menuOpened = await page.eval(`new Promise(resolve => {

@@ -17,46 +17,98 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { BYTE_LIMIT, WorkbenchError, type WorkbenchApi, type WorkbenchKey } from '@miorin/resonance/core'
-import { ResonanceCanvas, type ResonancePrimitives } from '@miorin/resonance/react'
+import { classifyWorkbenchError, WorkbenchError, type WorkbenchApi, type WorkbenchKey } from '@miorin/resonance/core'
+import {
+  ResonanceCanvas, type ResonancePrimitives, type ResonanceStyle, type ResonanceTheme,
+} from '@miorin/resonance/react'
 import { NAMESPACE, type Received, type WorkbenchRemote } from '../lib/rpc.js'
 
-export { LABELS } from '@miorin/resonance/core'
 export { removeCanvasStyles } from '@miorin/resonance/react'
+export { LABELS } from './panel-labels.js'
 
-const dshPrimitives: ResonancePrimitives = {
+const PRIMITIVES: ResonancePrimitives = {
   Button,
-  Tooltip,
-  MarkdownText,
+  Tooltip: (props) => <Tooltip {...props} portal />,
+  MarkdownText: (props) => <MarkdownText {...props} omitHtml />,
   ImageLightbox,
   FileTypeIcon,
   fileSizeText,
   StateDot,
   TextShimmer,
-  IconBranchOutlineRegular,
-  IconCheckOutlineRegular,
-  IconChevronDownOutlineRegular,
-  IconChevronUpOutlineRegular,
-  IconCloseOutlineRegular,
-  IconDeliverDocRegular,
-  IconDownloadOutlineRegular,
-  IconDragHandleOutlineRegular,
-  IconEditOutlineRegular,
-  IconFlatListOutlineRegular,
-  IconFullscreenOutlineRegular,
-  IconGoalOutlineRegular,
-  IconLayersOutlineRegular,
-  IconListPenOutlineRegular,
-  IconSearchOutlineRegular,
-  IconSparkleRegular,
-  IconStopFillRegular,
-  IconThinkOutlineRegular,
-  IconTrashOutlineRegular,
+  BranchIcon: IconBranchOutlineRegular,
+  CheckIcon: IconCheckOutlineRegular,
+  ChevronDownIcon: IconChevronDownOutlineRegular,
+  ChevronUpIcon: IconChevronUpOutlineRegular,
+  CloseIcon: IconCloseOutlineRegular,
+  DocumentIcon: IconDeliverDocRegular,
+  DownloadIcon: IconDownloadOutlineRegular,
+  DragHandleIcon: IconDragHandleOutlineRegular,
+  EditIcon: IconEditOutlineRegular,
+  ListIcon: IconFlatListOutlineRegular,
+  FullscreenIcon: IconFullscreenOutlineRegular,
+  TargetIcon: IconGoalOutlineRegular,
+  LayersIcon: IconLayersOutlineRegular,
+  NotesIcon: IconListPenOutlineRegular,
+  SearchIcon: IconSearchOutlineRegular,
+  SparkleIcon: IconSparkleRegular,
+  StopIcon: IconStopFillRegular,
+  ThinkIcon: IconThinkOutlineRegular,
+  TrashIcon: IconTrashOutlineRegular,
+}
+
+/** The theme of DSH, in the words of the canvas. */
+const THEME = {
+  '--resonance-background': 'var(--dsw-alias-bg-base)',
+  '--resonance-surface': 'var(--dsw-alias-card-fill)',
+  '--resonance-sunken': 'var(--dsw-alias-bg-document-preview)',
+  '--resonance-text': 'var(--dsw-alias-label-primary)',
+  '--resonance-text-secondary': 'var(--dsw-alias-label-secondary)',
+  '--resonance-text-tertiary': 'var(--dsw-alias-label-tertiary)',
+  '--resonance-border': 'var(--dsw-alias-border-l2)',
+  '--resonance-border-soft': 'var(--dsw-alias-border-l1)',
+  '--resonance-hover': 'var(--dsw-alias-interactive-bg-hover)',
+  '--resonance-accent': 'var(--dsw-alias-state-business-primary)',
+  '--resonance-accent-soft': 'var(--dsw-alias-state-business-tertiary)',
+  '--resonance-link': 'var(--dsw-alias-link)',
+  '--resonance-selected': 'var(--dsw-alias-bg-multi-select)',
+  '--resonance-selected-border': 'var(--dsw-alias-border-selected)',
+  '--resonance-text-selection': 'var(--dsw-alias-bg-document-selection)',
+  '--resonance-danger': 'var(--dsw-alias-state-error-primary)',
+  '--resonance-danger-soft': 'var(--dsw-alias-interactive-bg-hover-danger)',
+  '--resonance-success': 'var(--dsw-alias-state-success-primary)',
+  '--resonance-warning': '#d97706',
+  '--resonance-shadow': 'var(--dsw-elevation-panel)',
+  '--resonance-shadow-raised': 'var(--dsw-elevation-prominent)',
+  '--resonance-radius': 'var(--dsw-radius-md)',
+  '--resonance-font-family': 'var(--dsw-font-family)',
+  '--resonance-font-size': 'var(--dsh-content-font-size)',
+} satisfies ResonanceTheme
+
+/**
+ * The canvas fills the conversation and goes on under the input box of DSH, which covers its lower edge.
+ * DSH asks a view that does so for these declarations on the element that it returns.
+ */
+const STYLE: ResonanceStyle = {
+  ...THEME,
+  '--resonance-inset-bottom': 'var(--dsh-composer-height, 0px)',
+  zIndex: 1,
+  flex: '1 1 0',
+  blockSize: 'auto',
+  minHeight: 0,
+  marginBlock: '1px calc(-1 * var(--dsh-composer-height, 152px))',
+  overflow: 'hidden',
+}
+
+/** An error of the Host comes with its `code`. DSH calls the parameters of its sentence `details`. */
+function fromHost(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return error
+  const known = classifyWorkbenchError({ code: error.code, params: 'details' in error ? error.details : undefined })
+  return known === null ? error : new WorkbenchError(known.code, known.params, { cause: error })
 }
 
 function value<T>(result: RemoteResult<T>): T {
   if (result.ok) return result.value
-  throw new Error(result.error.message, { cause: result.error })
+  throw fromHost(result.error)
 }
 
 async function bytes(result: Promise<RemoteResult<Received>>): Promise<Uint8Array<ArrayBuffer>> {
@@ -67,13 +119,23 @@ function apiFor(ctx: Context, sessionId: SessionId, lifetime: AbortSignal): Work
   const getRemote = (): WorkbenchRemote => {
     lifetime.throwIfAborted()
     const remote = ctx.get(`remote.${NAMESPACE}`) as WorkbenchRemote | undefined
-    if (!remote) throw new WorkbenchError('workbench-unavailable', 'The Resonance workbench is unavailable.')
+    if (!remote) throw new WorkbenchError('workbench-unavailable')
     return remote
   }
   return {
+    input: {
+      kind: 'host',
+      async retry() { value(await getRemote().mutate(sessionId, { kind: 'retryInput' }, lifetime)) },
+    },
     async *watch(signal) {
       const handle = getRemote().watch(sessionId, AbortSignal.any([lifetime, signal]))
-      try { yield* handle } finally { handle.dispose() }
+      try {
+        yield* handle
+      } catch (error) {
+        throw fromHost(error)
+      } finally {
+        handle.dispose()
+      }
     },
     async mutate(operation) { value(await getRemote().mutate(sessionId, operation, lifetime)) },
     async readMaterial(materialId, signal) {
@@ -84,9 +146,6 @@ function apiFor(ctx: Context, sessionId: SessionId, lifetime: AbortSignal): Work
     },
     async replaceMaterial(materialId, file) {
       lifetime.throwIfAborted()
-      if (file.size > BYTE_LIMIT) {
-        throw new WorkbenchError('file-too-large', 'Each original must be 20 MiB or smaller.')
-      }
       const { receiptId } = value(await ctx.fileUpload.upload(sessionId, file, file.name || undefined, lifetime))
       value(await getRemote().mutate(sessionId, { kind: 'replaceMaterial', materialId, receiptId }, lifetime))
     },
@@ -103,8 +162,8 @@ export interface WorkbenchProps {
   readonly t: (key: WorkbenchKey, params?: Record<string, string | number>) => string
 }
 
-/** The canvas of one Session, drawn with DSH's components. */
+/** The canvas of one Session, in the look of DSH and with its components. */
 export function Workbench({ ctx, sessionId, lifetime, t }: WorkbenchProps) {
   const api = useMemo(() => apiFor(ctx, sessionId, lifetime), [ctx, sessionId, lifetime])
-  return <ResonanceCanvas sessionId={sessionId} api={api} t={t} primitives={dshPrimitives} />
+  return <ResonanceCanvas sessionId={sessionId} api={api} t={t} primitives={PRIMITIVES} style={STYLE} />
 }

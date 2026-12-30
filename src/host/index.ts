@@ -6,11 +6,8 @@ import type {} from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { PRESET } from '../lib/constants.js'
 import { modelTools } from '../lib/model-tools.js'
-import {
-  CO_READER_SYSTEM_PROMPT, WorkbenchError, WorkbenchStore,
-  type mutation, type PdfAssetKind,
-} from '../lib/resonance.js'
-import { manifest, NAMESPACE } from '../lib/rpc.js'
+import { classifyWorkbenchError, CO_READER_SYSTEM_PROMPT, WorkbenchError, type PdfAssetKind } from '../lib/resonance.js'
+import { manifest, NAMESPACE, type HostMutation } from '../lib/rpc.js'
 import { WorkbenchHost } from '../lib/workbench-host.js'
 
 export const inject = ['agents', 'agentPresets', 'attachments', 'fileUploads', 'llm', 'sessionController', 'sessionQuery', 'tools', 'typert']
@@ -47,6 +44,23 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+/**
+ * Marks an error that the canvas has a sentence for. DSH takes the `code` and the `details` of marked errors along to
+ * the client, and only the message of any other: see `RemoteError` in `@deepseek-ai/dsh-typert-protocol`.
+ */
+function forClient(error: unknown): unknown {
+  const known = classifyWorkbenchError(error)
+  return known === null ? error : Object.assign(error as Error, { isDSHRemoteError: true, details: known.params ?? {} })
+}
+
+async function* marked<T>(source: AsyncIterable<T>): AsyncIterable<T> {
+  try {
+    yield* source
+  } catch (error) {
+    throw forClient(error)
+  }
+}
+
 // Cordis 4.1.0 exposes this globally keyed symbol as Service.tracker. It binds
 // the public ctx property to the actual invocation Context without bundling Cordis.
 const tracker = Symbol.for('cordis.tracker')
@@ -58,34 +72,37 @@ class OwnerRemote {
   constructor(readonly ctx: Context, readonly toolNames: readonly string[], private readonly host: WorkbenchHost) {}
 
   private assertOwner(): void {
-    if (this.ctx.invocation?.peer.principal.kind !== 'owner') {
-      throw new WorkbenchError('owner-only', 'This workbench belongs to the Host owner.')
+    if (this.ctx.invocation?.peer.principal.kind !== 'owner') throw forClient(new WorkbenchError('owner-only'))
+  }
+
+  private async answer<T>(run: () => Promise<T>): Promise<T> {
+    this.assertOwner()
+    try {
+      return await run()
+    } catch (error) {
+      throw forClient(error)
     }
   }
 
   watch(sessionId: SessionId, signal: AbortSignal) {
     this.assertOwner()
-    return this.host.watch(sessionId, signal)
+    return marked(this.host.watch(sessionId, signal))
   }
 
-  mutate(sessionId: SessionId, operation: ReturnType<typeof mutation.parse>, signal: AbortSignal) {
-    this.assertOwner()
-    return this.host.mutate(sessionId, operation, signal)
+  mutate(sessionId: SessionId, operation: HostMutation, signal: AbortSignal) {
+    return this.answer(() => this.host.mutate(sessionId, operation, signal))
   }
 
-  async readMaterial(sessionId: SessionId, materialId: string, signal: AbortSignal) {
-    this.assertOwner()
-    return { bytes: await this.host.readMaterial(sessionId, materialId, signal) }
+  readMaterial(sessionId: SessionId, materialId: string, signal: AbortSignal) {
+    return this.answer(async () => ({ bytes: await this.host.readMaterial(sessionId, materialId, signal) }))
   }
 
-  async readPdfAsset(sessionId: SessionId, kind: PdfAssetKind, name: string, signal: AbortSignal) {
-    this.assertOwner()
-    return { bytes: await this.host.readPdfAsset(sessionId, kind, name, signal) }
+  readPdfAsset(sessionId: SessionId, kind: PdfAssetKind, name: string, signal: AbortSignal) {
+    return this.answer(async () => ({ bytes: await this.host.readPdfAsset(sessionId, kind, name, signal) }))
   }
 
   summon(sessionId: SessionId, selection: readonly string[], signal: AbortSignal) {
-    this.assertOwner()
-    return this.host.summon(sessionId, selection, signal)
+    return this.answer(() => this.host.summon(sessionId, selection, signal))
   }
 
   stop(sessionId: SessionId, signal: AbortSignal) {
@@ -96,7 +113,7 @@ class OwnerRemote {
 
 export function apply(ctx: Context): void {
   ctx.effect(() => {
-    const host = new WorkbenchHost(ctx, new WorkbenchStore())
+    const host = new WorkbenchHost(ctx)
     host.installGuards(ctx)
     const definitions = modelTools(host)
     const byName = new Map(definitions.map((tool) => [tool.name, tool]))

@@ -1,9 +1,6 @@
 import type { ResonanceLocale } from '@miorin/resonance/core'
 
-/**
- * Title of the session tab, which shows before the workbench loads the package's dictionaries.
- * `test/client.test.mts` keeps the two equal.
- */
+/** Title of the session tab, which shows before the workbench and its dictionaries are loaded. */
 export const TAB_LABELS: Record<ResonanceLocale, { readonly tab: string }> = {
   en: { tab: 'Resonance' },
   zh: { tab: '共鸣' },
