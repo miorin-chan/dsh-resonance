@@ -10,7 +10,8 @@ import { classifyWorkbenchError, CO_READER_SYSTEM_PROMPT, WorkbenchError, type P
 import { manifest, NAMESPACE, type HostMutation } from '../lib/rpc.js'
 import { WorkbenchHost } from '../lib/workbench-host.js'
 
-export const inject = ['agents', 'agentPresets', 'attachments', 'fileUploads', 'llm', 'sessionController', 'sessionQuery', 'tools', 'typert']
+export const inject = ['agents', 'agentPresets', 'attachments', 'fileUploads', 'llm', 'sessionController', 'sessionQuery', 'tools', 'typert'] satisfies (keyof Context)[]
+export type PluginContext = Pick<Context, (typeof inject)[number] | 'effect' | 'invocation' | 'logger' | 'on' | 'provide'>
 
 export const RESONANCE_PRESET_DEFINITION: PresetDefinition = {
   id: PRESET,
@@ -69,7 +70,7 @@ class OwnerRemote {
   readonly [tracker] = { associate: NAMESPACE, property: 'ctx' }
   readonly typertRemote = { service: this, serviceKey: NAMESPACE, namespace: NAMESPACE }
 
-  constructor(readonly ctx: Context, readonly toolNames: readonly string[], private readonly host: WorkbenchHost) {}
+  constructor(readonly ctx: Pick<Context, 'invocation'>, readonly toolNames: readonly string[], private readonly host: WorkbenchHost) {}
 
   private assertOwner(): void {
     if (this.ctx.invocation?.peer.principal.kind !== 'owner') throw forClient(new WorkbenchError('owner-only'))
@@ -111,7 +112,7 @@ class OwnerRemote {
   }
 }
 
-export function apply(ctx: Context): void {
+export function apply(ctx: PluginContext): void {
   ctx.effect(() => {
     const host = new WorkbenchHost(ctx)
     host.installGuards(ctx)

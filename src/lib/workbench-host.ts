@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Context } from '@deepseek-ai/cordis'
+import type { PluginContext } from '../host/index.js'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
@@ -43,7 +43,7 @@ export class WorkbenchHost {
   private readonly files: WorkspaceFiles
   readonly workbench: Workbench
 
-  constructor(readonly ctx: Context) {
+  constructor(readonly ctx: PluginContext) {
     this.files = new WorkspaceFiles(ctx.attachments, this.inputLifetime.signal)
     this.workbench = new Workbench({
       dirName: '.dsh/resonance',
@@ -303,7 +303,7 @@ export class WorkbenchHost {
     return run
   }
 
-  installGuards(ctx: Context): void {
+  installGuards(ctx: PluginContext): void {
     ctx.on('agent/inbox/claimed', ({ agent, message }) => { this.rememberClaim(agent, message) })
     ctx.on('agent/inbox/discarded', ({ agent, message }) => {
       if (!this.pendingInputs(agent).some((item) => item.id === message.id)) this.clearInputFailure(agent.id, message.id)

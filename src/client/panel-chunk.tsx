@@ -115,7 +115,7 @@ async function bytes(result: Promise<RemoteResult<Received>>): Promise<Uint8Arra
   return new Uint8Array(await value(await result).bytes.arrayBuffer())
 }
 
-function apiFor(ctx: Context, sessionId: SessionId, lifetime: AbortSignal): WorkbenchApi {
+function apiFor(ctx: Pick<Context, 'get' | 'fileUpload'>, sessionId: SessionId, lifetime: AbortSignal): WorkbenchApi {
   const getRemote = (): WorkbenchRemote => {
     lifetime.throwIfAborted()
     const remote = ctx.get(`remote.${NAMESPACE}`) as WorkbenchRemote | undefined
@@ -155,7 +155,7 @@ function apiFor(ctx: Context, sessionId: SessionId, lifetime: AbortSignal): Work
 }
 
 export interface WorkbenchProps {
-  readonly ctx: Context
+  readonly ctx: Pick<Context, 'get' | 'fileUpload'>
   readonly sessionId: SessionId
   /** Ends when the plugin stops. */
   readonly lifetime: AbortSignal

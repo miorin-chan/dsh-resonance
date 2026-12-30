@@ -26,7 +26,8 @@ import { TAB_LABELS } from './tab-labels.js'
 /** `panel-chunk.tsx`, which the build writes to `client.panel.js`. */
 declare const __DSH_LOAD_PANEL__: PanelFile<typeof import('./panel-chunk.js')>
 
-export const inject = ['locale', 'slots', 'remote', 'fileUpload']
+export const inject = ['locale', 'slots', 'remote', 'fileUpload'] satisfies (keyof Context)[]
+type PluginContext = Pick<Context, (typeof inject)[number] | 'effect' | 'get'>
 
 const NS = 'dsh-resonance' as const
 /** Texts of the workbench, registered when it loads. */
@@ -51,7 +52,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-export function apply(ctx: Context): void {
+export function apply(ctx: PluginContext): void {
   const slot = ctx.slots
   const translate = ctx.locale.bind(NS)
   const lifetime = new AbortController()

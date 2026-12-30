@@ -11,7 +11,7 @@ const TOOL_OUTPUT: ToolDefinition['output'] = {
   render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }],
 }
 
-async function supportsImages(ctx: Context, run: ActiveRun, signal: AbortSignal): Promise<boolean> {
+async function supportsImages(ctx: Pick<Context, 'llm'>, run: ActiveRun, signal: AbortSignal): Promise<boolean> {
   const selection = run.agent.model.current()
   if (!selection) return false
   const info = await ctx.llm.resolveModelInfo(selection.provider, selection.model, signal)
@@ -19,7 +19,7 @@ async function supportsImages(ctx: Context, run: ActiveRun, signal: AbortSignal)
 }
 
 async function attachImage(
-  ctx: Context, { data, mediaType, name, caption }: WorkbenchImage, exec: ToolRunContext,
+  ctx: Pick<Context, 'attachments'>, { data, mediaType, name, caption }: WorkbenchImage, exec: ToolRunContext,
 ): Promise<void> {
   exec.signal.throwIfAborted()
   const [attachment] = await ctx.attachments.saveImages([{ data, mediaType, name }])
