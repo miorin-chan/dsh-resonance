@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -196,10 +196,14 @@ test('a message goes to the canvas once, with its files, and no model sees it', 
   assert.deepEqual(materials.map(({ code, name, format }: any) => [code, name, format]), [
     ['M1', 'notes.md', 'markdown'], ['M2', 'image.png', 'image'], ['M3', 'more.md', 'markdown'],
   ])
-  const read = async ({ id }: any) => Buffer.from((await dsh.remote.readMaterial('session', id, signal)).bytes)
+  const moved = open(t)
+  cpSync(dsh.root, moved.root, { recursive: true })
+  const read = async ({ id }: any) => Buffer.from((await moved.remote.readMaterial('session', id, signal)).bytes)
   assert.deepEqual(await Promise.all(materials.map(read)), [Buffer.from('# Notes'), Buffer.from(PNG), Buffer.from('# More')])
   assert.equal(dsh.retired[0], message.source.rpcId)
-  assert.deepEqual(readdirSync(dsh.root), ['workbench.json'])
+  assert.equal(dsh.stored.size, 2, '@mentions stay in the workspace')
+  assert.deepEqual(moved.record(), dsh.record())
+  assert.equal(readdirSync(join(moved.root, 'attachments')).length, 3)
 })
 
 test('messages of others, and those of other presets, go their usual way', async (t) => {
@@ -390,7 +394,7 @@ test('a response ends with its turn, and the canvas says how', async (t) => {
   await dsh.summon('A1')
   await dsh.unload()
   assert.deepEqual(dsh.cancelled[1], [{ kind: 'hook', reason: 'Resonance mode unloaded' }, { keepInbox: true }])
-  await assert.rejects(dsh.remote.mutate('session', { kind: 'removeWorkspaceBackup' }, signal), { name: 'AbortError' })
+  await assert.rejects(dsh.remote.mutate('session', { kind: 'moveMaterial', materialId: randomUUID(), x: 0, y: 0 }, signal), { name: 'AbortError' })
 })
 
 test('only the request of a response reaches a model, without the text that it writes beside its tools', async (t) => {
@@ -424,33 +428,72 @@ test('only the request of a response reaches a model, without the text that it w
   assert.deepEqual(await through({ type: 'finish', reason: { kind: 'max-tokens' } }), [{ type: 'finish', reason: { kind: 'max-tokens' } }])
 })
 
-test('a lost attachment is missed, copied into the workspace while it is there, and replaced by an upload', async (t) => {
+test('a failed import leaves no partial originals and preserves a prior copy', async (t) => {
   const dsh = open(t)
-  await dsh.send(dsh.attach('notes.md', '# Notes'), dsh.attachImage())
-  const [notes, picture] = dsh.record().materials
-  const read = async ({ id }: any) => Buffer.from((await dsh.remote.readMaterial('session', id, signal)).bytes).toString()
-  const mutate = (operation: object) => dsh.remote.mutate('session', operation, signal)
-  assert.deepEqual((await dsh.shown()).materials.map(({ backupState }) => backupState), ['global', 'global'])
+  const prior = dsh.attach('first.md', 'first')
+  await dsh.send(prior)
+  const before = dsh.record()
+  const path = join(dsh.root, 'attachments')
+  const original = readdirSync(path)
+  const bad = dsh.attach('last.pdf', 'last')
+  dsh.stored.set(bad.attachment.attachmentId, bytes('oops'))
+  await dsh.send(prior, dsh.attach('new.md', 'new'), bad)
+  assert.equal((await dsh.shown()).inputError?.code, 'material-source-missing')
+  assert.deepEqual(dsh.record(), before)
+  assert.deepEqual(readdirSync(path), original)
+  assert.equal(dsh.inbox.nextTurn.length, 1)
+  dsh.stored.set(bad.attachment.attachmentId, bytes('last'))
+  await dsh.remote.mutate('session', { kind: 'retryInput' }, signal)
+  assert.equal(readdirSync(path).length, 3)
+  assert.equal(dsh.record().materials.length, 4)
+})
 
-  const { readImage } = dsh.ctx.attachments
-  dsh.ctx.attachments.readImage = async () => { throw new Error('the disk is asleep') }
-  await assert.rejects(read(picture), { message: 'the disk is asleep' })
-  dsh.ctx.attachments.readImage = readImage
+test('a linked attachments directory cannot redirect writes outside the workspace', async (t) => {
+  const dsh = open(t)
+  await dsh.send(text('Keep this'))
+  const elsewhere = folder()
+  symlinkSync(elsewhere, join(dsh.root, 'attachments'), 'junction')
+  await dsh.send(dsh.attach('notes.txt', 'private'))
+  assert.deepEqual(readdirSync(elsewhere), [])
+  assert.equal(dsh.record().materials.length, 0)
+  assert.equal(dsh.inbox.nextTurn.length, 1)
+})
 
-  await mutate({ kind: 'backupToWorkspace', materialId: notes.id })
-  assert.equal(readdirSync(join(dsh.root, 'attachments')).length, 1)
-  dsh.stored.clear()
-  assert.equal(await read(notes), '# Notes')
-  await assert.rejects(read(picture), { code: 'material-source-missing' })
-  rmSync(join(dsh.root, 'attachments'), { recursive: true })
-  await assert.rejects(read(notes), { code: 'material-source-missing' })
-
-  const replace = { kind: 'replaceMaterial', materialId: picture.id, receiptId: 'receipt' }
+test('opening an old canvas brings in available originals and keeps a missing one replaceable', async (t) => {
+  const dsh = open(t)
+  const notes = dsh.attach('notes.md', '# Notes')
+  const picture = dsh.attachImage()
+  const missing = dsh.attach('lost.txt', 'lost')
+  await dsh.send(notes, missing, picture, text('Keep this note'))
+  // A canvas of the previous version has the same record, but its originals live only in DSH.
+  const before = dsh.record()
+  const originals = join(dsh.root, 'attachments')
+  rmSync(originals, { force: true, recursive: true })
+  await dsh.unload()
+  const old = open(t, { cwd: dsh.cwd })
+  for (const [key, data] of dsh.stored) if (key !== missing.attachment.attachmentId) old.stored.set(key, data)
+  assert.deepEqual((await old.shown()).materials.map(({ backupState }) => backupState), [undefined, 'missing', undefined])
+  assert.deepEqual(old.record(), before)
+  assert.equal(readdirSync(originals).length, 2)
+  assert.equal(old.stored.size, 2)
+  const [paper, lost, image] = before.materials
+  const read = async ({ id }: any) => Buffer.from((await old.remote.readMaterial('session', id, signal)).bytes)
+  const mutate = (operation: object) => old.remote.mutate('session', operation, signal)
+  old.stored.clear()
+  await assert.rejects(mutate({ kind: 'removeWorkspaceBackup' }))
+  assert.equal((await read(paper)).toString(), '# Notes')
+  assert.deepEqual(await read(image), Buffer.from(PNG))
+  await assert.rejects(read(lost), { code: 'material-source-missing' })
+  await mutate({ kind: 'moveMaterial', materialId: lost.id, x: 42, y: 84 })
+  const replace = { kind: 'replaceMaterial', materialId: lost.id, receiptId: 'receipt' }
   await assert.rejects(mutate(replace), { code: 'staged-upload-missing' })
-  dsh.uploads.set('receipt', dsh.attach('caption.txt', 'A caption'))
+  old.uploads.set('receipt', old.attach('lost.txt', 'lost'))
   await mutate(replace)
-  assert.equal(await read(picture), 'A caption')
-  assert.deepEqual(dsh.record().materials.map(({ code, format }: any) => [code, format]), [['M1', 'markdown'], ['M2', 'text']])
+  old.stored.clear()
+  assert.equal((await read(lost)).toString(), 'lost')
+  assert.equal(old.record().materials[1].code, 'M2')
+  assert.equal(old.record().materials[1].layout.x, 42)
+  assert.deepEqual(old.record().annotations, before.annotations)
   await assert.rejects(mutate(replace), { code: 'staged-upload-missing' }, 'an upload is used once')
 })
 
@@ -465,6 +508,7 @@ test('a page of a PDF is read by the worker beside the plugin, and the canvas ge
   const file = `%PDF-1.4\n${objects.join('')}xref\n0 6\n0000000000 65535 f \n${offsets.map((offset) => `${offset} 00000 n \n`).join('')}`
   const dsh = open(t)
   await dsh.send(dsh.attach('paper.pdf', `${file}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${file.indexOf('xref')}\n%%EOF\n`), text('What does it say?'))
+  dsh.stored.clear()
   await dsh.summon('A1')
   assert.match((await dsh.call('read_material', { materialId: 'M1' })).answer.text, /Read by a worker/)
   assert.ok((await dsh.remote.readPdfAsset('session', 'worker', 'pdf.worker.min.mjs', signal)).bytes.byteLength > 100_000)

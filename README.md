@@ -11,8 +11,10 @@ Co-read papers with a model on a workspace-shared spatial canvas of movable read
   Markdown, UTF-8 text, and common images.
 - Drag or zoom the canvas, highlight text or regions to create inline annotations,
   then `Shift`-select (or toggle **Select**) and click **Summon model**.
-- Canvas state is shared per workspace in `<workspace>/.dsh/resonance/workbench.json`,
-  while active runs and camera views stay per session.
+- To move or back up a canvas, copy its entire `.dsh/resonance/` folder, including `workbench.json` and `attachments/`.
+  Active runs and camera views stay per session.
+- Open older canvases on the original machine first to bring in files from the DSH attachment store.
+  Re-upload any missing originals before copying the folder.
 
 Requires Node.js 24+. Run `pnpm install` in this directory and select it in **Plugins → Add plugin**.
 

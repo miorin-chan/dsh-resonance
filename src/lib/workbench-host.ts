@@ -9,10 +9,10 @@ import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { PRESET } from './constants.js'
-import { dshMaterialBlobStore, originalOf } from './dsh-blobs.js'
+import { originalOf, WorkspaceFiles } from './dsh-blobs.js'
 import {
   classifyWorkbenchError, readPdfAsset, Workbench, WorkbenchError,
-  type InputFailure, type PdfAssetKind, type RunResult, type SubmissionRequest, type WatchEvent,
+  type InputFailure, type PdfAssetKind, type RunResult, type WatchEvent,
 } from './resonance.js'
 import type { HostMutation } from './rpc.js'
 import { toolOnly } from './stream.js'
@@ -25,7 +25,7 @@ function nativeRequestId(message: UserMessage): string | undefined {
 }
 
 /** What a person has sent with the input box of DSH, as a submission to the canvas. */
-function submissionOf({ id, content }: UserMessage): SubmissionRequest {
+function submissionOf({ id, content }: UserMessage) {
   return {
     id,
     text: content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n\n'),
@@ -40,12 +40,14 @@ export class WorkbenchHost {
   private readonly inheritedInputs = new WeakMap<Agent, ReadonlySet<MessageId>>()
   private readonly inputFailures = new Map<SessionId, Map<MessageId, InputFailure>>()
   private readonly inputLifetime = new AbortController()
+  private readonly files: WorkspaceFiles
   readonly workbench: Workbench
 
   constructor(readonly ctx: Context) {
+    this.files = new WorkspaceFiles(ctx.attachments, this.inputLifetime.signal)
     this.workbench = new Workbench({
       dirName: '.dsh/resonance',
-      blobs: dshMaterialBlobStore(ctx.attachments),
+      io: this.files,
       fileMentions: true,
     })
   }
@@ -124,7 +126,8 @@ export class WorkbenchHost {
     const receiptId = receipt as FileUploadReceiptId
     const staged = fileUploads.resolve(agent, receiptId)
     if (!staged) throw new WorkbenchError('staged-upload-missing')
-    await this.workbench.replaceMaterial(cwd, materialId, originalOf(staged), signal)
+    const original = originalOf(staged)
+    await this.files.withUploads([original], signal, () => this.workbench.replaceMaterial(cwd, materialId, original, signal))
     // The upload has served its purpose. DSH retires it together with a prompt, so it gets one of its own.
     const prompt = `resonance-replace:${randomUUID()}`
     using binding = fileUploads.bindPrompt(agent, [receiptId], prompt)
@@ -167,7 +170,10 @@ export class WorkbenchHost {
   private async saveNativeInput(agent: Agent, message: UserMessage, requestId: string): Promise<boolean> {
     try {
       this.assertPreset(agent.session)
-      await this.workbench.submit(this.workspaceOf(agent.session), submissionOf(message), this.inputLifetime.signal)
+      const cwd = this.workspaceOf(agent.session)
+      const submission = submissionOf(message)
+      const { signal } = this.inputLifetime
+      await this.files.withUploads(submission.files, signal, () => this.workbench.submit(cwd, submission, signal))
     } catch (error) {
       this.keepFailedInput(agent, message, error)
       return false
