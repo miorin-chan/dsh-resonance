@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.9 — 2026-12-30
+
+- Open originals again in DSH 0.4.1, which hands their bytes to the page in another form.
+- Back up originals that DSH itself keeps, which "Back up all" silently left out.
+- Upgrade `@miorin/resonance` from `0.1.6` to `0.1.7`.
+  Drafts stay open when their card leaves the screen or its paper opens,
+  and replies keep their text until they are saved or canceled.
+  Moved cards no longer stick in a wrong place after a quick undo or a lost connection,
+  and the canvas connects again by itself.
+  Short passages can be highlighted on a canvas that is zoomed out, and bars and panels stay inside narrow windows.
+
 ## 0.1.8 — 2026-12-30
 
 - Support touch navigation on the canvas, keep table highlights aligned and report PDF opening and search errors.
