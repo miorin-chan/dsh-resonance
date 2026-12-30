@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 — 2026-12-30
+
+- Support touch navigation on the canvas, keep table highlights aligned and report PDF opening and search errors.
+
 ## 0.1.7 — 2026-12-29
 
 - Add a switch for Resonance mode to the Atlas settings.
