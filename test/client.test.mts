@@ -67,7 +67,17 @@ function createSampleWatchStream(signal: AbortSignal) {
       yield {
         kind: 'snapshot',
         snapshot: {
-          materials: [],
+          materials: [{
+            id: 'mat-1',
+            code: 'M1',
+            name: 'notes.md',
+            format: 'markdown',
+            mediaType: 'text/markdown',
+            bytes: 7,
+            presentation: 'expanded',
+            articleAnnotationId: null,
+            layout: { x: 400, y: 0, width: 600, height: 400, pinned: true },
+          }],
           annotations: [{
             id: 'ann-1',
             code: 'A1',
@@ -135,21 +145,29 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   t.after(() => dom.restore())
 
   let remoteMounted = false
+  let binary: any
   const { ctx, pendingEffects } = createResonanceTestContext({
     activeLocale: 'zh',
     services: {
       remote: {
-        async $mount({ descriptors }: { descriptors: readonly { method: string }[] }) {
+        async $mount({ descriptors }: { descriptors: readonly { method: string, result: object }[] }) {
           assert.deepEqual(
             descriptors.map((descriptor) => descriptor.method),
             ['watch', 'mutate', 'readMaterial', 'readPdfAsset', 'summon', 'stop'],
           )
+          binary = descriptors.find(({ method }) => method === 'readMaterial')!.result
           remoteMounted = true
           return async () => { remoteMounted = false }
         },
       },
       'remote.resonanceWorkbench': {
         watch: (_sessionId: string, signal: AbortSignal) => createSampleWatchStream(signal),
+        // DSH carries bytes beside the JSON of an answer, and a page gets them as a `Blob`.
+        async readMaterial() {
+          const parts: Uint8Array<ArrayBuffer>[] = []
+          const json = binary.encode({ bytes: new TextEncoder().encode('# Notes') }, (part: Uint8Array<ArrayBuffer>) => { parts.push(part); return null })
+          return { ok: true, value: binary.decode({ ...json, bytes: new Blob(parts) }) }
+        },
       },
     },
   })
@@ -213,6 +231,7 @@ test('mounts Resonance tab in conversation.view only after leaving blank new ses
   assert.ok(workbench.container.querySelector('[data-resonance-primitive="Button"]'), 'Injected Button primitive should render')
   assert.ok(workbench.container.querySelector('[data-resonance-primitive="MarkdownText"]'), 'Injected MarkdownText primitive should render')
   assert.ok(workbench.container.querySelector('[data-resonance-primitive="Tooltip"]'), 'Injected Tooltip primitive should render')
+  assert.equal(workbench.container.querySelector('.rc-reader-frame [data-resonance-primitive="MarkdownText"]')?.textContent, '# Notes')
   workbench.unmount()
 
   // Switching directly to another Resonance session keeps conversation.view mounted without flicker

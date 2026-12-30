@@ -19,7 +19,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { BYTE_LIMIT, WorkbenchError, type WorkbenchApi, type WorkbenchKey } from '@miorin/resonance/core'
 import { ResonanceCanvas, type ResonancePrimitives } from '@miorin/resonance/react'
-import { NAMESPACE, type WorkbenchRemote } from '../lib/rpc.js'
+import { NAMESPACE, type Received, type WorkbenchRemote } from '../lib/rpc.js'
 
 export { LABELS } from '@miorin/resonance/core'
 export { removeCanvasStyles } from '@miorin/resonance/react'
@@ -59,6 +59,10 @@ function value<T>(result: RemoteResult<T>): T {
   throw new Error(result.error.message, { cause: result.error })
 }
 
+async function bytes(result: Promise<RemoteResult<Received>>): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await value(await result).bytes.arrayBuffer())
+}
+
 function apiFor(ctx: Context, sessionId: SessionId, lifetime: AbortSignal): WorkbenchApi {
   const getRemote = (): WorkbenchRemote => {
     lifetime.throwIfAborted()
@@ -73,10 +77,10 @@ function apiFor(ctx: Context, sessionId: SessionId, lifetime: AbortSignal): Work
     },
     async mutate(operation) { value(await getRemote().mutate(sessionId, operation, lifetime)) },
     async readMaterial(materialId, signal) {
-      return value(await getRemote().readMaterial(sessionId, materialId, AbortSignal.any([lifetime, signal]))).bytes
+      return bytes(getRemote().readMaterial(sessionId, materialId, AbortSignal.any([lifetime, signal])))
     },
     async readPdfAsset(kind, name, signal) {
-      return value(await getRemote().readPdfAsset(sessionId, kind, name, AbortSignal.any([lifetime, signal]))).bytes
+      return bytes(getRemote().readPdfAsset(sessionId, kind, name, AbortSignal.any([lifetime, signal])))
     },
     async replaceMaterial(materialId, file) {
       lifetime.throwIfAborted()

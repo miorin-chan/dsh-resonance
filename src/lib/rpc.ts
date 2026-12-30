@@ -1,4 +1,6 @@
-import type { InvocationDescriptor, RemoteResult, RemoteStreamHandle, TypertCodec } from '@deepseek-ai/dsh-typert-protocol'
+import type {
+  InvocationDescriptor, RemoteDecoded, RemoteResult, RemoteStreamHandle, TypertCodec,
+} from '@deepseek-ai/dsh-typert-protocol'
 import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry'
 import { z } from 'zod'
 import { PACKAGE } from './constants.js'
@@ -15,10 +17,13 @@ const codec = <T>(name: string, schema: z.ZodType<T>): Extract<TypertCodec<T>, {
 })
 const unit = codec('Void', z.undefined())
 const binary = z.strictObject({ bytes: z.instanceof(Uint8Array) })
+/** What a page gets for it. DSH keeps bytes out of the JSON of an answer. */
+export type Received = RemoteDecoded<z.output<typeof binary>>
+const received: z.ZodType<Received> = z.strictObject({ bytes: z.instanceof(Blob) })
 const original: TypertCodec<z.output<typeof binary>> = {
   ...codec('Original', binary),
   encode: (value, writeBytes) => ({ bytes: writeBytes(binary.parse(value).bytes, ['bytes']) }),
-  decode: (value) => binary.parse(value),
+  decode: (value) => received.parse(value),
 }
 const session = codec('SessionId', sessionId)
 
@@ -56,8 +61,8 @@ export const manifest: TypertContribution = {
 export interface WorkbenchRemote {
   watch(sessionId: string, signal: AbortSignal): RemoteStreamHandle<WatchEvent, never>
   mutate(sessionId: string, operation: Mutation, signal?: AbortSignal): Promise<RemoteResult<void>>
-  readMaterial(sessionId: string, materialId: string, signal: AbortSignal): Promise<RemoteResult<{ bytes: Uint8Array<ArrayBuffer> }>>
-  readPdfAsset(sessionId: string, kind: PdfAssetKind, name: string, signal: AbortSignal): Promise<RemoteResult<{ bytes: Uint8Array<ArrayBuffer> }>>
+  readMaterial(sessionId: string, materialId: string, signal: AbortSignal): Promise<RemoteResult<Received>>
+  readPdfAsset(sessionId: string, kind: PdfAssetKind, name: string, signal: AbortSignal): Promise<RemoteResult<Received>>
   summon(sessionId: string, selection: readonly string[], signal?: AbortSignal): Promise<RemoteResult<void>>
   stop(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<void>>
 }
