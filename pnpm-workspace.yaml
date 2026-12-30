@@ -5,8 +5,8 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - '@miorin/dsh-client-micro-ui@0.1.2'
   - '@miorin/dsh-plugin-test-kit@0.1.1'
-  - '@miorin/resonance@0.1.0 || 0.1.1 || 0.1.2 || 0.1.4 || 0.1.5 || 0.1.6'
-  - '@miorin/spatial-canvas@0.1.0 || 0.1.1'
+  - '@miorin/resonance@0.1.0 || 0.1.1 || 0.1.2 || 0.1.4 || 0.1.5 || 0.1.6 || 0.1.7'
+  - '@miorin/spatial-canvas@0.1.0 || 0.1.1 || 0.1.2'
   - '@deepseek-ai/cordis-plugin-group@1.3.1-alpha.1'
   - '@deepseek-ai/cordis-plugin-include@1.3.1-alpha.1'
   - '@deepseek-ai/cordis-plugin-loader@1.3.1-alpha.1'

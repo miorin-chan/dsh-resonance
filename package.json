@@ -1,6 +1,6 @@
 {
   "name": "@miorin/dsh-resonance",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "license": "MIT",
   "description": "Read papers and ask the agent to respond with annotations.",
   "type": "module",
@@ -111,7 +111,7 @@
     "@deepseek-ai/dsh-typert-registry": "0.4.1-alpha.1",
     "@miorin/dsh-client-micro-ui": "0.1.2",
     "@miorin/dsh-plugin-test-kit": "0.1.1",
-    "@miorin/resonance": "link:../../packages/resonance",
+    "@miorin/resonance": "0.1.7",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
     "esbuild": "0.28.2",
