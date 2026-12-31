@@ -78,6 +78,9 @@ importers:
       '@miorin/dsh-client-micro-ui':
         specifier: 0.1.2
         version: 0.1.2(react@19.3.1)
+      '@miorin/dsh-plugin-shots':
+        specifier: 0.1.6
+        version: 0.1.6
       '@miorin/dsh-plugin-test-kit':
         specifier: 0.1.1
         version: 0.1.1(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -881,6 +884,11 @@ packages:
       react:
         optional: true
 
+  '@miorin/dsh-plugin-shots@0.1.6':
+    resolution: {integrity: sha512-vGMN+HLAr0m13sBgyQK6YA68Oe+/mvWte2zKoCdITmY5Pia6FKiGSw5PiquGznmmjoF1RdeERL6WxrhnUXZNDw==}
+    engines: {node: ^22.18.0 || >=24.11.0}
+    hasBin: true
+
   '@miorin/dsh-plugin-test-kit@0.1.1':
     resolution: {integrity: sha512-Z8hPOPGpqEduHSn3h7n851kIoI0dJ/kKlLwrVip0tXayaO5edR/rmcKE1qwt48yhg9zJpQcrj6oYFEgCHxn2JQ==}
     engines: {node: ^22.18.0 || >=24.11.0}
@@ -913,6 +921,10 @@ packages:
     peerDependenciesMeta:
       react:
         optional: true
+
+  '@miorin/vitrine-shots@0.1.0':
+    resolution: {integrity: sha512-DRm2NtggxWmy9OhUyF30p4dKk1dnL8W9BiEaCQP6Eye+JOZBESWrNQmeLJIAdIZJdxC1cAucgbZ7xJSBZ5A2Xw==}
+    engines: {node: ^22.18.0 || >=24.11.0}
 
   '@napi-rs/canvas-android-arm64@1.2.0':
     resolution: {integrity: sha512-Ya2Db4BrwM5WnQtdmA2iOw5O2yZ9vcd5fuX9GjlkQ3k87iWzDUxnijVz11IJrF8c+xBxUHzEgENXmA1yPdnZ2g==}
@@ -2061,6 +2073,10 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
+  '@miorin/dsh-plugin-shots@0.1.6':
+    dependencies:
+      '@miorin/vitrine-shots': 0.1.0
+
   '@miorin/dsh-plugin-test-kit@0.1.1(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     optionalDependencies:
       jsdom: 26.1.0
@@ -2080,6 +2096,8 @@ snapshots:
   '@miorin/spatial-canvas@0.1.2(react@19.3.1)':
     optionalDependencies:
       react: 19.3.1
+
+  '@miorin/vitrine-shots@0.1.0': {}
 
   '@napi-rs/canvas-android-arm64@1.2.0':
     optional: true
