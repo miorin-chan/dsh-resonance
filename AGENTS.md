@@ -16,4 +16,4 @@ native input, attachments, theme mapping, and slot wiring here.
   Index implementation notes and verification records in [docs/README.md](docs/README.md).
 - The [Resonance mode study](../../research/resonance-mode/design/resonance-mode.md)
   in the workspace remains the background architecture reference.
-- Screenshots are defined in `scripts/shots.mts`; refresh them with `npx @miorin/dsh-plugin-shots --write`.
+- Screenshots are defined in `scripts/shots.mts`; refresh them with `pnpm exec dsh-plugin-shots --write`.
